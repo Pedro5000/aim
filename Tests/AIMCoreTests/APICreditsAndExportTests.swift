@@ -614,4 +614,222 @@ struct APICreditsAndExportTests {
         let expiredMaple = JSON.parse(Data(#"{"maple_sundial":{"started":true,"limit_dollars":500,"remaining_dollars":350,"resets_at":"2026-12-01T14:00:00Z","ends_at":"2026-12-05T07:59:59Z"}}"#.utf8))!
         #expect(CodexBarParser.parseDuetCredit(from: expiredMaple, now: fixedNow) == nil)
     }
+
+    @Test("Autopilot triggers only for auto-armed tasks within deadline window and deduplicates per cycle")
+    func testAutopilotEngineRulesAndDedup() {
+        let engine = SurplusEngine()
+        let resetIn8h = fixedNow.addingTimeInterval(8 * 3600)
+        let resetIn20h = fixedNow.addingTimeInterval(20 * 3600)
+
+        let grokWin = engine.metrics(
+            for: QuotaWindow(kind: .weekly, label: "Hebdo", usedPercent: 75, resetsAt: resetIn8h, windowSeconds: 7 * 86_400),
+            now: fixedNow
+        )
+        let grokReport = AccountReport(
+            accountID: "grok",
+            provider: .grok,
+            displayName: "Grok / Grok Build",
+            subtitle: "",
+            sectionTitle: "xAI & Grok",
+            hasSignal: true,
+            isStale: false,
+            capturedAt: fixedNow,
+            source: AIMSource.grok,
+            sourceLabel: "grok CLI",
+            planLabel: "Premium",
+            accountEmail: nil,
+            note: nil,
+            sharesPoolID: nil,
+            windows: [grokWin],
+            validities: [],
+            headline: grokWin,
+            worstHealth: .moderate,
+            rolling: nil,
+            history: [],
+            isUnderUsed: false,
+            surplusPercent: nil,
+            launchCLI: "grok",
+            launchURL: nil
+        )
+
+        // Blocked Fable on exhausted Claude account must never trigger autopilot
+        let exhaustedWeekly = engine.metrics(
+            for: QuotaWindow(kind: .weekly, label: "Hebdo", usedPercent: 100, resetsAt: resetIn8h, windowSeconds: 7 * 86_400),
+            now: fixedNow
+        )
+        let blockedFable = engine.metrics(
+            for: QuotaWindow(kind: .scopedWeekly, label: "Fable", usedPercent: 0, resetsAt: resetIn8h, windowSeconds: 7 * 86_400),
+            now: fixedNow
+        )
+        let gatedClaudeWins = engine.applyParentGating([exhaustedWeekly, blockedFable])
+        let blockedClaudeReport = AccountReport(
+            accountID: "claude-blocked",
+            provider: .claudeProfile,
+            displayName: "claude-blocked",
+            subtitle: "",
+            sectionTitle: "Anthropic",
+            hasSignal: true,
+            isStale: false,
+            capturedAt: fixedNow,
+            source: AIMSource.codexbarCLI,
+            sourceLabel: "CodexBar CLI",
+            planLabel: "Max 20×",
+            accountEmail: nil,
+            note: nil,
+            sharesPoolID: nil,
+            windows: gatedClaudeWins,
+            validities: [],
+            headline: gatedClaudeWins.first,
+            worstHealth: .critical,
+            rolling: nil,
+            history: [],
+            isUnderUsed: false,
+            surplusPercent: nil,
+            launchCLI: "claude",
+            launchURL: nil
+        )
+
+        // Far reset (20h > 12h) must not trigger
+        let farWin = engine.metrics(
+            for: QuotaWindow(kind: .weekly, label: "Hebdo", usedPercent: 40, resetsAt: resetIn20h, windowSeconds: 7 * 86_400),
+            now: fixedNow
+        )
+        let farCodexReport = AccountReport(
+            accountID: "chatgpt-codex",
+            provider: .chatgptCodex,
+            displayName: "ChatGPT / Codex",
+            subtitle: "",
+            sectionTitle: "OpenAI",
+            hasSignal: true,
+            isStale: false,
+            capturedAt: fixedNow,
+            source: AIMSource.codexbar,
+            sourceLabel: "CodexBar",
+            planLabel: "Pro",
+            accountEmail: nil,
+            note: nil,
+            sharesPoolID: nil,
+            windows: [farWin],
+            validities: [],
+            headline: farWin,
+            worstHealth: .healthy,
+            rolling: nil,
+            history: [],
+            isUnderUsed: true,
+            surplusPercent: 30,
+            launchCLI: "codex",
+            launchURL: nil
+        )
+
+        let manualOnlyTask = ManualTask(id: "t-manual", title: "Do not auto-run", autoLaunch: false, priority: .high)
+        let autoTask = ManualTask(id: "t-auto", title: "Audit unit tests", projectPath: "/tmp/demo", autoLaunch: true, priority: .normal, affinity: .auto)
+
+        // Disabled config => nothing
+        let disabledCfg = AutopilotConfig(enabled: false, triggerHoursBeforeReset: 12, minimumRemainingPercent: 15)
+        #expect(AutopilotEngine.evaluate(reports: [grokReport, blockedClaudeReport, farCodexReport], tasks: [manualOnlyTask, autoTask], existingRuns: [], config: disabledCfg, now: fixedNow).isEmpty)
+
+        // Enabled config => triggers ONLY for grok + autoTask
+        let enabledCfg = AutopilotConfig(enabled: true, triggerHoursBeforeReset: 12, minimumRemainingPercent: 15, maxLaunchesPerCycle: 1)
+        let hits = AutopilotEngine.evaluate(reports: [grokReport, blockedClaudeReport, farCodexReport], tasks: [manualOnlyTask, autoTask], existingRuns: [], config: enabledCfg, now: fixedNow)
+        #expect(hits.count == 1)
+        #expect(hits.first?.account.accountID == "grok")
+        #expect(hits.first?.task.id == "t-auto")
+
+        // Deduplication once recorded for the same reset cycle
+        let priorRun = AutopilotRunRecord(
+            cycleKey: hits[0].cycleKey,
+            launchedAt: fixedNow.addingTimeInterval(-300),
+            accountID: "grok",
+            accountName: "Grok / Grok Build",
+            windowLabel: "Hebdo",
+            remainingPercent: 25,
+            hoursUntilReset: 8,
+            taskID: "t-auto",
+            taskTitle: "Audit unit tests",
+            succeeded: true,
+            summary: "ok"
+        )
+        let afterDedup = AutopilotEngine.evaluate(reports: [grokReport], tasks: [autoTask], existingRuns: [priorRun], config: enabledCfg, now: fixedNow)
+        #expect(afterDedup.isEmpty)
+    }
+
+    @Test("Autopilot launcher writes prompt file, passes CLI prompt flag, and keeps Hotkey launch silent by default")
+    func testAutopilotLauncherAndSQLitePersistence() throws {
+        let tmpHome = FileManager.default.temporaryDirectory.appendingPathComponent("aim-ap-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmpHome, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpHome) }
+
+        let win = SurplusEngine().metrics(
+            for: QuotaWindow(kind: .weekly, label: "Hebdo", usedPercent: 70, resetsAt: fixedNow.addingTimeInterval(6 * 3600), windowSeconds: 7 * 86_400),
+            now: fixedNow
+        )
+        let agyAccount = AccountReport(
+            accountID: "antigravity-gemini",
+            provider: .antigravityGemini,
+            displayName: "Antigravity · Gemini",
+            subtitle: "",
+            sectionTitle: "Google & Gemini",
+            hasSignal: true,
+            isStale: false,
+            capturedAt: fixedNow,
+            source: AIMSource.agy,
+            sourceLabel: "agy CLI",
+            planLabel: nil,
+            accountEmail: nil,
+            note: nil,
+            sharesPoolID: nil,
+            windows: [win],
+            validities: [],
+            headline: win,
+            worstHealth: .moderate,
+            rolling: nil,
+            history: [],
+            isUnderUsed: false,
+            surplusPercent: nil,
+            launchCLI: "agy",
+            launchURL: nil
+        )
+        let task = ManualTask(id: "t1", title: "Improve docs", projectPath: "/tmp/repo", autoLaunch: true)
+        let candidate = AutopilotCandidate(cycleKey: "agy|weekly|123", account: agyAccount, window: win, task: task, hoursUntilReset: 6, remainingPercent: 30, reason: "Antigravity : 30 % restant")
+
+        var settings = AppSettings.default
+        settings.autopilot.enabled = true
+        settings.autopilot.revealHotkeyWindow = false
+
+        let plan = SessionLauncher.autopilotPlan(candidate: candidate, settings: settings, home: tmpHome.path, runID: "run-test-1")
+        #expect(plan != nil)
+        #expect(plan?.copiesPrompt == false)
+        #expect(plan?.promptFilePath != nil)
+        #expect(FileManager.default.fileExists(atPath: plan?.promptFilePath ?? ""))
+        #expect(plan?.shellCommand?.contains("exec agy --prompt-interactive \"$AIM_PROMPT\"") == true)
+        #expect(plan?.appleScript?.contains("is hotkey window") == true)
+        #expect(plan?.appleScript?.contains("reveal hotkey window") == false)
+
+        // Verify SQLite persistence of ManualTask.autoLaunch and AutopilotRunRecord
+        let dbPath = tmpHome.appendingPathComponent("aim.sqlite").path
+        let store = try SQLiteStore(path: dbPath)
+        try store.upsertTask(task)
+        let loadedTasks = try store.loadTasks()
+        #expect(loadedTasks.first?.autoLaunch == true)
+
+        let record = AutopilotRunRecord(
+            id: "run-test-1",
+            cycleKey: candidate.cycleKey,
+            launchedAt: fixedNow,
+            accountID: agyAccount.accountID,
+            accountName: agyAccount.displayName,
+            windowLabel: "Hebdo",
+            remainingPercent: 30,
+            hoursUntilReset: 6,
+            taskID: task.id,
+            taskTitle: task.title,
+            promptFilePath: plan?.promptFilePath,
+            succeeded: true,
+            summary: "Launched"
+        )
+        try store.saveAutopilotRuns([record])
+        let reloaded = try store.loadAutopilotRuns()
+        #expect(reloaded.count == 1)
+        #expect(reloaded.first?.cycleKey == candidate.cycleKey)
+    }
 }

@@ -37,6 +37,7 @@ Application native **macOS 14+ (Apple Silicon)** vivant dans la barre des menus 
 - **Onglet Échéances** : vue chronologique de toutes les dates de validité, fins d'essai, renouvellements de crédits et prochains resets.
 - **File Mode Passif** : capture en 1 ligne depuis la barre des menus (`Entrée`), ou scan lecture seule des dossiers projets configurés (`~/Coding` par défaut) (`REPRISE.md`, `TACHES.md`, `ROADMAP.md`, `TODO.md`, `IDEES.md`, projets dormants, `FIXME`/`BUG`).
 - **Moteur d'opportunités + notifications macOS** : détecte quand un quota/crédit/essai approche de son reset ou expiration avec du reste inutilisé, associe la meilleure tâche passive (selon affinité et effort), l'affiche en bandeau et peut envoyer une notification macOS native dédupliquée.
+- **Auto-pilote anti-gâchis (optionnel)** : quand activé, lance automatiquement les tâches explicitement cochées **Auto** dans un nouvel onglet de ta fenêtre Hotkey iTerm2 avec le brief envoyé directement au CLI (`claude`, `codex`, `grok`, `agy`, `gemini`) dès qu'un quota hebdomadaire approche son reset (par défaut `≤ 12 h` et `≥ 15 %` restant), limité à 1 lancement par compte et par cycle, avec historique persistant et notification macOS.
 
 ## Prérequis
 

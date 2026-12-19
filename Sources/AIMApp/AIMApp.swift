@@ -46,6 +46,25 @@ enum NotificationManager {
             center.add(request)
         }
     }
+
+    static func sendAutopilotLaunched(candidate: AutopilotCandidate, succeeded: Bool, summary: String) {
+        guard isBundledApp else { return }
+        let content = UNMutableNotificationContent()
+        content.title = succeeded
+            ? "AIM Auto-pilote · \(candidate.account.displayName)"
+            : "AIM Auto-pilote · Échec (\(candidate.account.displayName))"
+        content.subtitle = "\(candidate.task.title)"
+        content.body = succeeded
+            ? "\(AIMFormat.percent(candidate.remainingPercent)) avant reset · lancé dans un onglet iTerm2 Hotkey."
+            : summary
+        content.sound = .default
+        let request = UNNotificationRequest(
+            identifier: "aim.autopilot.\(candidate.cycleKey)",
+            content: content,
+            trigger: nil
+        )
+        UNUserNotificationCenter.current().add(request)
+    }
 }
 
 @MainActor
@@ -65,6 +84,7 @@ final class AppModel {
     var draftPriority: TaskPriority = .normal
     var draftAffinity: AccountAffinity = .auto
     var draftIsPassive = true
+    var draftAutoLaunch = false
 
     var secretOrigins: [SecretAccount: SecretOrigin] = [:]
 
@@ -110,6 +130,38 @@ final class AppModel {
             self.isRefreshing = false
             let toNotify = await engine.drainNewNotifiableOpportunities(from: next)
             NotificationManager.send(opportunities: toNotify)
+            await self.runAutopilotIfNeeded(state: next)
+        }
+    }
+
+    private func runAutopilotIfNeeded(state: DashboardState) async {
+        let candidates = await engine.pendingAutopilotCandidates(from: state)
+        guard !candidates.isEmpty else { return }
+        for candidate in candidates {
+            let runID = UUID().uuidString
+            guard let plan = await engine.autopilotLaunchPlan(for: candidate, runID: runID) else { continue }
+            let execResult = await SessionExecutor.executeWithResult(plan)
+            let record = AutopilotRunRecord(
+                id: runID,
+                cycleKey: candidate.cycleKey,
+                launchedAt: Date(),
+                accountID: candidate.account.accountID,
+                accountName: candidate.account.displayName,
+                windowLabel: candidate.window.label,
+                remainingPercent: candidate.remainingPercent,
+                hoursUntilReset: candidate.hoursUntilReset,
+                taskID: candidate.task.id,
+                taskTitle: candidate.task.title,
+                projectPath: candidate.task.projectPath,
+                promptFilePath: plan.promptFilePath,
+                succeeded: execResult.succeeded,
+                summary: execResult.message
+            )
+            self.state = await engine.recordAutopilotRun(record)
+            self.statusMessage = execResult.succeeded
+                ? "Auto-pilote : « \(candidate.task.title) » lancé sur \(candidate.account.displayName)."
+                : execResult.message
+            NotificationManager.sendAutopilotLaunched(candidate: candidate, succeeded: execResult.succeeded, summary: execResult.message)
         }
     }
 
@@ -269,7 +321,8 @@ final class AppModel {
         let cat = draftCategory
         let path = draftProjectPath
         let eff = draftEffort
-        let passive = draftIsPassive
+        let passive = draftIsPassive || draftAutoLaunch
+        let auto = draftAutoLaunch
         let prio = draftPriority
         let aff = draftAffinity
         draftTitle = ""
@@ -282,10 +335,52 @@ final class AppModel {
                 projectPath: path,
                 effort: eff,
                 isPassive: passive,
+                autoLaunch: auto,
                 priority: prio,
                 affinity: aff
             )
-            self.statusMessage = "Ajouté à la file mode passif : « \(title) »."
+            self.statusMessage = auto
+                ? "Ajouté en file Auto-pilote : « \(title) »."
+                : "Ajouté à la file mode passif : « \(title) »."
+        }
+    }
+
+    func toggleTaskAutoLaunch(id: String, enabled: Bool) {
+        Task {
+            self.state = await engine.toggleTaskAutoLaunch(id: id, enabled: enabled)
+            self.statusMessage = enabled
+                ? "Tâche armée pour l'auto-pilote anti-gâchis."
+                : "Auto-lancement désactivé pour cette tâche."
+        }
+    }
+
+    func testAutopilotTask(_ suggestion: Suggestion) {
+        Task {
+            guard let built = await engine.testAutopilotPlan(
+                taskID: suggestion.id,
+                preferredAccountID: suggestion.recommendedAccountID
+            ) else {
+                self.statusMessage = "Aucun compte CLI actif compatible pour lancer cette tâche."
+                return
+            }
+            let result = await SessionExecutor.executeWithResult(built.plan)
+            let record = AutopilotRunRecord(
+                cycleKey: built.candidate.cycleKey,
+                launchedAt: Date(),
+                accountID: built.candidate.account.accountID,
+                accountName: built.candidate.account.displayName,
+                windowLabel: built.candidate.window.label,
+                remainingPercent: built.candidate.remainingPercent,
+                hoursUntilReset: built.candidate.hoursUntilReset,
+                taskID: built.candidate.task.id,
+                taskTitle: built.candidate.task.title,
+                projectPath: built.candidate.task.projectPath,
+                promptFilePath: built.plan.promptFilePath,
+                succeeded: result.succeeded,
+                summary: result.message
+            )
+            self.state = await engine.recordAutopilotRun(record)
+            self.statusMessage = result.message
         }
     }
 
@@ -406,6 +501,11 @@ final class AppModel {
 enum SessionExecutor {
     @MainActor
     static func execute(_ plan: LaunchPlan) async -> String {
+        await executeWithResult(plan).message
+    }
+
+    @MainActor
+    static func executeWithResult(_ plan: LaunchPlan) async -> (succeeded: Bool, message: String) {
         if plan.copiesPrompt {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(plan.prompt, forType: .string)
@@ -413,37 +513,44 @@ enum SessionExecutor {
 
         if let appPath = plan.openAppPath, FileManager.default.fileExists(atPath: appPath) {
             NSWorkspace.shared.open(URL(fileURLWithPath: appPath))
-            return "Brief copié et \((appPath as NSString).lastPathComponent) ouvert."
+            return (true, "Brief copié et \((appPath as NSString).lastPathComponent) ouvert.")
         }
 
         if let urlString = plan.openURL, let url = URL(string: urlString) {
             NSWorkspace.shared.open(url)
-            return "Brief copié et \(url.host ?? "page") ouvert dans le navigateur."
+            return (true, "Brief copié et \(url.host ?? "page") ouvert dans le navigateur.")
         }
 
         guard let shell = plan.shellCommand else {
-            return "Brief copié dans le presse-papiers."
+            return (true, "Brief copié dans le presse-papiers.")
         }
 
+        let isAutopilot = plan.promptFilePath != nil
         let runner = ProcessCommandRunner()
         switch plan.terminal {
         case .terminal, .iterm2:
-            guard let script = plan.appleScript else { return "Script de lancement indisponible." }
+            guard let script = plan.appleScript else { return (false, "Script de lancement indisponible.") }
             let result = await runner.run(executable: "/usr/bin/osascript", arguments: ["-e", script], timeout: 10, currentDirectory: nil)
             if result.succeeded {
-                return "Session ouverte dans \(plan.terminal.title). Brief prêt dans le presse-papiers (Cmd+V)."
+                let msg = isAutopilot
+                    ? "Auto-pilote : onglet \(plan.terminal.title) ouvert avec le brief envoyé automatiquement."
+                    : "Session ouverte dans \(plan.terminal.title). Brief prêt dans le presse-papiers (Cmd+V)."
+                return (true, msg)
             }
             let detail = result.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
             if detail.contains("-1743") || detail.lowercased().contains("not authorized") {
-                return "Autorisation Automation requise pour \(plan.terminal.title) (Réglages Système → Confidentialité → Automatisation)."
+                return (false, "Autorisation Automation requise pour \(plan.terminal.title) (Réglages Système → Confidentialité → Automatisation).")
             }
-            return "Lancement \(plan.terminal.title) échoué : \(detail.isEmpty ? "code \(result.exitCode)" : detail)"
+            return (false, "Lancement \(plan.terminal.title) échoué : \(detail.isEmpty ? "code \(result.exitCode)" : detail)")
 
         case .ghostty:
             let result = await runner.run(executable: "/usr/bin/open", arguments: SessionLauncher.ghosttyArguments(shell: shell), timeout: 10, currentDirectory: nil)
+            let msg = isAutopilot
+                ? "Auto-pilote : session Ghostty lancée avec le brief envoyé automatiquement."
+                : "Session ouverte dans Ghostty. Brief prêt dans le presse-papiers (Cmd+V)."
             return result.succeeded
-                ? "Session ouverte dans Ghostty. Brief prêt dans le presse-papiers (Cmd+V)."
-                : "Lancement Ghostty impossible (code \(result.exitCode))."
+                ? (true, msg)
+                : (false, "Lancement Ghostty impossible (code \(result.exitCode)).")
         }
     }
 }

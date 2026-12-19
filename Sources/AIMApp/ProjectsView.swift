@@ -8,6 +8,8 @@ struct ProjectsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
+                autopilotStatusCard
+
                 if !model.state.opportunities.isEmpty {
                     OpportunityBannerStrip(opportunities: model.state.opportunities) { opp in
                         model.prepareLaunch(suggestion: opp.suggestion, accountID: opp.accountID)
@@ -25,6 +27,10 @@ struct ProjectsView: View {
                             suggestionRow(item, isManual: true)
                         }
                     }
+                }
+
+                if !model.state.autopilotRuns.isEmpty {
+                    autopilotHistorySection
                 }
 
                 // Scanned project suggestions grouped by category
@@ -59,6 +65,101 @@ struct ProjectsView: View {
                 }
             }
             .padding(20)
+        }
+    }
+
+    private var autopilotStatusCard: some View {
+        let cfg = model.state.settings.autopilot
+        let armedCount = model.state.suggestions.filter { $0.origin == "manual" && $0.autoLaunch }.count
+        let accent: Color? = cfg.enabled ? (armedCount > 0 ? AIMPalette.surplus : AIMPalette.warm) : nil
+
+        return SurfaceCard(accent: accent, padding: 14) {
+            HStack(spacing: 12) {
+                Image(systemName: cfg.enabled ? "bolt.circle.fill" : "bolt.slash.circle")
+                    .font(.system(size: 22))
+                    .foregroundStyle(cfg.enabled ? (armedCount > 0 ? AIMPalette.surplus : AIMPalette.warm) : .secondary)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 7) {
+                        Text("Auto-pilote anti-gâchis")
+                            .font(.system(size: 13.5, weight: .semibold))
+                        PillBadge(
+                            text: cfg.enabled ? "Actif" : "En pause",
+                            color: cfg.enabled ? AIMPalette.surplus : .secondary,
+                            filled: cfg.enabled
+                        )
+                        PillBadge(
+                            text: armedCount == 0 ? "Aucune tâche Auto" : "\(armedCount) tâche\(armedCount > 1 ? "s" : "") Auto",
+                            color: armedCount > 0 ? AIMPalette.surplus : AIMPalette.warm
+                        )
+                    }
+                    Text("Lance automatiquement les tâches cochées « Auto » dans un onglet iTerm2 Hotkey à ≤ \(Int(cfg.triggerHoursBeforeReset)) h du reset hebdo si ≥ \(Int(cfg.minimumRemainingPercent)) % restent inutilisés (max \(cfg.maxLaunchesPerCycle) / cycle).")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+
+                Spacer(minLength: 8)
+
+                Button {
+                    openWindow(id: "settings")
+                    NSApp.activate(ignoringOtherApps: true)
+                } label: {
+                    Image(systemName: "slider.horizontal.3")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("Régler les seuils de l'auto-pilote")
+
+                Toggle("", isOn: Binding(
+                    get: { model.state.settings.autopilot.enabled },
+                    set: { v in
+                        model.mutate { $0.autopilot.enabled = v }
+                        if v { NotificationManager.requestAuthorizationIfNeeded() }
+                    }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+            }
+        }
+    }
+
+    private var autopilotHistorySection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SectionTitleRow(title: "Historique Auto-pilote", trailing: "\(model.state.autopilotRuns.count)")
+            SurfaceCard(padding: 12) {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(Array(model.state.autopilotRuns.prefix(6).enumerated()), id: \.element.id) { idx, run in
+                        if idx > 0 { Divider().opacity(0.4) }
+                        HStack(spacing: 10) {
+                            Image(systemName: run.succeeded ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                                .font(.system(size: 12))
+                                .foregroundStyle(run.succeeded ? AIMPalette.surplus : AIMPalette.critical)
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 6) {
+                                    Text(run.taskTitle)
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .lineLimit(1)
+                                    PillBadge(text: run.accountName, color: AIMPalette.healthy)
+                                    Text("\(AIMFormat.percent(run.remainingPercent)) avant reset")
+                                        .font(.system(size: 10.5))
+                                        .foregroundStyle(.secondary)
+                                        .monospacedDigit()
+                                }
+                                Text(run.summary)
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            Spacer()
+                            Text(AIMFormat.relativeAge(from: run.launchedAt, now: Date()))
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -115,6 +216,16 @@ struct ProjectsView: View {
 
                     Toggle("Passif", isOn: $model.draftIsPassive)
                         .toggleStyle(.checkbox)
+
+                    Toggle("Auto", isOn: Binding(
+                        get: { model.draftAutoLaunch },
+                        set: { v in
+                            model.draftAutoLaunch = v
+                            if v { model.draftIsPassive = true }
+                        }
+                    ))
+                    .toggleStyle(.checkbox)
+                    .help("Autorise l'auto-pilote à lancer cette tâche automatiquement dans un onglet iTerm2 Hotkey quand un quota approche son reset.")
                 }
                 .controlSize(.small)
             }
@@ -141,11 +252,17 @@ struct ProjectsView: View {
                         if item.priority == .high {
                             PillBadge(text: "Prioritaire", color: AIMPalette.warm)
                         }
+                        if item.autoLaunch {
+                            PillBadge(text: "Auto", color: AIMPalette.surplus, filled: true)
+                        }
                         if item.isPassive {
                             PillBadge(text: "Mode passif", color: AIMPalette.surplus)
                         }
                         if item.affinity != .auto {
                             PillBadge(text: item.affinity.label, color: AIMPalette.healthy)
+                        }
+                        if let lastAuto = item.lastAutoLaunchedAt {
+                            PillBadge(text: "Auto-lancé \(AIMFormat.relativeAge(from: lastAuto, now: Date()))", color: AIMPalette.consoleBlue)
                         }
                     }
                     Text(item.detail)
@@ -165,6 +282,28 @@ struct ProjectsView: View {
 
                 HStack(spacing: 6) {
                     if isManual {
+                        Button {
+                            model.toggleTaskAutoLaunch(id: item.id, enabled: !item.autoLaunch)
+                        } label: {
+                            Label("Auto", systemImage: item.autoLaunch ? "bolt.fill" : "bolt")
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(item.autoLaunch ? AIMPalette.surplus : .secondary)
+                        .controlSize(.small)
+                        .help(item.autoLaunch ? "Désactiver l'auto-lancement" : "Autoriser l'auto-pilote sur cette tâche")
+
+                        if item.autoLaunch {
+                            Button {
+                                model.testAutopilotTask(item)
+                            } label: {
+                                Image(systemName: "play.fill")
+                            }
+                            .buttonStyle(.bordered)
+                            .tint(AIMPalette.surplus)
+                            .controlSize(.small)
+                            .help("Tester l'auto-pilote maintenant (ouvre l'onglet iTerm2 Hotkey et envoie le prompt)")
+                        }
+
                         Button("Fait") { model.markDone(item.id) }
                             .buttonStyle(.bordered)
                             .controlSize(.small)

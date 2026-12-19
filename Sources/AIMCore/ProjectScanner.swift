@@ -371,6 +371,8 @@ public enum SuggestionEngine {
                 category: task.category,
                 effort: task.effort,
                 isPassive: task.isPassive,
+                autoLaunch: task.autoLaunch,
+                lastAutoLaunchedAt: task.lastAutoLaunchedAt,
                 priority: task.priority,
                 affinity: task.affinity,
                 projectPath: task.projectPath,

@@ -12,6 +12,7 @@ public actor AIMEngine {
     private var lastDiagnostics: [CollectorDiagnostic] = []
     private var lastScan = ProjectScanResult(projects: [], notes: [])
     private var platformCache: [String: CachedPlatformBilling] = [:]
+    private var autopilotRuns: [AutopilotRunRecord] = []
     private var hasCompletedLiveRefresh = false
     private var notifiedKeys = Set<String>()
     private let agentExportPath: String
@@ -48,6 +49,9 @@ public actor AIMEngine {
         }
         if let pCache = try? self.store.loadPlatformCache() {
             self.platformCache = pCache
+        }
+        if let runs = try? self.store.loadAutopilotRuns() {
+            self.autopilotRuns = runs
         }
     }
 
@@ -304,6 +308,7 @@ public actor AIMEngine {
         projectPath: String?,
         effort: Effort,
         isPassive: Bool = true,
+        autoLaunch: Bool = false,
         priority: TaskPriority = .normal,
         affinity: AccountAffinity = .auto,
         now: Date = Date()
@@ -317,11 +322,105 @@ public actor AIMEngine {
             projectPath: projectPath,
             effort: effort,
             isPassive: isPassive,
+            autoLaunch: autoLaunch,
             priority: priority,
             affinity: affinity,
             createdAt: now
         )
         try? store.upsertTask(task)
+        return rebuild(now: now)
+    }
+
+    @discardableResult
+    public func toggleTaskAutoLaunch(id: String, enabled: Bool, now: Date = Date()) -> DashboardState {
+        let raw = id.hasPrefix("manual:") ? String(id.dropFirst("manual:".count)) : id
+        if var task = (try? store.loadTasks())?.first(where: { $0.id == raw }) {
+            task.autoLaunch = enabled
+            if enabled { task.isPassive = true }
+            try? store.upsertTask(task)
+        }
+        return rebuild(now: now)
+    }
+
+    public func pendingAutopilotCandidates(from state: DashboardState, now: Date = Date()) -> [AutopilotCandidate] {
+        guard !state.usingDemoData, state.settings.autopilot.enabled else { return [] }
+        let tasks = (try? store.loadTasks()) ?? []
+        return AutopilotEngine.evaluate(
+            reports: state.activeAccounts,
+            tasks: tasks,
+            existingRuns: autopilotRuns,
+            config: state.settings.autopilot,
+            now: now
+        )
+    }
+
+    public func autopilotLaunchPlan(
+        for candidate: AutopilotCandidate,
+        runID: String = UUID().uuidString,
+        revealOverride: Bool? = nil
+    ) -> LaunchPlan? {
+        let settings = loadSettingsSafe()
+        return SessionLauncher.autopilotPlan(
+            candidate: candidate,
+            settings: settings,
+            home: home,
+            runID: runID,
+            revealOverride: revealOverride
+        )
+    }
+
+    public func testAutopilotPlan(
+        taskID: String,
+        preferredAccountID: String?,
+        now: Date = Date()
+    ) -> (candidate: AutopilotCandidate, plan: LaunchPlan)? {
+        let raw = taskID.hasPrefix("manual:") ? String(taskID.dropFirst("manual:".count)) : taskID
+        let state = rebuild(now: now)
+        guard let task = ((try? store.loadTasks()) ?? []).first(where: { $0.id == raw }) else { return nil }
+        let account: AccountReport? = {
+            if let preferredAccountID,
+               let match = state.activeAccounts.first(where: { $0.accountID == preferredAccountID && $0.launchCLI != nil && $0.launchCLI != "zsh" }) {
+                return match
+            }
+            return state.activeAccounts.first { acc in
+                guard let cli = acc.launchCLI, cli != "zsh", acc.hasSignal else { return false }
+                return OpportunityEngine.matches(affinity: task.affinity, provider: acc.provider)
+            } ?? state.activeAccounts.first(where: { $0.launchCLI != nil && $0.launchCLI != "zsh" })
+        }()
+        guard let account else { return nil }
+        let win = account.headline ?? SurplusEngine().metrics(
+            for: QuotaWindow(kind: .weekly, label: "Hebdo", usedPercent: 0),
+            now: now
+        )
+        let rem = win.remainingPercent ?? 100
+        let hoursLeft = win.resetsAt.map { max(0, $0.timeIntervalSince(now) / 3600.0) } ?? 0
+        let candidate = AutopilotCandidate(
+            cycleKey: "manual-test|\(account.accountID)|\(Int(now.timeIntervalSince1970))",
+            account: account,
+            window: win,
+            task: task,
+            hoursUntilReset: hoursLeft,
+            remainingPercent: rem,
+            reason: "Test manuel Auto-pilote · \(account.displayName)"
+        )
+        guard let plan = autopilotLaunchPlan(for: candidate, revealOverride: true) else { return nil }
+        return (candidate, plan)
+    }
+
+    @discardableResult
+    public func recordAutopilotRun(_ record: AutopilotRunRecord, now: Date = Date()) -> DashboardState {
+        autopilotRuns.insert(record, at: 0)
+        if autopilotRuns.count > 50 {
+            autopilotRuns = Array(autopilotRuns.prefix(50))
+        }
+        try? store.saveAutopilotRuns(autopilotRuns)
+
+        if record.succeeded {
+            if var task = (try? store.loadTasks())?.first(where: { $0.id == record.taskID }) {
+                task.lastAutoLaunchedAt = record.launchedAt
+                try? store.upsertTask(task)
+            }
+        }
         return rebuild(now: now)
     }
 
@@ -468,6 +567,7 @@ public actor AIMEngine {
             agentExportPath: agentExportPath,
             discoveredProjects: scan.projects,
             suggestions: suggestions,
+            autopilotRuns: autopilotRuns,
             diagnostics: lastDiagnostics,
             startupWarning: startupWarning
         )

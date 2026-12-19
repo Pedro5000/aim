@@ -11,6 +11,7 @@ public struct LaunchPlan: Equatable, Sendable {
     public var appleScript: String?
     public var openURL: String?
     public var openAppPath: String?
+    public var promptFilePath: String?
     public var copiesPrompt: Bool
     public var summary: String
     public var environmentName: String?
@@ -26,6 +27,7 @@ public struct LaunchPlan: Equatable, Sendable {
         appleScript: String?,
         openURL: String?,
         openAppPath: String? = nil,
+        promptFilePath: String? = nil,
         copiesPrompt: Bool,
         summary: String,
         environmentName: String? = nil
@@ -40,6 +42,7 @@ public struct LaunchPlan: Equatable, Sendable {
         self.appleScript = appleScript
         self.openURL = openURL
         self.openAppPath = openAppPath
+        self.promptFilePath = promptFilePath
         self.copiesPrompt = copiesPrompt
         self.summary = summary
         self.environmentName = environmentName
@@ -202,11 +205,100 @@ public enum SessionLauncher {
         )
     }
 
+    public static func craftAutopilotPrompt(candidate: AutopilotCandidate) -> String {
+        let projectName = candidate.task.projectPath.map { ($0 as NSString).lastPathComponent }
+        var lines: [String] = [
+            "[AIM Auto-pilote · Anti-gâchis]",
+            "Créneau : \(candidate.reason)"
+        ]
+        if let projectName { lines.append("Projet : \(projectName)") }
+        lines.append("Objectif : \(candidate.task.title)")
+        let trimmedDetail = candidate.task.details.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedDetail.isEmpty { lines.append(trimmedDetail) }
+        lines.append("Catégorie : \(candidate.task.category.title) · Effort : \(candidate.task.effort.label)")
+        lines.append("Consigne : analyse d'abord le dépôt, exécute proprement les améliorations sûres et vérifiables sur une branche de travail (sans jamais forcer ni pousser sur main), fais passer les tests, puis résume clairement ce qui a été fait.")
+        let full = lines.joined(separator: "\n")
+        return full.count > 4000 ? String(full.prefix(4000)) : full
+    }
+
+    public static func writePromptFile(
+        _ prompt: String,
+        runID: String,
+        home: String = FileManager.default.homeDirectoryForCurrentUser.path
+    ) -> String? {
+        let dir = AIMPaths.autopilotPromptsDirectory(home: home)
+        let fm = FileManager.default
+        do {
+            try fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
+            try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir)
+            let safeID = runID.filter { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }
+            let fileName = (safeID.isEmpty ? UUID().uuidString : safeID) + ".txt"
+            let path = (dir as NSString).appendingPathComponent(fileName)
+            try Data(prompt.utf8).write(to: URL(fileURLWithPath: path), options: .atomic)
+            try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path)
+            return path
+        } catch {
+            return nil
+        }
+    }
+
+    public static func autopilotPlan(
+        candidate: AutopilotCandidate,
+        settings: AppSettings,
+        home: String = FileManager.default.homeDirectoryForCurrentUser.path,
+        runID: String = UUID().uuidString,
+        revealOverride: Bool? = nil
+    ) -> LaunchPlan? {
+        guard let executable = candidate.account.launchCLI ?? candidate.account.provider.defaultLaunchCLI,
+              LaunchSafety.isSafeExecutable(executable),
+              executable != "zsh" else {
+            return nil
+        }
+        let prompt = craftAutopilotPrompt(candidate: candidate)
+        guard let promptPath = writePromptFile(prompt, runID: runID, home: home) else {
+            return nil
+        }
+        let envName = settings.passAPIKeyToSession ? candidate.account.launchEnvironmentName : nil
+        let shell = singleLineShellCommand(
+            executable: executable,
+            projectPath: candidate.task.projectPath,
+            environmentName: envName,
+            envOverrides: candidate.account.launchEnvOverrides,
+            promptFilePath: promptPath
+        )
+        let reveal = revealOverride ?? settings.autopilot.revealHotkeyWindow
+        let script = appleScript(
+            shell: shell,
+            terminal: settings.terminal,
+            itermOpenInHotkeyWindow: settings.itermOpenInHotkeyWindow,
+            revealWindow: reveal
+        )
+        let targetDesc = (settings.terminal == .iterm2 && settings.itermOpenInHotkeyWindow)
+            ? "un onglet \(settings.terminal.title) (Hotkey)"
+            : settings.terminal.title
+        return LaunchPlan(
+            accountID: candidate.account.accountID,
+            accountName: candidate.account.displayName,
+            title: candidate.task.title,
+            prompt: prompt,
+            workingDirectory: candidate.task.projectPath,
+            terminal: settings.terminal,
+            shellCommand: shell,
+            appleScript: script,
+            openURL: nil,
+            promptFilePath: promptPath,
+            copiesPrompt: false,
+            summary: "Auto-pilote : `\(executable)` lancé dans \(targetDesc) avec le brief envoyé automatiquement.",
+            environmentName: envName
+        )
+    }
+
     public static func singleLineShellCommand(
         executable: String,
         projectPath: String?,
         environmentName: String? = nil,
-        envOverrides: [String: String] = [:]
+        envOverrides: [String: String] = [:],
+        promptFilePath: String? = nil
     ) -> String {
         var parts: [String] = []
         if let projectPath, !projectPath.isEmpty {
@@ -217,6 +309,25 @@ public enum SessionLauncher {
         }
         if let envSnippet = keychainExportSnippet(environmentName) {
             parts.append(envSnippet)
+        }
+        if let promptFilePath, !promptFilePath.isEmpty {
+            parts.append("printf '%s\\n' 'AIM Auto-pilote · Tâche lancée automatiquement avant expiration du quota.'")
+            parts.append("AIM_PROMPT=\"$(/bin/cat \(LaunchSafety.shellQuote(promptFilePath)))\"")
+            switch executable {
+            case "agy":
+                parts.append("exec agy --prompt-interactive \"$AIM_PROMPT\"")
+            case "gemini":
+                parts.append("exec gemini -i \"$AIM_PROMPT\"")
+            case "claude", "codex", "grok":
+                parts.append("exec \(executable) \"$AIM_PROMPT\"")
+            case "cursor":
+                parts.append("cursor .")
+            case "zsh":
+                parts.append("exec /bin/zsh -l")
+            default:
+                parts.append("exec \(executable) \"$AIM_PROMPT\"")
+            }
+            return parts.joined(separator: " && ")
         }
         parts.append("printf '%s\\n' 'AIM · Brief copié dans le presse-papiers (Cmd+V).'")
         switch executable {
@@ -243,19 +354,22 @@ public enum SessionLauncher {
     public static func appleScript(
         shell: String,
         terminal: TerminalApp,
-        itermOpenInHotkeyWindow: Bool = true
+        itermOpenInHotkeyWindow: Bool = true,
+        revealWindow: Bool = true
     ) -> String? {
         let escaped = LaunchSafety.appleScriptEscape(shell)
         switch terminal {
         case .terminal:
+            let activateLine = revealWindow ? "activate\n    " : ""
             return """
             tell application "Terminal"
-                activate
-                do script "\(escaped)"
+                \(activateLine)do script "\(escaped)"
             end tell
             """
         case .iterm2:
             if itermOpenInHotkeyWindow {
+                let revealHotkeyLine = revealWindow ? "\n            reveal hotkey window" : ""
+                let activateBlock = revealWindow ? "\n        activate" : ""
                 return """
                 tell application "iTerm"
                     set targetWindow to missing value
@@ -280,21 +394,17 @@ public enum SessionLauncher {
                             end if
                             tell current session of newTab
                                 write text "\(escaped)"
-                            end tell
-                            reveal hotkey window
-                        end tell
-                        activate
+                            end tell\(revealHotkeyLine)
+                        end tell\(activateBlock)
                     else if (count of windows) > 0 then
                         tell current window
                             set newTab to (create tab with default profile)
                             tell current session of newTab
                                 write text "\(escaped)"
                             end tell
-                        end tell
-                        activate
+                        end tell\(activateBlock)
                     else
-                        activate
-                        create window with default profile
+                        \(revealWindow ? "activate\n        " : "")create window with default profile
                         tell current session of current window
                             write text "\(escaped)"
                         end tell
@@ -304,8 +414,7 @@ public enum SessionLauncher {
             }
             return """
             tell application "iTerm"
-                activate
-                create window with default profile
+                \(revealWindow ? "activate\n    " : "")create window with default profile
                 tell current session of current window
                     write text "\(escaped)"
                 end tell

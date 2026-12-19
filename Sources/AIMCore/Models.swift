@@ -678,6 +678,81 @@ public struct CustomOffer: Codable, Equatable, Sendable, Identifiable {
     }
 }
 
+public struct AutopilotConfig: Codable, Equatable, Sendable {
+    public var enabled: Bool
+    /// Trigger automatic launch when a weekly/monthly quota resets within this many hours.
+    public var triggerHoursBeforeReset: Double
+    /// Require at least this remaining percentage before auto-launching.
+    public var minimumRemainingPercent: Double
+    /// Safety cap: maximum automatic launches per account per reset cycle.
+    public var maxLaunchesPerCycle: Int
+    /// Whether to reveal/activate the iTerm2 Hotkey Window on automatic launch (false = silent tab).
+    public var revealHotkeyWindow: Bool
+
+    public init(
+        enabled: Bool = false,
+        triggerHoursBeforeReset: Double = 12,
+        minimumRemainingPercent: Double = 15,
+        maxLaunchesPerCycle: Int = 1,
+        revealHotkeyWindow: Bool = false
+    ) {
+        self.enabled = enabled
+        self.triggerHoursBeforeReset = max(1, triggerHoursBeforeReset)
+        self.minimumRemainingPercent = max(1, min(95, minimumRemainingPercent))
+        self.maxLaunchesPerCycle = max(1, maxLaunchesPerCycle)
+        self.revealHotkeyWindow = revealHotkeyWindow
+    }
+}
+
+public struct AutopilotRunRecord: Codable, Equatable, Sendable, Identifiable {
+    public var id: String
+    public var cycleKey: String
+    public var launchedAt: Date
+    public var accountID: String
+    public var accountName: String
+    public var windowLabel: String
+    public var remainingPercent: Double
+    public var hoursUntilReset: Double
+    public var taskID: String
+    public var taskTitle: String
+    public var projectPath: String?
+    public var promptFilePath: String?
+    public var succeeded: Bool
+    public var summary: String
+
+    public init(
+        id: String = UUID().uuidString,
+        cycleKey: String,
+        launchedAt: Date = Date(),
+        accountID: String,
+        accountName: String,
+        windowLabel: String,
+        remainingPercent: Double,
+        hoursUntilReset: Double,
+        taskID: String,
+        taskTitle: String,
+        projectPath: String? = nil,
+        promptFilePath: String? = nil,
+        succeeded: Bool,
+        summary: String
+    ) {
+        self.id = id
+        self.cycleKey = cycleKey
+        self.launchedAt = launchedAt
+        self.accountID = accountID
+        self.accountName = accountName
+        self.windowLabel = windowLabel
+        self.remainingPercent = remainingPercent
+        self.hoursUntilReset = hoursUntilReset
+        self.taskID = taskID
+        self.taskTitle = taskTitle
+        self.projectPath = projectPath
+        self.promptFilePath = promptFilePath
+        self.succeeded = succeeded
+        self.summary = summary
+    }
+}
+
 public struct AppSettings: Codable, Equatable, Sendable {
     public var appearance: AppearanceMode
     public var demoMode: Bool
@@ -695,9 +770,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var underUsedMinSurplus: Double
     public var rollingDays: Int
 
-    // Passive-mode & opportunity notifications
+    // Passive-mode, opportunity notifications & anti-waste autopilot
     public var enableOpportunityNotifications: Bool
     public var expiryWarningDays: Int
+    public var autopilot: AutopilotConfig
 
     // Multi-account Anthropic + Gemini family + OpenAI / xAI paid keys + Mammouth
     public var anthropicProfiles: [AnthropicProfileConfig]
@@ -738,6 +814,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
             rollingDays: 7,
             enableOpportunityNotifications: true,
             expiryWarningDays: 5,
+            autopilot: AutopilotConfig(),
             anthropicProfiles: AnthropicProfileConfig.defaultProfiles,
             geminiOpenClaw: OpenClawQuotaConfig(),
             geminiMonthly: ManualBudgetConfig(unit: "crédits"),
@@ -773,6 +850,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         rollingDays: Int = 7,
         enableOpportunityNotifications: Bool = true,
         expiryWarningDays: Int = 5,
+        autopilot: AutopilotConfig = AutopilotConfig(),
         anthropicProfiles: [AnthropicProfileConfig] = AnthropicProfileConfig.defaultProfiles,
         geminiOpenClaw: OpenClawQuotaConfig = OpenClawQuotaConfig(),
         geminiMonthly: ManualBudgetConfig = ManualBudgetConfig(unit: "crédits"),
@@ -805,6 +883,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.rollingDays = rollingDays
         self.enableOpportunityNotifications = enableOpportunityNotifications
         self.expiryWarningDays = expiryWarningDays
+        self.autopilot = autopilot
         self.anthropicProfiles = anthropicProfiles
         self.geminiOpenClaw = geminiOpenClaw
         self.geminiMonthly = geminiMonthly
@@ -838,7 +917,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         case terminal, itermOpenInHotkeyWindow, passAPIKeyToSession, grokSharesXWeeklyPool
         case projectRoots, includeGitHubIssues
         case underUsedMinElapsed, underUsedMinSurplus, rollingDays
-        case enableOpportunityNotifications, expiryWarningDays
+        case enableOpportunityNotifications, expiryWarningDays, autopilot
         case anthropicProfiles, geminiOpenClaw, geminiMonthly, geminiAPI, geminiAPITier, geminiPaidAPI
         case openaiAPI, xaiAPI, xaiTeamID, mammouth, customOffers, manualAPIKeys, localKeyAssignments
         case envDirectory
@@ -864,6 +943,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         rollingDays = try c.decodeIfPresent(Int.self, forKey: .rollingDays) ?? d.rollingDays
         enableOpportunityNotifications = try c.decodeIfPresent(Bool.self, forKey: .enableOpportunityNotifications) ?? d.enableOpportunityNotifications
         expiryWarningDays = try c.decodeIfPresent(Int.self, forKey: .expiryWarningDays) ?? d.expiryWarningDays
+        autopilot = try c.decodeIfPresent(AutopilotConfig.self, forKey: .autopilot) ?? d.autopilot
         anthropicProfiles = try c.decodeIfPresent([AnthropicProfileConfig].self, forKey: .anthropicProfiles) ?? d.anthropicProfiles
         geminiOpenClaw = try c.decodeIfPresent(OpenClawQuotaConfig.self, forKey: .geminiOpenClaw) ?? d.geminiOpenClaw
         geminiMonthly = try c.decodeIfPresent(ManualBudgetConfig.self, forKey: .geminiMonthly) ?? d.geminiMonthly
@@ -1314,6 +1394,8 @@ public struct ManualTask: Codable, Equatable, Sendable, Identifiable {
     public var projectPath: String?
     public var effort: Effort
     public var isPassive: Bool
+    public var autoLaunch: Bool
+    public var lastAutoLaunchedAt: Date?
     public var priority: TaskPriority
     public var affinity: AccountAffinity
     public var createdAt: Date
@@ -1327,6 +1409,8 @@ public struct ManualTask: Codable, Equatable, Sendable, Identifiable {
         projectPath: String? = nil,
         effort: Effort = .medium,
         isPassive: Bool = true,
+        autoLaunch: Bool = false,
+        lastAutoLaunchedAt: Date? = nil,
         priority: TaskPriority = .normal,
         affinity: AccountAffinity = .auto,
         createdAt: Date = Date(),
@@ -1339,6 +1423,8 @@ public struct ManualTask: Codable, Equatable, Sendable, Identifiable {
         self.projectPath = projectPath
         self.effort = effort
         self.isPassive = isPassive
+        self.autoLaunch = autoLaunch
+        self.lastAutoLaunchedAt = lastAutoLaunchedAt
         self.priority = priority
         self.affinity = affinity
         self.createdAt = createdAt
@@ -1346,7 +1432,7 @@ public struct ManualTask: Codable, Equatable, Sendable, Identifiable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, title, details, category, projectPath, effort, isPassive, priority, affinity, createdAt, status
+        case id, title, details, category, projectPath, effort, isPassive, autoLaunch, lastAutoLaunchedAt, priority, affinity, createdAt, status
     }
 
     public init(from decoder: Decoder) throws {
@@ -1358,6 +1444,8 @@ public struct ManualTask: Codable, Equatable, Sendable, Identifiable {
         projectPath = try c.decodeIfPresent(String.self, forKey: .projectPath)
         effort = try c.decodeIfPresent(Effort.self, forKey: .effort) ?? .medium
         isPassive = try c.decodeIfPresent(Bool.self, forKey: .isPassive) ?? true
+        autoLaunch = try c.decodeIfPresent(Bool.self, forKey: .autoLaunch) ?? false
+        lastAutoLaunchedAt = try c.decodeIfPresent(Date.self, forKey: .lastAutoLaunchedAt)
         priority = try c.decodeIfPresent(TaskPriority.self, forKey: .priority) ?? .normal
         affinity = try c.decodeIfPresent(AccountAffinity.self, forKey: .affinity) ?? .auto
         createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
@@ -1372,6 +1460,8 @@ public struct Suggestion: Equatable, Sendable, Identifiable {
     public var category: SuggestionCategory
     public var effort: Effort
     public var isPassive: Bool
+    public var autoLaunch: Bool
+    public var lastAutoLaunchedAt: Date?
     public var priority: TaskPriority
     public var affinity: AccountAffinity
     public var projectPath: String?
@@ -1389,6 +1479,8 @@ public struct Suggestion: Equatable, Sendable, Identifiable {
         category: SuggestionCategory,
         effort: Effort,
         isPassive: Bool = true,
+        autoLaunch: Bool = false,
+        lastAutoLaunchedAt: Date? = nil,
         priority: TaskPriority = .normal,
         affinity: AccountAffinity = .auto,
         projectPath: String?,
@@ -1405,6 +1497,8 @@ public struct Suggestion: Equatable, Sendable, Identifiable {
         self.category = category
         self.effort = effort
         self.isPassive = isPassive
+        self.autoLaunch = autoLaunch
+        self.lastAutoLaunchedAt = lastAutoLaunchedAt
         self.priority = priority
         self.affinity = affinity
         self.projectPath = projectPath
@@ -1500,6 +1594,7 @@ public struct DashboardState: Equatable, Sendable {
     public var agentExportPath: String
     public var discoveredProjects: [ProjectInsight]
     public var suggestions: [Suggestion]
+    public var autopilotRuns: [AutopilotRunRecord]
     public var diagnostics: [CollectorDiagnostic]
     public var startupWarning: String?
 
@@ -1547,6 +1642,7 @@ public struct DashboardState: Equatable, Sendable {
         agentExportPath: String = AIMPaths.agentExportPath,
         discoveredProjects: [ProjectInsight] = [],
         suggestions: [Suggestion],
+        autopilotRuns: [AutopilotRunRecord] = [],
         diagnostics: [CollectorDiagnostic],
         startupWarning: String?
     ) {
@@ -1565,6 +1661,7 @@ public struct DashboardState: Equatable, Sendable {
         self.agentExportPath = agentExportPath
         self.discoveredProjects = discoveredProjects
         self.suggestions = suggestions
+        self.autopilotRuns = autopilotRuns
         self.diagnostics = diagnostics
         self.startupWarning = startupWarning
     }
@@ -1589,6 +1686,10 @@ public enum AIMPaths {
 
     public static var agentExportPath: String {
         agentExportDirectory() + "/quotas.json"
+    }
+
+    public static func autopilotPromptsDirectory(home: String = FileManager.default.homeDirectoryForCurrentUser.path) -> String {
+        (agentExportDirectory(home: home) as NSString).appendingPathComponent("prompts")
     }
 }
 

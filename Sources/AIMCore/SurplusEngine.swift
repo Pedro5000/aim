@@ -359,3 +359,143 @@ public enum OpportunityEngine {
         }
     }
 }
+
+// MARK: - Anti-Waste Autopilot Engine
+
+public struct AutopilotCandidate: Equatable, Sendable, Identifiable {
+    public var id: String { cycleKey }
+    public var cycleKey: String
+    public var account: AccountReport
+    public var window: WindowMetrics
+    public var task: ManualTask
+    public var hoursUntilReset: Double
+    public var remainingPercent: Double
+    public var reason: String
+
+    public init(
+        cycleKey: String,
+        account: AccountReport,
+        window: WindowMetrics,
+        task: ManualTask,
+        hoursUntilReset: Double,
+        remainingPercent: Double,
+        reason: String
+    ) {
+        self.cycleKey = cycleKey
+        self.account = account
+        self.window = window
+        self.task = task
+        self.hoursUntilReset = hoursUntilReset
+        self.remainingPercent = remainingPercent
+        self.reason = reason
+    }
+}
+
+public enum AutopilotEngine {
+    /// Selects expiring weekly/monthly CLI quotas that have remaining capacity within the anti-waste window
+    /// and pairs each eligible account with the highest-priority open task explicitly marked `autoLaunch == true`.
+    public static func evaluate(
+        reports: [AccountReport],
+        tasks: [ManualTask],
+        existingRuns: [AutopilotRunRecord],
+        config: AutopilotConfig,
+        now: Date
+    ) -> [AutopilotCandidate] {
+        guard config.enabled else { return [] }
+
+        let taskCooldownSeconds: TimeInterval = 6 * 3600
+        let eligibleTasks = tasks
+            .filter { task in
+                guard task.status == .open && task.autoLaunch else { return false }
+                if let last = task.lastAutoLaunchedAt, now.timeIntervalSince(last) < taskCooldownSeconds {
+                    return false
+                }
+                return true
+            }
+            .sorted { a, b in
+                if a.priority.rank != b.priority.rank { return a.priority.rank < b.priority.rank }
+                return a.createdAt < b.createdAt
+            }
+        guard !eligibleTasks.isEmpty else { return [] }
+
+        let maxSeconds = max(1, config.triggerHoursBeforeReset) * 3600
+        let minRemaining = config.minimumRemainingPercent
+
+        struct TriggeredWindow {
+            var account: AccountReport
+            var window: WindowMetrics
+            var cycleKey: String
+            var hoursUntilReset: Double
+            var remainingPercent: Double
+        }
+
+        var triggered: [TriggeredWindow] = []
+        for report in reports where report.hasSignal {
+            // Only accounts that can actually launch an interactive CLI session in a terminal tab.
+            if report.provider == .xaiAPI || report.provider == .openaiAPI || report.provider == .anthropicAPI { continue }
+            guard let cli = report.launchCLI, LaunchSafety.isSafeExecutable(cli), cli != "zsh" else { continue }
+
+            let candidateWindows = report.windows.filter { win in
+                guard win.hasSignal && !win.isExpired && !win.isBlockedByParent else { return false }
+                guard win.kind == .weekly || win.kind == .scopedWeekly || win.kind == .monthly else { return false }
+                if report.provider == .claudeProfile && win.kind == .monthly { return false }
+                guard let rem = win.remainingPercent, rem >= minRemaining else { return false }
+                guard let resetsAt = win.resetsAt else { return false }
+                let timeLeft = resetsAt.timeIntervalSince(now)
+                return timeLeft > 0 && timeLeft <= maxSeconds
+            }
+
+            // Pick the most urgent (earliest reset) qualifying window on this account.
+            guard let best = candidateWindows.min(by: { ($0.resetsAt ?? .distantFuture) < ($1.resetsAt ?? .distantFuture) }),
+                  let resetsAt = best.resetsAt,
+                  let rem = best.remainingPercent else { continue }
+
+            let cycleStamp = Int(resetsAt.timeIntervalSince1970 / 3600)
+            let cycleKey = "\(report.accountID)|\(best.kind.rawValue)|\(cycleStamp)"
+
+            let priorCount = existingRuns.filter { run in
+                guard run.cycleKey == cycleKey else { return false }
+                return run.succeeded || now.timeIntervalSince(run.launchedAt) < 3600
+            }.count
+            guard priorCount < config.maxLaunchesPerCycle else { continue }
+
+            triggered.append(TriggeredWindow(
+                account: report,
+                window: best,
+                cycleKey: cycleKey,
+                hoursUntilReset: resetsAt.timeIntervalSince(now) / 3600.0,
+                remainingPercent: rem
+            ))
+        }
+
+        triggered.sort { a, b in
+            if abs(a.hoursUntilReset - b.hoursUntilReset) > 0.05 {
+                return a.hoursUntilReset < b.hoursUntilReset
+            }
+            return a.remainingPercent > b.remainingPercent
+        }
+
+        var usedTaskIDs = Set<String>()
+        var results: [AutopilotCandidate] = []
+        for item in triggered {
+            guard let picked = eligibleTasks.first(where: { task in
+                !usedTaskIDs.contains(task.id) && OpportunityEngine.matches(affinity: task.affinity, provider: item.account.provider)
+            }) else {
+                continue
+            }
+            usedTaskIDs.insert(picked.id)
+            let countdown = item.window.resetsAt.map { AIMFormat.countdown(to: $0, now: now) } ?? ""
+            let reason = "\(item.account.displayName) (\(item.window.label)) : \(AIMFormat.percent(item.remainingPercent)) restant · reset dans \(countdown)"
+            results.append(AutopilotCandidate(
+                cycleKey: item.cycleKey,
+                account: item.account,
+                window: item.window,
+                task: picked,
+                hoursUntilReset: item.hoursUntilReset,
+                remainingPercent: item.remainingPercent,
+                reason: reason
+            ))
+        }
+        return results
+    }
+}

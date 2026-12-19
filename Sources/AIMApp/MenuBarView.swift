@@ -629,6 +629,22 @@ struct MenuBarPopoverView: View {
 
     private func passiveTabContent(tokens t: AIMSurfaceTokens) -> some View {
         VStack(spacing: 0) {
+            if model.state.settings.autopilot.enabled {
+                let armed = model.state.suggestions.filter { $0.origin == "manual" && $0.autoLaunch }.count
+                HStack(spacing: 6) {
+                    Image(systemName: "bolt.circle.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(armed > 0 ? AIMPalette.surplus : AIMPalette.warm)
+                    Text("Auto-pilote actif · ≤ \(Int(model.state.settings.autopilot.triggerHoursBeforeReset)) h · \(armed) tâche\(armed > 1 ? "s" : "") Auto")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background((armed > 0 ? AIMPalette.surplus : AIMPalette.warm).opacity(0.08))
+                Rectangle().fill(t.hairline).frame(height: 1)
+            }
             ScrollView {
                 VStack(alignment: .leading, spacing: 9) {
                     if model.state.opportunities.isEmpty {

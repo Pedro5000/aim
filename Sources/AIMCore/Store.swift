@@ -12,6 +12,8 @@ public protocol AIMStoring: Sendable {
     func deleteTask(id: String) throws
     func loadPlatformCache() throws -> [String: CachedPlatformBilling]
     func savePlatformCache(_ cache: [String: CachedPlatformBilling]) throws
+    func loadAutopilotRuns() throws -> [AutopilotRunRecord]
+    func saveAutopilotRuns(_ runs: [AutopilotRunRecord]) throws
     func prune(before: Date) throws
 }
 
@@ -21,6 +23,7 @@ public final class MemoryStore: AIMStoring, @unchecked Sendable {
     private var rows: [String: (snapshot: AccountSnapshot, window: QuotaWindow)] = [:]
     private var tasks: [ManualTask] = []
     private var platformCache: [String: CachedPlatformBilling] = [:]
+    private var autopilotRuns: [AutopilotRunRecord] = []
 
     public init() {}
 
@@ -115,6 +118,16 @@ public final class MemoryStore: AIMStoring, @unchecked Sendable {
     public func savePlatformCache(_ cache: [String: CachedPlatformBilling]) throws {
         lock.lock(); defer { lock.unlock() }
         platformCache = cache
+    }
+
+    public func loadAutopilotRuns() throws -> [AutopilotRunRecord] {
+        lock.lock(); defer { lock.unlock() }
+        return autopilotRuns.sorted { $0.launchedAt > $1.launchedAt }
+    }
+
+    public func saveAutopilotRuns(_ runs: [AutopilotRunRecord]) throws {
+        lock.lock(); defer { lock.unlock() }
+        autopilotRuns = Array(runs.sorted { $0.launchedAt > $1.launchedAt }.prefix(50))
     }
 
     public func prune(before: Date) throws {
@@ -375,6 +388,43 @@ public final class SQLiteStore: AIMStoring, @unchecked Sendable {
             }
             try execSingleText(
                 "INSERT INTO meta(key, value) VALUES('platform_billing_cache_v1', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value;",
+                value: json
+            )
+            try? exec("PRAGMA wal_checkpoint(TRUNCATE);")
+        }
+    }
+
+    public func loadAutopilotRuns() throws -> [AutopilotRunRecord] {
+        try queue.sync {
+            let sql = "SELECT value FROM meta WHERE key = 'autopilot_runs_v1' LIMIT 1;"
+            var stmt: OpaquePointer?
+            guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
+                throw AIMError.sqlite(errmsg())
+            }
+            defer { sqlite3_finalize(stmt) }
+            guard sqlite3_step(stmt) == SQLITE_ROW, let cStr = sqlite3_column_text(stmt, 0),
+                  let data = String(cString: cStr).data(using: .utf8) else {
+                return []
+            }
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .iso8601
+            return ((try? decoder.decode([AutopilotRunRecord].self, from: data)) ?? [])
+                .sorted { $0.launchedAt > $1.launchedAt }
+        }
+    }
+
+    public func saveAutopilotRuns(_ runs: [AutopilotRunRecord]) throws {
+        try queue.sync {
+            let trimmed = Array(runs.sorted { $0.launchedAt > $1.launchedAt }.prefix(50))
+            let encoder = JSONEncoder()
+            encoder.dateEncodingStrategy = .iso8601
+            encoder.outputFormatting = [.sortedKeys]
+            let data = try encoder.encode(trimmed)
+            guard let json = String(data: data, encoding: .utf8) else {
+                throw AIMError.sqlite("Encodage historique auto-pilote impossible.")
+            }
+            try execSingleText(
+                "INSERT INTO meta(key, value) VALUES('autopilot_runs_v1', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value;",
                 value: json
             )
             try? exec("PRAGMA wal_checkpoint(TRUNCATE);")

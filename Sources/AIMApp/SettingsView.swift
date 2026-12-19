@@ -142,6 +142,45 @@ struct SettingsView: View {
                 )
             }
 
+            Section("Auto-pilote anti-gâchis") {
+                Toggle("Activer l'auto-pilote anti-gâchis", isOn: Binding(
+                    get: { model.state.settings.autopilot.enabled },
+                    set: { v in
+                        model.mutate { $0.autopilot.enabled = v }
+                        if v { NotificationManager.requestAuthorizationIfNeeded() }
+                    }
+                ))
+
+                Stepper(
+                    "Déclencher à ≤ \(Int(model.state.settings.autopilot.triggerHoursBeforeReset)) h avant reset hebdo",
+                    value: Binding(
+                        get: { model.state.settings.autopilot.triggerHoursBeforeReset },
+                        set: { v in model.mutate { $0.autopilot.triggerHoursBeforeReset = v } }
+                    ),
+                    in: 2...48,
+                    step: 2
+                )
+
+                Stepper(
+                    "Si au moins \(Int(model.state.settings.autopilot.minimumRemainingPercent)) % du quota reste inutilisé",
+                    value: Binding(
+                        get: { model.state.settings.autopilot.minimumRemainingPercent },
+                        set: { v in model.mutate { $0.autopilot.minimumRemainingPercent = v } }
+                    ),
+                    in: 5...60,
+                    step: 5
+                )
+
+                Toggle("Révéler la fenêtre Hotkey iTerm2 au lancement automatique", isOn: Binding(
+                    get: { model.state.settings.autopilot.revealHotkeyWindow },
+                    set: { v in model.mutate { $0.autopilot.revealHotkeyWindow = v } }
+                ))
+
+                Text("Seules les tâches cochées « Auto » dans Mode passif peuvent être lancées (max \(model.state.settings.autopilot.maxLaunchesPerCycle) lancement par compte et par cycle de reset). Le prompt est envoyé automatiquement dans l'onglet sans écraser le presse-papiers.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+
             Section("Sessions") {
                 Picker("Terminal", selection: Binding(
                     get: { model.state.settings.terminal },
