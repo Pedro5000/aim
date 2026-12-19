@@ -108,9 +108,10 @@ public final class ProcessCommandRunner: CommandRunning, @unchecked Sendable {
             process.currentDirectoryURL = URL(fileURLWithPath: currentDirectory)
         }
         var env = ProcessInfo.processInfo.environment
-        let defaultPath = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let defaultPath = "\(home)/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
         if let existing = env["PATH"], !existing.isEmpty {
-            env["PATH"] = existing + ":" + defaultPath
+            env["PATH"] = "\(home)/.local/bin:" + existing + ":" + defaultPath
         } else {
             env["PATH"] = defaultPath
         }
@@ -216,11 +217,11 @@ public final class ProcessCommandRunner: CommandRunning, @unchecked Sendable {
         }
         let path = ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin:/usr/local/bin"
         let home = FileManager.default.homeDirectoryForCurrentUser.path
-        var directories = path.split(separator: ":").map(String.init)
+        var directories = ["\(home)/.local/bin"]
+        directories.append(contentsOf: path.split(separator: ":").map(String.init))
         directories.append(contentsOf: [
             "/opt/homebrew/bin",
             "/usr/local/bin",
-            "\(home)/.local/bin",
             "\(home)/.npm-global/bin",
             "\(home)/bin"
         ])
