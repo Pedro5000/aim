@@ -1093,7 +1093,7 @@ public actor AIMEngine {
             }
         }() : nil
 
-        let displayName: String = (provider == .custom || provider == .claudeProfile)
+        let displayName: String = (provider == .custom || provider == .claudeProfile || snapshot.accountID != provider.accountID)
             ? snapshot.displayName
             : provider.displayName
 
