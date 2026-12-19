@@ -338,11 +338,69 @@ public enum CodexBarParser {
         now: Date
     ) -> AccountSnapshot? {
         guard let root = JSON.parse(data), let obj = firstValidProviderObject(root) else { return nil }
+        return parseClaudeProfileObject(obj, profile: profile, sourceTag: sourceTag, home: home, now: now, enforceEmailMatch: true)
+    }
+
+    /// Parses all Anthropic profiles and their Claude Duet credits from a single
+    /// `codexbar usage --provider claude --source web --all-accounts --json-only` payload,
+    /// matching each returned account strictly by email or organization.
+    public static func parseClaudeAllAccounts(
+        data: Data,
+        profiles: [AnthropicProfileConfig],
+        home: String,
+        now: Date
+    ) -> (snapshots: [AccountSnapshot], billings: [CachedPlatformBilling]) {
+        guard let root = JSON.parse(data) else { return ([], []) }
+        let items: [JSONValue]
+        if let arr = root.array {
+            items = arr
+        } else if root.object != nil {
+            items = [root]
+        } else {
+            return ([], [])
+        }
+
+        var snapshots: [AccountSnapshot] = []
+        var seenProfileIDs = Set<String>()
+        for obj in items {
+            guard obj.object != nil, obj["error"] == nil else { continue }
+            let usage = obj["usage"] ?? obj
+            let identity = usage["identity"] ?? obj["identity"] ?? obj
+            let rawOrg = JSONWalk.firstString(usage, keys: ["accountOrganization"])
+                ?? JSONWalk.firstString(identity, keys: ["accountOrganization"])
+            let rawEmail = JSONWalk.firstString(usage, keys: ["accountEmail"])
+                ?? JSONWalk.firstString(identity, keys: ["accountEmail"])
+            guard let profile = matchAnthropicProfile(organizationName: rawOrg, email: rawEmail, profiles: profiles),
+                  seenProfileIDs.insert(profile.id).inserted else {
+                continue
+            }
+            if let snap = parseClaudeProfileObject(obj, profile: profile, sourceTag: AIMSource.codexbarWeb, home: home, now: now, enforceEmailMatch: false) {
+                snapshots.append(snap)
+            }
+        }
+        let billings = parseClaudeWebDuetBillings(data: data, profiles: profiles, now: now)
+        return (snapshots, billings)
+    }
+
+    private static func parseClaudeProfileObject(
+        _ obj: JSONValue,
+        profile: AnthropicProfileConfig,
+        sourceTag: String,
+        home: String,
+        now: Date,
+        enforceEmailMatch: Bool
+    ) -> AccountSnapshot? {
         let usage = obj["usage"] ?? obj
         let identity = usage["identity"] ?? obj["identity"] ?? obj
-        let email = JSONWalk.firstString(identity, keys: ["accountEmail", "email"])
+        let reportedEmail = JSONWalk.firstString(identity, keys: ["accountEmail", "email"])
             ?? JSONWalk.firstString(usage, keys: ["accountEmail"])
-            ?? profile.emailHint
+        if enforceEmailMatch,
+           let hint = profile.emailHint?.trimmingCharacters(in: .whitespacesAndNewlines), !hint.isEmpty,
+           let actual = reportedEmail?.trimmingCharacters(in: .whitespacesAndNewlines), !actual.isEmpty,
+           hint.caseInsensitiveCompare(actual) != .orderedSame {
+            return nil
+        }
+        let email = reportedEmail ?? profile.emailHint
         let plan = AIMFormat.planDisplayName(
             JSONWalk.firstString(identity, keys: ["loginMethod", "plan"])
                 ?? JSONWalk.firstString(usage, keys: ["loginMethod", "plan"])

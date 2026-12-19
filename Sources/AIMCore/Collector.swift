@@ -45,26 +45,17 @@ public final class QuotaCoordinator: Sendable {
         var allBillings: [CachedPlatformBilling] = []
 
         await withTaskGroup(of: Part.self) { group in
-            // 1. All configured Anthropic profiles in parallel
-            for profile in settings.anthropicProfiles {
-                group.addTask {
-                    let (snaps, billings, diags) = await self.collectAnthropicProfile(profile, allProfiles: settings.anthropicProfiles, home: home, now: now)
-                    return Part(snapshots: snaps, diagnostics: diags, billings: billings)
-                }
+            // 1. All configured Anthropic profiles (prefers single --all-accounts web sweep when configured,
+            //    then falls back to per-profile CLI/web for any unmatched profiles)
+            group.addTask {
+                let (snaps, billings, diags) = await self.collectAllAnthropicProfiles(settings.anthropicProfiles, home: home, now: now)
+                return Part(snapshots: snaps, diagnostics: diags, billings: billings)
             }
 
             // 1b. Anthropic Console Billing (`codexbar --provider claudeplatform`) — auto-matches active org!
             group.addTask {
                 let (billings, diags) = await self.collectClaudePlatform(profiles: settings.anthropicProfiles, home: home, now: now)
                 return Part(snapshots: [], diagnostics: diags, billings: billings)
-            }
-
-            // 1b-bis. Multi-account Claude Web Duet credits (`codexbar --provider claude --source web --all-accounts`)
-            if settings.anthropicProfiles.count > 1 {
-                group.addTask {
-                    let billings = await self.collectClaudeWebDuetAllAccounts(profiles: settings.anthropicProfiles, home: home, now: now)
-                    return Part(snapshots: [], diagnostics: [], billings: billings)
-                }
             }
 
             // 1c. Per-org Anthropic Admin API (`sk-ant-admin…`) — live API keys, workspaces & cost_report
@@ -215,6 +206,64 @@ public final class QuotaCoordinator: Sendable {
 
     // MARK: - Anthropic Multi-Profile Collector
 
+    private func collectAllAnthropicProfiles(
+        _ profiles: [AnthropicProfileConfig],
+        home: String,
+        now: Date
+    ) async -> ([AccountSnapshot], [CachedPlatformBilling], [CollectorDiagnostic]) {
+        var allSnaps: [AccountSnapshot] = []
+        var allBillings: [CachedPlatformBilling] = []
+        var allDiags: [CollectorDiagnostic] = []
+        var coveredProfileIDs = Set<String>()
+
+        if profiles.count > 1 {
+            let start = Date()
+            let args = ["usage", "--provider", "claude", "--source", "web", "--all-accounts", "--json-only", "--web-timeout", "10"]
+            let result = await runner.run(executable: "codexbar", arguments: args, timeout: 22, currentDirectory: home)
+            let ms = elapsedMs(since: start)
+            if result.launchError == nil, !result.timedOut {
+                let parsed = CodexBarParser.parseClaudeAllAccounts(data: Data(result.stdout.utf8), profiles: profiles, home: home, now: now)
+                allBillings.append(contentsOf: parsed.billings)
+                for snap in parsed.snapshots {
+                    coveredProfileIDs.insert(snap.accountID)
+                    allSnaps.append(snap)
+                    if let profile = profiles.first(where: { $0.id == snap.accountID }) {
+                        let windowsDesc = snap.windows.prefix(2).compactMap { w -> String? in
+                            w.remainingPercent.map { "\(w.label) \(AIMFormat.percent($0)) restant" }
+                        }.joined(separator: " · ")
+                        allDiags.append(CollectorDiagnostic(
+                            id: profile.id,
+                            name: "Claude · \(profile.displayName)",
+                            status: .ok,
+                            snapshotCount: 1,
+                            durationMs: ms,
+                            message: windowsDesc.isEmpty ? "Quota web lu." : windowsDesc,
+                            checkedAt: now
+                        ))
+                    }
+                }
+            }
+        }
+
+        let remaining = profiles.filter { !coveredProfileIDs.contains($0.id) }
+        if !remaining.isEmpty {
+            await withTaskGroup(of: ([AccountSnapshot], [CachedPlatformBilling], [CollectorDiagnostic]).self) { group in
+                for profile in remaining {
+                    group.addTask {
+                        await self.collectAnthropicProfile(profile, allProfiles: profiles, home: home, now: now)
+                    }
+                }
+                for await (snaps, billings, diags) in group {
+                    allSnaps.append(contentsOf: snaps)
+                    allBillings.append(contentsOf: billings)
+                    allDiags.append(contentsOf: diags)
+                }
+            }
+        }
+
+        return (allSnaps, allBillings, allDiags)
+    }
+
     private func collectAnthropicProfile(
         _ profile: AnthropicProfileConfig,
         allProfiles: [AnthropicProfileConfig],
@@ -332,17 +381,6 @@ public final class QuotaCoordinator: Sendable {
                 checkedAt: now
             )]
         )
-    }
-
-    private func collectClaudeWebDuetAllAccounts(
-        profiles: [AnthropicProfileConfig],
-        home: String,
-        now: Date
-    ) async -> [CachedPlatformBilling] {
-        let args = ["usage", "--provider", "claude", "--source", "web", "--all-accounts", "--json-only", "--web-timeout", "10"]
-        let result = await runner.run(executable: "codexbar", arguments: args, timeout: 22, currentDirectory: home)
-        guard result.launchError == nil, !result.timedOut else { return [] }
-        return CodexBarParser.parseClaudeWebDuetBillings(data: Data(result.stdout.utf8), profiles: profiles, now: now)
     }
 
     private func collectGoogleDeveloper(home: String, now: Date) async -> ([CachedPlatformBilling], CollectorDiagnostic?) {

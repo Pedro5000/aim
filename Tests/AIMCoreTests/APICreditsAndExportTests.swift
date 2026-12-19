@@ -591,9 +591,9 @@ struct APICreditsAndExportTests {
         #expect(abs((billing?.duetCredit?.spentUSD ?? 0) - 124.75) < 0.01)
         #expect(billing?.duetCredit?.isExpiry == false)
 
-        // When parsed against a different profile (`claude`), Duet credit is NOT misattached
+        // When parsed against a different profile (`claude`), mismatched email payload is rejected outright
         let primarySnap = CodexBarParser.parseClaudeProfile(data: data, profile: profiles[0], sourceTag: AIMSource.codexbarWeb, home: "/tmp", now: fixedNow)
-        #expect(primarySnap?.windows.contains(where: { $0.kind == .trial }) == false)
+        #expect(primarySnap == nil)
 
         // Built overlay for `claude-work` emits live `.trial` window & validity notice, and suppresses synthetic placeholder
         let built = CodexBarParser.buildWindowsAndValidities(from: billing!, profile: profiles[1], now: fixedNow)
@@ -972,6 +972,7 @@ struct APICreditsAndExportTests {
             "provider": "claude",
             "usage": {
               "accountEmail": "one@example.com",
+              "secondary": {"usedPercent": 67, "resetsAt": "2026-12-22T22:00:00Z", "windowMinutes": 10080},
               "details": [{"title": "Claude Duet credit", "rows": [{"id": "claude-duet-credit", "label": "Claude Duet credit", "value": "$350.00 of $500.00 remaining", "secondaryValue": "Resets 2026-12-22T22:00:00Z", "usageValue": 350.0, "progress": {"total": 500, "used": 150}}]}]
             }
           },
@@ -979,6 +980,7 @@ struct APICreditsAndExportTests {
             "provider": "claude",
             "usage": {
               "accountEmail": "two@example.com",
+              "secondary": {"usedPercent": 81, "resetsAt": "2026-12-20T07:00:00Z", "windowMinutes": 10080},
               "details": [{"title": "Claude Duet credit", "rows": [{"id": "claude-duet-credit", "label": "Claude Duet credit", "value": "$390.00 of $500.00 remaining", "secondaryValue": "Resets 2026-12-20T07:00:00Z", "usageValue": 390.0, "progress": {"total": 500, "used": 110}}]}]
             }
           },
@@ -986,15 +988,25 @@ struct APICreditsAndExportTests {
             "provider": "claude",
             "usage": {
               "accountEmail": "three@example.com",
+              "secondary": {"usedPercent": 100, "resetsAt": "2026-12-21T09:00:00Z", "windowMinutes": 10080},
               "details": [{"title": "Claude Duet credit", "rows": [{"id": "claude-duet-credit", "label": "Claude Duet credit", "value": "$500.00 of $500.00 remaining", "secondaryValue": "Resets 2026-12-21T09:00:00Z", "usageValue": 500.0, "progress": {"total": 500, "used": 0}}]}]
             }
           }
         ]
         """
-        let billings = CodexBarParser.parseClaudeWebDuetBillings(data: Data(json.utf8), profiles: [p1, p2, p3], now: fixedNow)
-        #expect(billings.count == 3)
-        #expect(billings.first(where: { $0.orgID == "claude" })?.duetCredit?.remainingUSD == 350.0)
-        #expect(billings.first(where: { $0.orgID == "claude-two" })?.duetCredit?.remainingUSD == 390.0)
-        #expect(billings.first(where: { $0.orgID == "claude-three" })?.duetCredit?.remainingUSD == 500.0)
+        let parsedAll = CodexBarParser.parseClaudeAllAccounts(data: Data(json.utf8), profiles: [p1, p2, p3], home: "/tmp", now: fixedNow)
+        #expect(parsedAll.snapshots.count == 3)
+        #expect(parsedAll.snapshots.first(where: { $0.accountID == "claude" })?.windows.first?.remainingPercent == 33)
+        #expect(parsedAll.snapshots.first(where: { $0.accountID == "claude-two" })?.windows.first?.remainingPercent == 19)
+        #expect(parsedAll.snapshots.first(where: { $0.accountID == "claude-three" })?.windows.first?.remainingPercent == 0)
+
+        #expect(parsedAll.billings.count == 3)
+        #expect(parsedAll.billings.first(where: { $0.orgID == "claude" })?.duetCredit?.remainingUSD == 350.0)
+        #expect(parsedAll.billings.first(where: { $0.orgID == "claude-two" })?.duetCredit?.remainingUSD == 390.0)
+        #expect(parsedAll.billings.first(where: { $0.orgID == "claude-three" })?.duetCredit?.remainingUSD == 500.0)
+
+        // Strict email mismatch safeguard: single-profile call must not assign one@example.com data to claude-two
+        let wrongMatch = CodexBarParser.parseClaudeProfile(data: Data(json.utf8), profile: p2, sourceTag: AIMSource.codexbarCLI, home: "/tmp", now: fixedNow)
+        #expect(wrongMatch == nil)
     }
 }
