@@ -26,8 +26,20 @@ if [[ ! -x "$BINARY" ]]; then
   exit 1
 fi
 
-APP="$ROOT/dist/AIM.app"
-rm -rf "$APP"
+INSTALL_MODE=false
+if [[ "${1:-}" == "--install" ]]; then
+  INSTALL_MODE=true
+fi
+
+STAGE_DIR=""
+if $INSTALL_MODE; then
+  STAGE_DIR="$(mktemp -d)"
+  trap 'rm -rf "$STAGE_DIR"' EXIT
+  APP="$STAGE_DIR/AIM.app"
+else
+  APP="$ROOT/dist/AIM.app"
+  rm -rf "$APP"
+fi
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BINARY" "$APP/Contents/MacOS/AIM"
 chmod +x "$APP/Contents/MacOS/AIM"
@@ -92,12 +104,18 @@ codesign --verify --deep --strict "$APP"
 
 echo "Bundle prêt : $APP"
 
-if [[ "${1:-}" == "--install" ]]; then
+if $INSTALL_MODE; then
   DEST="/Applications/AIM.app"
-  pkill -f "AIM.app/Contents/MacOS/AIM" 2>/dev/null || true
+  pkill -f "AIM\.app/Contents/MacOS/AIM" 2>/dev/null || true
   sleep 0.3
   rsync -a --delete "$APP/" "$DEST/"
   xattr -rd com.apple.quarantine "$DEST" 2>/dev/null || true
+  # Remove any stale local dist/AIM.app so Spotlight and LaunchServices only ever see /Applications/AIM.app.
+  if [[ -e "$ROOT/dist/AIM.app" ]]; then
+    /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -u "$ROOT/dist/AIM.app" 2>/dev/null || true
+    rm -rf "$ROOT/dist/AIM.app"
+    rmdir "$ROOT/dist" 2>/dev/null || true
+  fi
   echo "Installé dans $DEST"
   if [[ "${2:-}" == "--background" ]]; then
     open -g "$DEST"
