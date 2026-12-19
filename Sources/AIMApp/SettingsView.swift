@@ -113,6 +113,35 @@ struct SettingsView: View {
                 )
             }
 
+            Section("Système & Raccourci") {
+                Toggle("Lancer AIM au démarrage de macOS", isOn: Binding(
+                    get: { LaunchAtLoginManager.isEnabled },
+                    set: { v in
+                        if let err = LaunchAtLoginManager.setEnabled(v) {
+                            model.statusMessage = err
+                        } else {
+                            model.statusMessage = v ? "AIM s'ouvrira automatiquement au démarrage." : "Lancement au démarrage désactivé."
+                        }
+                    }
+                ))
+                .disabled(!LaunchAtLoginManager.isBundledApp)
+
+                Text(LaunchAtLoginManager.statusDescription)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+
+                Toggle("Raccourci global ⌘ ; (ouvrir / masquer le cockpit)", isOn: Binding(
+                    get: { model.state.settings.globalHotkeyEnabled },
+                    set: { v in
+                        model.mutate { $0.globalHotkeyEnabled = v }
+                        GlobalHotkeyManager.shared.setEnabled(v)
+                    }
+                ))
+                Text("Fonctionne depuis n'importe quelle application macOS (AZERTY & QWERTY) sans autorisation Accessibilité.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+
             Section("Alertes & mode passif") {
                 Toggle("Notifications macOS quand un quota approche son reset / expiration", isOn: Binding(
                     get: { model.state.settings.enableOpportunityNotifications },

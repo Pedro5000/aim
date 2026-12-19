@@ -115,6 +115,7 @@ final class AppModel {
             if self.state.settings.enableOpportunityNotifications {
                 NotificationManager.requestAuthorizationIfNeeded()
             }
+            GlobalHotkeyManager.shared.setEnabled(self.state.settings.globalHotkeyEnabled)
             self.restartTimer()
             self.refresh()
         }
@@ -638,6 +639,17 @@ final class AIMAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationC
         }
     }
 
+    func toggleDashboard() {
+        let dashboardVisible = NSApp.isActive && NSApp.windows.contains { win in
+            win.isVisible && !win.isMiniaturized && win.title == "AIM"
+        }
+        if dashboardVisible {
+            NSApp.hide(nil)
+        } else {
+            onOpenDashboard?()
+        }
+    }
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         if !flag { onOpenDashboard?() }
         return true
@@ -666,6 +678,9 @@ struct AIMApp: App {
                     delegate.registerOpenDashboard {
                         openWindow(id: "dashboard")
                         NSApp.activate(ignoringOtherApps: true)
+                    }
+                    GlobalHotkeyManager.shared.configure(enabled: model.state.settings.globalHotkeyEnabled) {
+                        delegate.toggleDashboard()
                     }
                 }
         }

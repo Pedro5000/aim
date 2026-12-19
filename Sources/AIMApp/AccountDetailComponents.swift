@@ -319,11 +319,28 @@ struct AccountCardView: View {
                 }
 
                 if let rolling = account.rolling {
-                    Text(rolling.summary)
-                        .font(.system(size: 10.5))
-                        .monospacedDigit()
-                        .foregroundStyle(.tertiary)
-                        .lineLimit(1)
+                    HStack(spacing: 8) {
+                        Text(rolling.summary)
+                            .font(.system(size: 10.5))
+                            .monospacedDigit()
+                            .foregroundStyle(.tertiary)
+                            .lineLimit(1)
+                        if let burn = rolling.exhaustionLabel {
+                            let urgent = (rolling.estimatedHoursToExhaustion ?? 99) <= 12
+                            HStack(spacing: 3) {
+                                Image(systemName: "flame.fill")
+                                    .font(.system(size: 8.5, weight: .bold))
+                                Text(burn)
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .monospacedDigit()
+                            }
+                            .foregroundStyle(urgent ? AIMPalette.critical : AIMPalette.warm)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill((urgent ? AIMPalette.critical : AIMPalette.warm).opacity(0.14)))
+                            .lineLimit(1)
+                        }
+                    }
                 }
 
                 if account.provider != .claudeProfile, let note = account.note, !note.isEmpty {

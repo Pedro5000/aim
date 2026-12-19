@@ -117,7 +117,14 @@ public struct SurplusEngine: Sendable {
         }
     }
 
-    public func rollingStats(samples: [UsageSample], now: Date, paceUsed: Double?, paceElapsed: Double?) -> RollingStats? {
+    public func rollingStats(
+        samples: [UsageSample],
+        now: Date,
+        paceUsed: Double?,
+        paceElapsed: Double?,
+        remainingPercent: Double? = nil,
+        resetsAt: Date? = nil
+    ) -> RollingStats? {
         let cutoff = now.addingTimeInterval(-Double(rollingDays) * 86_400)
         let ordered = samples
             .filter { $0.capturedAt >= cutoff && $0.capturedAt <= now.addingTimeInterval(60) }
@@ -150,6 +157,38 @@ public struct SurplusEngine: Sendable {
         let pacePart = pace.map { " · \(AIMFormat.pace($0))" } ?? ""
         let summary = "Moy. (\(spanLabel)) : \(AIMFormat.number(daily, digits: 1)) % / j\(pacePart)"
 
+        // Recent burn-rate ETA over the last 12h (only surfaced when projected to exhaust before reset)
+        let recentCutoff = now.addingTimeInterval(-12 * 3600)
+        let recent = ordered.filter { $0.capturedAt >= recentCutoff }
+        var recentRatePerHour: Double?
+        var etaHours: Double?
+        if recent.count >= 2, let rem = remainingPercent, rem > 0.5 {
+            var recentConsumed = 0.0
+            for idx in 1..<recent.count {
+                let prev = recent[idx - 1].usedPercent
+                let curr = recent[idx].usedPercent
+                if curr + 0.5 < prev {
+                    recentConsumed += max(0, curr)
+                } else {
+                    recentConsumed += max(0, curr - prev)
+                }
+            }
+            let recentHours = recent.last!.capturedAt.timeIntervalSince(recent.first!.capturedAt) / 3600.0
+            if recentHours >= 0.25 && recentConsumed >= 1.5 {
+                let rate = recentConsumed / recentHours
+                recentRatePerHour = rate
+                let projected = rem / rate
+                let exhaustsBeforeReset: Bool = {
+                    guard let resetsAt else { return true }
+                    let secsToReset = resetsAt.timeIntervalSince(now)
+                    return secsToReset > 0 && projected * 3600 < secsToReset * 0.92
+                }()
+                if projected <= 72 && exhaustsBeforeReset {
+                    etaHours = projected
+                }
+            }
+        }
+
         return RollingStats(
             configuredDays: rollingDays,
             observedDays: observedDays,
@@ -157,7 +196,9 @@ public struct SurplusEngine: Sendable {
             totalConsumedPercent: total,
             averageDailyPercent: daily,
             paceRatio: pace,
-            summary: summary
+            summary: summary,
+            recentBurnRatePerHour: recentRatePerHour,
+            estimatedHoursToExhaustion: etaHours
         )
     }
 

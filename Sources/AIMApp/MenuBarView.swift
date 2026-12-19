@@ -358,33 +358,48 @@ struct MenuBarPopoverView: View {
     }
 
     private func compactSubtitle(for account: AccountReport, primary: WindowMetrics?) -> String? {
+        var parts: [String] = []
         if account.provider == .claudeProfile {
-            var parts: [String] = []
             if let fable = account.windows.first(where: { $0.kind == .scopedWeekly && $0.hasSignal && !$0.isBlockedByParent }),
                let rem = fable.remainingPercent {
                 parts.append("Fable \(Int(rem.rounded())) %")
             }
-            if let pool = model.state.apiPools.first(where: { $0.orgID == account.accountID }),
-               let promo = pool.promotionalCredit, promo.remainingUSD >= 1 {
-                parts.append("API \(Int(promo.remainingUSD.rounded())) $")
-            }
             if let duet = account.windows.first(where: { $0.kind == .trial && $0.balanceText != nil }),
-               let bal = duet.balanceText {
-                parts.append("Duet \(bal)")
+               let shortDuet = compactDuetAmount(from: duet.balanceText) {
+                parts.append("Duet \(shortDuet)")
             }
-            return parts.isEmpty ? nil : parts.joined(separator: " · ")
+        } else if account.provider == .elevenLabs, let bal = primary?.balanceText {
+            parts.append(bal.replacingOccurrences(of: " crédits", with: " cr."))
+        } else if account.provider == .chatgptCodex,
+                  let credits = account.windows.first(where: { $0.kind == .balance })?.balanceText {
+            parts.append(credits.replacingOccurrences(of: " crédits", with: " cr."))
         }
-        if account.provider == .elevenLabs, let bal = primary?.balanceText {
-            return bal.replacingOccurrences(of: " crédits", with: " cr.")
+
+        if let burn = account.rolling?.exhaustionLabel {
+            parts.append(burn)
+        } else if parts.isEmpty, account.isUnderUsed, let surplus = account.surplusPercent, surplus >= 15 {
+            parts.append("+\(Int(surplus.rounded())) % marge")
         }
-        if account.provider == .chatgptCodex,
-           let credits = account.windows.first(where: { $0.kind == .balance })?.balanceText {
-            return credits.replacingOccurrences(of: " crédits", with: " cr.")
+
+        if account.isStale, let capturedAt = account.capturedAt {
+            parts.append(AIMFormat.relativeAge(from: capturedAt, now: Date()))
         }
-        if account.isUnderUsed, let surplus = account.surplusPercent, surplus >= 15 {
-            return "+\(Int(surplus.rounded())) % marge"
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    private func compactDuetAmount(from balanceText: String?) -> String? {
+        guard let raw = balanceText?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        // Convert "345,88 / 500 $" -> "346 $" so all 3 Duet balances fit cleanly without truncation
+        let left = raw.split(separator: "/").first.map(String.init) ?? raw
+        let cleaned = left
+            .replacingOccurrences(of: "\u{202f}", with: "")
+            .replacingOccurrences(of: " ", with: "")
+            .replacingOccurrences(of: "$", with: "")
+            .replacingOccurrences(of: ",", with: ".")
+        if let val = Double(cleaned), val.isFinite {
+            return "\(Int(val.rounded())) $"
         }
-        return nil
+        return raw
     }
 
     private func ultraCompactCountdown(to date: Date, now: Date) -> String {

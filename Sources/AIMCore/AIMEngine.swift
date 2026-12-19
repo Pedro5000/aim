@@ -72,7 +72,16 @@ public actor AIMEngine {
         let (collected, scanResult) = await (collectedTask, scanTask)
 
         if !collected.snapshots.isEmpty || !hasCompletedLiveRefresh {
-            lastCollectorSnapshots = collected.snapshots
+            let freshIDs = Set(collected.snapshots.map(\.accountID))
+            let retentionSeconds: TimeInterval = 45 * 60
+            let retained = lastCollectorSnapshots.filter { prev in
+                guard !freshIDs.contains(prev.accountID) else { return false }
+                guard now.timeIntervalSince(prev.capturedAt) <= retentionSeconds else { return false }
+                if prev.provider == .geminiOpenClaw && !settings.geminiOpenClaw.enabled { return false }
+                if prev.provider == .mammouth && !settings.mammouth.enabled { return false }
+                return true
+            }
+            lastCollectorSnapshots = collected.snapshots + retained
         }
         if !collected.platformBillings.isEmpty {
             mergePlatformBillings(collected.platformBillings)
@@ -1067,17 +1076,21 @@ public actor AIMEngine {
         let worstHealth = (healthPool.isEmpty ? activeWindows : healthPool).map(\.health).max() ?? .silent
         let underUsed = usableWindows.contains(where: \.isUnderUsed)
         let surplus = headline?.surplusPercent
-        let isStale = now.timeIntervalSince(snapshot.capturedAt) > 6 * 3600
+        let staleThreshold = max(Double(settings.refreshMinutes * 2 * 60), 15 * 60)
+        let isStale = now.timeIntervalSince(snapshot.capturedAt) > staleThreshold
 
-        let preferredHistoryKind = headline?.kind ?? activeWindows.first?.kind
+        let primaryForHistory = primaryQuotaWindows.first ?? headline ?? activeWindows.first
+        let preferredHistoryKind = primaryForHistory?.kind
         let accountSamples = samples.filter { sample in
             sample.accountID == snapshot.accountID && (preferredHistoryKind == nil || sample.windowKind == preferredHistoryKind)
         }
         let rolling = surplusEngine.rollingStats(
             samples: accountSamples,
             now: now,
-            paceUsed: headline?.usedPercent,
-            paceElapsed: headline?.elapsedPercent
+            paceUsed: primaryForHistory?.usedPercent,
+            paceElapsed: primaryForHistory?.elapsedPercent,
+            remainingPercent: primaryForHistory?.remainingPercent,
+            resetsAt: primaryForHistory?.resetsAt
         )
 
         var pool: String?

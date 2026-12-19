@@ -879,6 +879,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var autoDemoFallback: Bool
     public var showIdentity: Bool
     public var showSessionWindows: Bool
+    public var globalHotkeyEnabled: Bool
     public var refreshMinutes: Int
     public var terminal: TerminalApp
     public var itermOpenInHotkeyWindow: Bool
@@ -922,6 +923,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
             autoDemoFallback: true,
             showIdentity: true,
             showSessionWindows: false,
+            globalHotkeyEnabled: true,
             refreshMinutes: 10,
             terminal: .iterm2,
             itermOpenInHotkeyWindow: true,
@@ -958,6 +960,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         autoDemoFallback: Bool = true,
         showIdentity: Bool = true,
         showSessionWindows: Bool = false,
+        globalHotkeyEnabled: Bool = true,
         refreshMinutes: Int = 10,
         terminal: TerminalApp = .iterm2,
         itermOpenInHotkeyWindow: Bool = true,
@@ -991,6 +994,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.autoDemoFallback = autoDemoFallback
         self.showIdentity = showIdentity
         self.showSessionWindows = showSessionWindows
+        self.globalHotkeyEnabled = globalHotkeyEnabled
         self.refreshMinutes = refreshMinutes
         self.terminal = terminal
         self.itermOpenInHotkeyWindow = itermOpenInHotkeyWindow
@@ -1033,7 +1037,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case appearance, demoMode, autoDemoFallback, showIdentity, showSessionWindows, refreshMinutes
+        case appearance, demoMode, autoDemoFallback, showIdentity, showSessionWindows, globalHotkeyEnabled, refreshMinutes
         case terminal, itermOpenInHotkeyWindow, passAPIKeyToSession, grokSharesXWeeklyPool
         case projectRoots, includeGitHubIssues
         case underUsedMinElapsed, underUsedMinSurplus, rollingDays
@@ -1051,6 +1055,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         autoDemoFallback = try c.decodeIfPresent(Bool.self, forKey: .autoDemoFallback) ?? d.autoDemoFallback
         showIdentity = try c.decodeIfPresent(Bool.self, forKey: .showIdentity) ?? d.showIdentity
         showSessionWindows = try c.decodeIfPresent(Bool.self, forKey: .showSessionWindows) ?? d.showSessionWindows
+        globalHotkeyEnabled = try c.decodeIfPresent(Bool.self, forKey: .globalHotkeyEnabled) ?? d.globalHotkeyEnabled
         refreshMinutes = try c.decodeIfPresent(Int.self, forKey: .refreshMinutes) ?? d.refreshMinutes
         terminal = try c.decodeIfPresent(TerminalApp.self, forKey: .terminal) ?? d.terminal
         itermOpenInHotkeyWindow = try c.decodeIfPresent(Bool.self, forKey: .itermOpenInHotkeyWindow) ?? d.itermOpenInHotkeyWindow
@@ -1189,6 +1194,8 @@ public struct RollingStats: Equatable, Sendable {
     public var averageDailyPercent: Double
     public var paceRatio: Double?
     public var summary: String
+    public var recentBurnRatePerHour: Double?
+    public var estimatedHoursToExhaustion: Double?
 
     public init(
         configuredDays: Int,
@@ -1197,7 +1204,9 @@ public struct RollingStats: Equatable, Sendable {
         totalConsumedPercent: Double,
         averageDailyPercent: Double,
         paceRatio: Double?,
-        summary: String
+        summary: String,
+        recentBurnRatePerHour: Double? = nil,
+        estimatedHoursToExhaustion: Double? = nil
     ) {
         self.configuredDays = configuredDays
         self.observedDays = observedDays
@@ -1206,6 +1215,22 @@ public struct RollingStats: Equatable, Sendable {
         self.averageDailyPercent = averageDailyPercent
         self.paceRatio = paceRatio
         self.summary = summary
+        self.recentBurnRatePerHour = recentBurnRatePerHour
+        self.estimatedHoursToExhaustion = estimatedHoursToExhaustion
+    }
+
+    /// Compact French burn-rate alert shown when the current pace will exhaust the quota before reset.
+    public var exhaustionLabel: String? {
+        guard let hours = estimatedHoursToExhaustion, hours.isFinite, hours > 0 else { return nil }
+        if hours < 1.0 {
+            let mins = max(5, Int((hours * 60).rounded()))
+            return "~\(mins) min à ce rythme"
+        }
+        if hours < 24.0 {
+            return "~\(Int(hours.rounded())) h à ce rythme"
+        }
+        let days = hours / 24.0
+        return "~\(AIMFormat.number(days, digits: 1)) j à ce rythme"
     }
 }
 

@@ -137,4 +137,68 @@ final class SurplusAndStoreTests: XCTestCase {
         XCTAssertFalse(firstBatch.isEmpty)
         XCTAssertTrue(secondBatch.isEmpty, "Same cycle opportunity must not notify twice")
     }
+
+    func testRollingStatsBurnRateETASurfacesOnlyWhenExhaustingBeforeReset() {
+        let engine = SurplusEngine()
+        let samples = [
+            UsageSample(accountID: "gemini-openclaw", windowKind: .monthly, label: "Mensuel", capturedAt: now.addingTimeInterval(-4 * 3600), usedPercent: 10),
+            UsageSample(accountID: "gemini-openclaw", windowKind: .monthly, label: "Mensuel", capturedAt: now.addingTimeInterval(-2 * 3600), usedPercent: 20),
+            UsageSample(accountID: "gemini-openclaw", windowKind: .monthly, label: "Mensuel", capturedAt: now, usedPercent: 30)
+        ]
+        // 20% in 4h = 5%/h; 70% remaining => ~14h to exhaustion; reset in 10 days => warns!
+        let fastBurn = engine.rollingStats(
+            samples: samples,
+            now: now,
+            paceUsed: 30,
+            paceElapsed: 50,
+            remainingPercent: 70,
+            resetsAt: now.addingTimeInterval(10 * 86_400)
+        )
+        XCTAssertNotNil(fastBurn?.estimatedHoursToExhaustion)
+        XCTAssertEqual(fastBurn?.estimatedHoursToExhaustion ?? 0, 14.0, accuracy: 0.2)
+        XCTAssertEqual(fastBurn?.exhaustionLabel, "~14 h à ce rythme")
+
+        // Same rate, but reset is in 6 hours (< 14h) => no false alarm!
+        let safeBeforeReset = engine.rollingStats(
+            samples: samples,
+            now: now,
+            paceUsed: 30,
+            paceElapsed: 50,
+            remainingPercent: 70,
+            resetsAt: now.addingTimeInterval(6 * 3600)
+        )
+        XCTAssertNil(safeBeforeReset?.estimatedHoursToExhaustion)
+    }
+
+    func testEngineRetainsRecentSnapshotAcrossTransientCollectorFailure() async {
+        final class ToggleRunner: CommandRunning, @unchecked Sendable {
+            var failGrok = false
+            func run(executable: String, arguments: [String], timeout: TimeInterval, currentDirectory: String?, environment: [String: String]) async -> CommandResult {
+                if executable == "grok" && arguments.contains("usage") && !failGrok {
+                    return CommandResult(exitCode: 0, stdout: #"{"status":"ok","plan":"Premium","period":"weekly","usedPercent":40,"resetsAt":"2026-12-22T00:00:00Z"}"#, stderr: "")
+                }
+                return CommandResult(exitCode: 1, stdout: "", stderr: "transient error")
+            }
+            func runShell(_ command: String, timeout: TimeInterval, currentDirectory: String?) async -> CommandResult {
+                CommandResult(exitCode: 1, stdout: "", stderr: "")
+            }
+        }
+
+        let runner = ToggleRunner()
+        let engine = AIMEngine(
+            store: MemoryStore(),
+            secrets: MemorySecretStore(),
+            coordinator: QuotaCoordinator(runner: runner, http: MockHTTP { _, _ in HTTPResponse(status: 0, body: Data(), error: "offline") }),
+            scanner: ProjectScanner(runner: runner),
+            home: FileManager.default.temporaryDirectory.path
+        )
+        _ = await engine.updateSettings { $0.projectRoots = [] }
+
+        let first = await engine.refresh(now: now)
+        XCTAssertTrue(first.activeAccounts.contains(where: { $0.accountID == "grok" }))
+
+        runner.failGrok = true
+        let second = await engine.refresh(now: now.addingTimeInterval(10 * 60))
+        XCTAssertTrue(second.activeAccounts.contains(where: { $0.accountID == "grok" }), "Transient collector failure must retain recent live snapshot")
+    }
 }
