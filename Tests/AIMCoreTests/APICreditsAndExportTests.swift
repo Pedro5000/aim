@@ -832,4 +832,131 @@ struct APICreditsAndExportTests {
         #expect(reloaded.count == 1)
         #expect(reloaded.first?.cycleKey == candidate.cycleKey)
     }
+
+    @Test("ProviderFocus isolates accounts, pools, validities and skips blocked windows for best headroom")
+    func testProviderFocusFilteringAndHeadroom() {
+        let engine = SurplusEngine()
+        let claudeExhausted = engine.metrics(
+            for: QuotaWindow(kind: .weekly, label: "Hebdo", usedPercent: 100, resetsAt: fixedNow.addingTimeInterval(24 * 3600), windowSeconds: 7 * 86_400),
+            now: fixedNow
+        )
+        var blockedFable = engine.metrics(
+            for: QuotaWindow(kind: .scopedWeekly, label: "Fable", usedPercent: 0, resetsAt: fixedNow.addingTimeInterval(24 * 3600), windowSeconds: 7 * 86_400),
+            now: fixedNow
+        )
+        blockedFable.isBlockedByParent = true
+        let openClawWin = engine.metrics(
+            for: QuotaWindow(kind: .monthly, label: "Mensuel", usedPercent: 10, resetsAt: fixedNow.addingTimeInterval(10 * 86_400), windowSeconds: 30 * 86_400),
+            now: fixedNow
+        )
+
+        let claudeAcc = AccountReport(
+            accountID: "claude",
+            provider: .claudeProfile,
+            displayName: "claude",
+            subtitle: "",
+            sectionTitle: "Anthropic",
+            hasSignal: true,
+            isStale: false,
+            capturedAt: fixedNow,
+            source: AIMSource.codexbarWeb,
+            sourceLabel: "CodexBar Web",
+            planLabel: "Max 20×",
+            accountEmail: nil,
+            note: nil,
+            sharesPoolID: nil,
+            windows: [claudeExhausted, blockedFable],
+            validities: [],
+            headline: claudeExhausted,
+            worstHealth: .critical,
+            rolling: nil,
+            history: [],
+            isUnderUsed: false,
+            surplusPercent: nil,
+            launchCLI: "claude",
+            launchURL: nil
+        )
+        let geminiAcc = AccountReport(
+            accountID: "gemini-openclaw",
+            provider: .geminiOpenClaw,
+            displayName: "Gemini · OpenClaw",
+            subtitle: "",
+            sectionTitle: "Google & Gemini",
+            hasSignal: true,
+            isStale: false,
+            capturedAt: fixedNow,
+            source: AIMSource.openClaw,
+            sourceLabel: "OpenClaw",
+            planLabel: "OpenClaw",
+            accountEmail: nil,
+            note: nil,
+            sharesPoolID: nil,
+            windows: [openClawWin],
+            validities: [],
+            headline: openClawWin,
+            worstHealth: .surplus,
+            rolling: nil,
+            history: [],
+            isUnderUsed: true,
+            surplusPercent: 50,
+            launchCLI: nil,
+            launchURL: nil
+        )
+
+        let anthropicPool = APICreditPoolReport(
+            orgID: "claude",
+            billingKind: .promotional,
+            providerFamily: "anthropic",
+            displayName: "claude",
+            organizationName: "Example Org",
+            promotionalCredit: PromotionalCreditInfo(name: "Promo", grantedUSD: 200, remainingUSD: 150, spentUSD: 50)
+        )
+        let xaiPaidPool = APICreditPoolReport(
+            orgID: "xai-api",
+            billingKind: .paidPrepaid,
+            providerFamily: "xai",
+            displayName: "API xAI",
+            organizationName: "xAI",
+            purchasedCredit: PurchasedCreditInfo(remainingUSD: 25),
+            isLive: true
+        )
+
+        let state = DashboardState(
+            generatedAt: fixedNow,
+            usingDemoData: false,
+            demoIsFallback: false,
+            settings: .default,
+            activeAccounts: [claudeAcc, geminiAcc],
+            silentAccounts: [],
+            activeSections: [],
+            ranking: [],
+            validities: [
+                ValidityNotice(id: "v1", accountID: "gemini-openclaw", accountName: "Gemini · OpenClaw", title: "Fin pilote", kind: .trialExpiry, date: fixedNow.addingTimeInterval(20 * 86_400))
+            ],
+            opportunities: [],
+            apiPools: [anthropicPool, xaiPaidPool],
+            localEnvKeys: [],
+            discoveredProjects: [],
+            suggestions: [],
+            diagnostics: [],
+            startupWarning: nil
+        )
+
+        #expect(state.availableProviderFamilies == [ProviderFamily.anthropic, .gemini, .xai])
+
+        let anthropicFocus = state.providerFocus(for: .anthropic, now: fixedNow)
+        #expect(anthropicFocus.accounts.count == 1)
+        #expect(anthropicFocus.promotionalRemainingUSD == 150)
+        #expect(anthropicFocus.bestRemainingPercent == 0) // skips blocked 100% Fable window
+
+        let geminiFocus = state.providerFocus(for: .gemini, now: fixedNow)
+        #expect(geminiFocus.accounts.count == 1)
+        #expect(geminiFocus.bestAccountID == "gemini-openclaw")
+        #expect(geminiFocus.bestRemainingPercent == 90)
+        #expect(geminiFocus.validities.count == 1)
+
+        let xaiFocus = state.providerFocus(for: .xai, now: fixedNow)
+        #expect(xaiFocus.accounts.isEmpty)
+        #expect(xaiFocus.paidBalanceUSD == 25)
+    }
 }

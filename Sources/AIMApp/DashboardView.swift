@@ -53,6 +53,11 @@ enum SidebarTab: String, CaseIterable, Identifiable {
     }
 }
 
+enum SidebarSelection: Hashable {
+    case tab(SidebarTab)
+    case provider(ProviderFamily)
+}
+
 enum OverviewFilter: String, CaseIterable, Identifiable {
     case all = "Tous"
     case underUsed = "Sous-utilisés"
@@ -65,7 +70,7 @@ struct DashboardView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Bindable var model: AppModel
     @Environment(\.openWindow) private var openWindow
-    @State private var selectedTab: SidebarTab = .overview
+    @State private var selection: SidebarSelection = .tab(.overview)
     @State private var filter: OverviewFilter = .all
     @State private var showSilentAccounts = false
     @State private var quickEditTarget: QuickEditTarget?
@@ -150,98 +155,123 @@ struct DashboardView: View {
             .padding(.horizontal, 16)
             .padding(.bottom, 16)
 
-            // Navigation Items
-            VStack(alignment: .leading, spacing: 3) {
-                Text("COCKPIT")
-                    .font(.system(size: 9.5, weight: .bold))
-                    .foregroundStyle(.tertiary)
-                    .tracking(0.9)
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 4)
+            // Scrollable Navigation & Live Widgets
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 0) {
+                    // Navigation Items
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("COCKPIT")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .foregroundStyle(.tertiary)
+                            .tracking(0.9)
+                            .padding(.horizontal, 12)
+                            .padding(.bottom, 4)
 
-                ForEach(SidebarTab.allCases) { tab in
-                    sidebarRow(tab, tokens: t)
-                }
-            }
-            .padding(.horizontal, 10)
-
-            // Live Promotional Credits Mini-Widget
-            let promoRem = model.state.totalPromotionalRemainingUSD
-            let promoGrant = model.state.totalPromotionalGrantedUSD
-            if promoGrant > 0 {
-                Button {
-                    selectedTab = .apiKeys
-                } label: {
-                    VStack(alignment: .leading, spacing: 7) {
-                        HStack {
-                            Text("CRÉDITS OFFERTS")
-                                .font(.system(size: 9, weight: .bold))
-                                .foregroundStyle(.secondary)
-                                .tracking(0.8)
-                            Spacer()
-                            Text(AIMFormat.amount(promoRem, unit: "USD"))
-                                .font(.system(size: 11.5, weight: .bold, design: .rounded))
-                                .monospacedDigit()
-                                .foregroundStyle(AIMPalette.consoleBlue)
+                        ForEach(SidebarTab.allCases) { tab in
+                            sidebarRow(tab, tokens: t)
                         }
-                        PrecisionQuotaBar(
-                            usedFraction: promoGrant > 0 ? (promoGrant - promoRem) / promoGrant : 0,
-                            elapsedFraction: nil,
-                            tint: AIMPalette.consoleBlue,
-                            barHeight: 4.5
-                        )
-                        HStack {
-                            Text("sur \(AIMFormat.amount(promoGrant, unit: "USD"))")
-                                .font(.system(size: 9.5))
+                    }
+                    .padding(.horizontal, 10)
+
+                    // Provider Focus Section
+                    let families = model.state.availableProviderFamilies
+                    if !families.isEmpty {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("FOURNISSEURS")
+                                .font(.system(size: 9.5, weight: .bold))
                                 .foregroundStyle(.tertiary)
-                            Spacer()
-                            Text("Voir clés →")
-                                .font(.system(size: 9.5, weight: .semibold))
-                                .foregroundStyle(AIMPalette.consoleBlue)
+                                .tracking(0.9)
+                                .padding(.horizontal, 12)
+                                .padding(.bottom, 4)
+
+                            ForEach(families) { family in
+                                providerSidebarRow(family, tokens: t)
+                            }
                         }
+                        .padding(.horizontal, 10)
+                        .padding(.top, 16)
                     }
-                    .padding(11)
-                    .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(t.inset))
-                    .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(t.hairline, lineWidth: 1))
-                }
-                .buttonStyle(.plain)
-                .padding(.horizontal, 12)
-                .padding(.top, 16)
-            }
 
-            // Top Surplus Leaderboard
-            if !model.state.ranking.isEmpty {
-                VStack(alignment: .leading, spacing: 7) {
-                    Text("TOP MARGES")
-                        .font(.system(size: 9.5, weight: .bold))
-                        .foregroundStyle(.tertiary)
-                        .tracking(0.9)
-                        .padding(.horizontal, 4)
-
-                    ForEach(model.state.ranking.prefix(5)) { rank in
-                        HStack(spacing: 7) {
-                            Circle()
-                                .fill(rank.isUnderUsed ? AIMPalette.surplus : AIMPalette.healthy)
-                                .frame(width: 6, height: 6)
-                            Text(rank.title)
-                                .font(.system(size: 11.5, weight: .medium))
-                                .foregroundStyle(.primary.opacity(0.88))
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                            Spacer(minLength: 4)
-                            Text("+\(Int(rank.surplusPercent.rounded()))%")
-                                .font(.system(size: 11, weight: .bold, design: .rounded))
-                                .monospacedDigit()
-                                .foregroundStyle(rank.isUnderUsed ? AIMPalette.surplus : .secondary)
+                    // Live Promotional Credits Mini-Widget
+                    let promoRem = model.state.totalPromotionalRemainingUSD
+                    let promoGrant = model.state.totalPromotionalGrantedUSD
+                    if promoGrant > 0 {
+                        Button {
+                            withAnimation(.easeOut(duration: 0.14)) {
+                                selection = .tab(.apiKeys)
+                            }
+                        } label: {
+                            VStack(alignment: .leading, spacing: 7) {
+                                HStack {
+                                    Text("CRÉDITS OFFERTS")
+                                        .font(.system(size: 9, weight: .bold))
+                                        .foregroundStyle(.secondary)
+                                        .tracking(0.8)
+                                    Spacer()
+                                    Text(AIMFormat.amount(promoRem, unit: "USD"))
+                                        .font(.system(size: 11.5, weight: .bold, design: .rounded))
+                                        .monospacedDigit()
+                                        .foregroundStyle(AIMPalette.consoleBlue)
+                                }
+                                PrecisionQuotaBar(
+                                    usedFraction: promoGrant > 0 ? (promoGrant - promoRem) / promoGrant : 0,
+                                    elapsedFraction: nil,
+                                    tint: AIMPalette.consoleBlue,
+                                    barHeight: 4.5
+                                )
+                                HStack {
+                                    Text("sur \(AIMFormat.amount(promoGrant, unit: "USD"))")
+                                        .font(.system(size: 9.5))
+                                        .foregroundStyle(.tertiary)
+                                    Spacer()
+                                    Text("Voir clés →")
+                                        .font(.system(size: 9.5, weight: .semibold))
+                                        .foregroundStyle(AIMPalette.consoleBlue)
+                                }
+                            }
+                            .padding(11)
+                            .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(t.inset))
+                            .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(t.hairline, lineWidth: 1))
                         }
-                        .padding(.horizontal, 4)
+                        .buttonStyle(.plain)
+                        .padding(.horizontal, 12)
+                        .padding(.top, 16)
+                    }
+
+                    // Top Surplus Leaderboard
+                    if !model.state.ranking.isEmpty {
+                        VStack(alignment: .leading, spacing: 7) {
+                            Text("TOP MARGES")
+                                .font(.system(size: 9.5, weight: .bold))
+                                .foregroundStyle(.tertiary)
+                                .tracking(0.9)
+                                .padding(.horizontal, 4)
+
+                            ForEach(model.state.ranking.prefix(5)) { rank in
+                                HStack(spacing: 7) {
+                                    Circle()
+                                        .fill(rank.isUnderUsed ? AIMPalette.surplus : AIMPalette.healthy)
+                                        .frame(width: 6, height: 6)
+                                    Text(rank.title)
+                                        .font(.system(size: 11.5, weight: .medium))
+                                        .foregroundStyle(.primary.opacity(0.88))
+                                        .lineLimit(1)
+                                        .truncationMode(.tail)
+                                    Spacer(minLength: 4)
+                                    Text("+\(Int(rank.surplusPercent.rounded()))%")
+                                        .font(.system(size: 11, weight: .bold, design: .rounded))
+                                        .monospacedDigit()
+                                        .foregroundStyle(rank.isUnderUsed ? AIMPalette.surplus : .secondary)
+                                }
+                                .padding(.horizontal, 4)
+                            }
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.top, 18)
                     }
                 }
-                .padding(.horizontal, 14)
-                .padding(.top, 18)
+                .padding(.bottom, 14)
             }
-
-            Spacer(minLength: 10)
 
             Rectangle().fill(t.hairline).frame(height: 1)
 
@@ -293,10 +323,10 @@ struct DashboardView: View {
     }
 
     private func sidebarRow(_ tab: SidebarTab, tokens t: AIMSurfaceTokens) -> some View {
-        let isSelected = selectedTab == tab
+        let isSelected = selection == .tab(tab)
         return Button {
             withAnimation(.easeOut(duration: 0.14)) {
-                selectedTab = tab
+                selection = .tab(tab)
             }
         } label: {
             HStack(spacing: 9) {
@@ -320,6 +350,56 @@ struct DashboardView: View {
             .overlay(
                 RoundedRectangle(cornerRadius: 9, style: .continuous)
                     .strokeBorder(isSelected ? t.topRim : Color.clear, lineWidth: 1)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func providerSidebarRow(_ family: ProviderFamily, tokens t: AIMSurfaceTokens) -> some View {
+        let isSelected = selection == .provider(family)
+        let color = AIMPalette.providerFamilyColor(family)
+        let focus = model.state.providerFocus(for: family)
+        return Button {
+            withAnimation(.easeOut(duration: 0.14)) {
+                filter = .all
+                selection = .provider(family)
+            }
+        } label: {
+            HStack(spacing: 9) {
+                Image(systemName: family.symbolName)
+                    .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
+                    .foregroundStyle(isSelected ? color : color.opacity(0.8))
+                    .frame(width: 18)
+                Text(family.displayName)
+                    .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
+                    .foregroundStyle(isSelected ? .primary : .secondary)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                HStack(spacing: 5) {
+                    if focus.worstHealth != .silent {
+                        Circle()
+                            .fill(AIMPalette.color(for: focus.worstHealth))
+                            .frame(width: 6, height: 6)
+                    }
+                    let count = focus.accounts.count
+                    if count > 0 {
+                        Text("\(count)")
+                            .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(isSelected ? color.opacity(colorScheme == .dark ? 0.16 : 0.12) : Color.clear)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .strokeBorder(isSelected ? color.opacity(0.35) : Color.clear, lineWidth: 1)
             )
             .contentShape(Rectangle())
         }
@@ -371,32 +451,56 @@ struct DashboardView: View {
             Rectangle().fill(t.hairline).frame(height: 1)
             banners
             ZStack(alignment: .top) {
+                let topGlowColor: Color = {
+                    if case .provider(let fam) = selection {
+                        return AIMPalette.providerFamilyColor(fam)
+                    }
+                    return t.canvasTopGlow
+                }()
                 LinearGradient(
-                    colors: [t.canvasTopGlow.opacity(colorScheme == .dark ? 0.14 : 0.22), Color.clear],
+                    colors: [topGlowColor.opacity(colorScheme == .dark ? 0.14 : 0.20), Color.clear],
                     startPoint: .top,
                     endPoint: .init(x: 0.5, y: 0.28)
                 )
                 .ignoresSafeArea()
                 .allowsHitTesting(false)
 
-                switch selectedTab {
-                case .overview:
+                switch selection {
+                case .tab(.overview):
                     overviewCanvas
-                case .apiKeys:
+                case .tab(.apiKeys):
                     APIKeysCreditsView(model: model) {
                         openWindow(id: "settings")
                         NSApp.activate(ignoringOtherApps: true)
                     }
-                case .validities:
+                case .tab(.validities):
                     ValiditiesView(model: model) { account in
                         quickEditTarget = editTarget(for: account)
                     }
-                case .projects:
+                case .tab(.projects):
                     ProjectsView(model: model)
-                case .history:
+                case .tab(.history):
                     HistoryView(model: model)
-                case .diagnostics:
+                case .tab(.diagnostics):
                     DiagnosticsView(model: model)
+                case .provider(let family):
+                    ProviderFocusView(
+                        model: model,
+                        family: family,
+                        filter: $filter,
+                        onOpenAPIKeys: { selection = .tab(.apiKeys) },
+                        onOpenValidities: { selection = .tab(.validities) },
+                        onOpenSettings: {
+                            openWindow(id: "settings")
+                            NSApp.activate(ignoringOtherApps: true)
+                        },
+                        editAction: { account in
+                            editTarget(for: account).map { target in
+                                { quickEditTarget = target }
+                            }
+                        },
+                        supportsManualStep: supportsManualStep
+                    )
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -405,17 +509,37 @@ struct DashboardView: View {
 
     private func topHeaderBar(tokens t: AIMSurfaceTokens) -> some View {
         HStack(spacing: 14) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(selectedTab.title)
-                    .font(.system(size: 16, weight: .bold))
-                Text(selectedTab.subtitle)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
+            switch selection {
+            case .tab(let tab):
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(tab.title)
+                        .font(.system(size: 16, weight: .bold))
+                    Text(tab.subtitle)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                }
+            case .provider(let family):
+                HStack(spacing: 10) {
+                    ProviderIconBadge(
+                        symbol: family.symbolName,
+                        color: AIMPalette.providerFamilyColor(family),
+                        size: 30
+                    )
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(family.displayName)
+                            .font(.system(size: 16, weight: .bold))
+                        Text(family.subtitle)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
             }
 
             Spacer(minLength: 10)
 
-            if selectedTab == .overview {
+            switch selection {
+            case .tab(.overview):
                 AIMSegmentedControl(
                     options: OverviewFilter.allCases,
                     selection: $filter,
@@ -423,6 +547,48 @@ struct DashboardView: View {
                     compact: true
                 )
                 .frame(width: 312)
+            case .provider(let currentFamily):
+                let families = model.state.availableProviderFamilies
+                if families.count > 1 {
+                    HStack(spacing: 3) {
+                        ForEach(families) { fam in
+                            let active = fam == currentFamily
+                            let color = AIMPalette.providerFamilyColor(fam)
+                            Button {
+                                withAnimation(.spring(response: 0.22, dampingFraction: 0.85)) {
+                                    filter = .all
+                                    selection = .provider(fam)
+                                }
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Circle()
+                                        .fill(color)
+                                        .frame(width: 6, height: 6)
+                                    Text(fam.shortName)
+                                        .font(.system(size: 11, weight: active ? .semibold : .medium))
+                                        .lineLimit(1)
+                                }
+                                .foregroundStyle(active ? .primary : .secondary)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 5)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .fill(active ? t.cardElevated : Color.clear)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .strokeBorder(active ? color.opacity(0.4) : Color.clear, lineWidth: 1)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(3)
+                    .background(RoundedRectangle(cornerRadius: 9.5, style: .continuous).fill(t.inset))
+                    .overlay(RoundedRectangle(cornerRadius: 9.5, style: .continuous).strokeBorder(t.hairline, lineWidth: 1))
+                }
+            default:
+                EmptyView()
             }
 
             Button {
@@ -515,9 +681,9 @@ struct DashboardView: View {
             VStack(alignment: .leading, spacing: 20) {
                 KPISummaryStrip(
                     state: model.state,
-                    onJumpToAPICredits: { selectedTab = .apiKeys },
-                    onJumpToValidities: { selectedTab = .validities },
-                    onJumpToProjects: { selectedTab = .projects }
+                    onJumpToAPICredits: { selection = .tab(.apiKeys) },
+                    onJumpToValidities: { selection = .tab(.validities) },
+                    onJumpToProjects: { selection = .tab(.projects) }
                 )
 
                 if !model.state.opportunities.isEmpty && filter == .all {
@@ -549,10 +715,21 @@ struct DashboardView: View {
                     }
                 } else {
                     ForEach(filteredSections) { section in
+                        let sectionFamily = ProviderFamily.from(sectionTitle: section.title)
                         VStack(alignment: .leading, spacing: 11) {
                             SectionTitleRow(
                                 title: section.title,
-                                trailing: "\(section.accounts.count) compte\(section.accounts.count > 1 ? "s" : "")"
+                                trailing: "\(section.accounts.count) compte\(section.accounts.count > 1 ? "s" : "")",
+                                actionTitle: sectionFamily != nil ? "Focus →" : nil,
+                                actionColor: sectionFamily.map(AIMPalette.providerFamilyColor) ?? AIMPalette.consoleBlue,
+                                onAction: sectionFamily.map { fam in
+                                    {
+                                        withAnimation(.easeOut(duration: 0.14)) {
+                                            filter = .all
+                                            selection = .provider(fam)
+                                        }
+                                    }
+                                }
                             )
                             LazyVGrid(
                                 columns: [GridItem(.adaptive(minimum: 350, maximum: 540), spacing: 14, alignment: .top)],
@@ -571,7 +748,7 @@ struct DashboardView: View {
                                             model.openClaudeDuet(for: account)
                                         } : nil,
                                         onOpenAPIKeys: matchingPool != nil ? {
-                                            selectedTab = .apiKeys
+                                            selection = .tab(.apiKeys)
                                         } : nil,
                                         onEdit: editTarget(for: account).map { target in
                                             { quickEditTarget = target }

@@ -183,6 +183,126 @@ public enum ProviderKind: String, Codable, CaseIterable, Sendable {
     public static var quietCatalogOrder: [ProviderKind] {
         [.elevenLabs, .mammouth, .geminiCLI, .geminiMonthlyCredits]
     }
+
+    public var family: ProviderFamily {
+        switch self {
+        case .claudeProfile, .claudeDuet, .anthropicAPI:
+            return .anthropic
+        case .antigravityGemini, .antigravityClaude, .geminiWeb, .geminiOpenClaw, .geminiCLI, .geminiMonthlyCredits, .geminiAPI:
+            return .gemini
+        case .chatgptCodex, .openaiAPI:
+            return .openai
+        case .grok, .grokExternal, .xaiAPI:
+            return .xai
+        case .elevenLabs, .mammouth, .cursor, .custom:
+            return .other
+        }
+    }
+}
+
+public enum ProviderFamily: String, Codable, CaseIterable, Hashable, Identifiable, Sendable {
+    case anthropic
+    case gemini
+    case openai
+    case xai
+    case other
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .anthropic: return "Anthropic"
+        case .gemini: return "Google & Gemini"
+        case .openai: return "OpenAI"
+        case .xai: return "xAI & Grok"
+        case .other: return "Autres outils"
+        }
+    }
+
+    public var shortName: String {
+        switch self {
+        case .anthropic: return "Anthropic"
+        case .gemini: return "Gemini"
+        case .openai: return "OpenAI"
+        case .xai: return "xAI"
+        case .other: return "Autres"
+        }
+    }
+
+    public var subtitle: String {
+        switch self {
+        case .anthropic: return "Comptes Claude, Fable, essais Duet et crédits API offerts"
+        case .gemini: return "Antigravity, Gemini Web, OpenClaw et crédits API Google"
+        case .openai: return "ChatGPT / Codex et clé API prépayée OpenAI"
+        case .xai: return "Grok / Grok Build et solde prépayé xAI"
+        case .other: return "ElevenLabs, Mammouth AI et offres complémentaires"
+        }
+    }
+
+    public var symbolName: String {
+        switch self {
+        case .anthropic: return "cpu"
+        case .gemini: return "sparkles"
+        case .openai: return "terminal"
+        case .xai: return "bolt.horizontal.circle"
+        case .other: return "square.grid.2x2"
+        }
+    }
+
+    public func matches(_ provider: ProviderKind) -> Bool {
+        provider.family == self
+    }
+
+    public func matches(poolFamily: String) -> Bool {
+        switch poolFamily.lowercased() {
+        case "anthropic", "claude":
+            return self == .anthropic
+        case "gemini", "google", "googledeveloper":
+            return self == .gemini
+        case "openai", "chatgpt", "codex":
+            return self == .openai
+        case "xai", "grok":
+            return self == .xai
+        default:
+            return self == .other
+        }
+    }
+
+    public static func from(sectionTitle: String) -> ProviderFamily? {
+        switch sectionTitle {
+        case "Anthropic": return .anthropic
+        case "Google & Gemini": return .gemini
+        case "OpenAI": return .openai
+        case "xAI & Grok": return .xai
+        case "Autres outils", "Offres personnalisées": return .other
+        default: return nil
+        }
+    }
+}
+
+public struct ProviderFocusSummary: Equatable, Sendable {
+    public var family: ProviderFamily
+    public var accounts: [AccountReport]
+    public var silentAccounts: [AccountReport]
+    public var promotionalPools: [APICreditPoolReport]
+    public var paidPools: [APICreditPoolReport]
+    public var localEnvKeys: [LocalEnvKeyCandidate]
+    public var validities: [ValidityNotice]
+    public var opportunities: [PassiveOpportunity]
+    public var worstHealth: QuotaHealth
+    public var bestAccountID: String?
+    public var bestAccountName: String?
+    public var bestWindowLabel: String?
+    public var bestRemainingPercent: Double?
+    public var bestSurplusPercent: Double?
+    public var promotionalRemainingUSD: Double
+    public var promotionalGrantedUSD: Double
+    public var paidBalanceUSD: Double
+    public var nextValidity: ValidityNotice?
+
+    public var hasContent: Bool {
+        !accounts.isEmpty || !promotionalPools.isEmpty || !paidPools.isEmpty
+    }
 }
 
 public enum WindowKind: String, Codable, CaseIterable, Sendable {
@@ -1624,6 +1744,74 @@ public struct DashboardState: Equatable, Sendable {
 
     public var totalPaidBalanceUSD: Double {
         paidPools.reduce(0) { $0 + ($1.purchasedCredit?.remainingUSD ?? 0) }
+    }
+
+    public var availableProviderFamilies: [ProviderFamily] {
+        ProviderFamily.allCases.filter { family in
+            activeAccounts.contains(where: { family.matches($0.provider) })
+                || apiPools.contains(where: { family.matches(poolFamily: $0.providerFamily) })
+        }
+    }
+
+    public func providerFocus(for family: ProviderFamily, now: Date = Date()) -> ProviderFocusSummary {
+        let matchingActive = activeAccounts.filter { family.matches($0.provider) }
+        let matchingSilent = silentAccounts.filter { family.matches($0.provider) }
+        let matchingPromo = promotionalPools.filter { family.matches(poolFamily: $0.providerFamily) }
+        let matchingPaid = paidPools.filter { family.matches(poolFamily: $0.providerFamily) }
+        let matchingEnvKeys = localEnvKeys.filter { family.matches(poolFamily: $0.providerFamily) }
+
+        var memberIDs = Set(matchingActive.map(\.accountID))
+        memberIDs.formUnion(matchingSilent.map(\.accountID))
+        memberIDs.formUnion(matchingPromo.map(\.orgID))
+        memberIDs.formUnion(matchingPaid.map(\.orgID))
+
+        let matchingValidities = validities
+            .filter { memberIDs.contains($0.accountID) }
+            .sorted { $0.date < $1.date }
+        let matchingOpportunities = opportunities.filter { memberIDs.contains($0.accountID) }
+
+        let worstHealth = matchingActive.map(\.worstHealth).max() ?? .silent
+
+        // Pick the best usable (non-blocked) window with the highest remaining percentage
+        var bestAcc: AccountReport?
+        var bestWin: WindowMetrics?
+        for acc in matchingActive {
+            for win in acc.windows where !win.isBlockedByParent {
+                guard let rem = win.remainingPercent else { continue }
+                if let current = bestWin?.remainingPercent {
+                    if rem > current {
+                        bestAcc = acc
+                        bestWin = win
+                    }
+                } else {
+                    bestAcc = acc
+                    bestWin = win
+                }
+            }
+        }
+
+        let upcomingValidity = matchingValidities.first { $0.date > now } ?? matchingValidities.first
+
+        return ProviderFocusSummary(
+            family: family,
+            accounts: matchingActive,
+            silentAccounts: matchingSilent,
+            promotionalPools: matchingPromo,
+            paidPools: matchingPaid,
+            localEnvKeys: matchingEnvKeys,
+            validities: matchingValidities,
+            opportunities: matchingOpportunities,
+            worstHealth: worstHealth,
+            bestAccountID: bestAcc?.accountID,
+            bestAccountName: bestAcc?.displayName,
+            bestWindowLabel: bestWin?.label,
+            bestRemainingPercent: bestWin?.remainingPercent,
+            bestSurplusPercent: bestWin?.surplusPercent,
+            promotionalRemainingUSD: matchingPromo.reduce(0) { $0 + $1.promotionalRemainingUSD },
+            promotionalGrantedUSD: matchingPromo.reduce(0) { $0 + $1.promotionalGrantedUSD },
+            paidBalanceUSD: matchingPaid.reduce(0) { $0 + ($1.purchasedCredit?.remainingUSD ?? 0) },
+            nextValidity: upcomingValidity
+        )
     }
 
     public init(

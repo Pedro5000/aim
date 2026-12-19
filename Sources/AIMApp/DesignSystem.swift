@@ -109,6 +109,16 @@ enum AIMPalette {
         }
     }
 
+    static func providerFamilyColor(_ family: ProviderFamily) -> Color {
+        switch family {
+        case .anthropic: return anthropic
+        case .gemini: return gemini
+        case .openai: return openai
+        case .xai: return grok
+        case .other: return elevenLabs
+        }
+    }
+
     static func providerFamilyColor(_ family: String) -> Color {
         switch family.lowercased() {
         case "anthropic": return anthropic
@@ -323,9 +333,12 @@ struct CircularCreditRing: View {
 struct SectionTitleRow: View {
     var title: String
     var trailing: String? = nil
+    var actionTitle: String? = nil
+    var actionColor: Color = AIMPalette.consoleBlue
+    var onAction: (() -> Void)? = nil
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline) {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
             Text(title)
                 .font(.system(size: 11, weight: .bold))
                 .foregroundStyle(.secondary)
@@ -337,6 +350,14 @@ struct SectionTitleRow: View {
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(.tertiary)
                     .monospacedDigit()
+            }
+            if let actionTitle, let onAction {
+                Button(action: onAction) {
+                    Text(actionTitle)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(actionColor)
+                }
+                .buttonStyle(.plain)
             }
         }
     }
