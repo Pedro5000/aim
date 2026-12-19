@@ -799,37 +799,62 @@ public enum CodexBarParser {
         return nil
     }
 
-    /// Extracts a per-profile cached Duet balance from `codexbar --provider claude --source web --json-only`
-    /// matched by `accountEmail` or `accountOrganization`, so switching browser accounts caches each profile independently.
+    /// Extracts all per-profile cached Duet balances from `codexbar --provider claude --source web [--all-accounts] --json-only`,
+    /// matching each returned account to its Anthropic profile by `accountEmail` or `accountOrganization`.
+    public static func parseClaudeWebDuetBillings(
+        data: Data,
+        profiles: [AnthropicProfileConfig],
+        now: Date
+    ) -> [CachedPlatformBilling] {
+        guard let root = JSON.parse(data) else { return [] }
+        let items: [JSONValue]
+        if let arr = root.array {
+            items = arr
+        } else if root.object != nil {
+            items = [root]
+        } else {
+            return []
+        }
+
+        var out: [CachedPlatformBilling] = []
+        var seenOrgIDs = Set<String>()
+        for obj in items {
+            guard obj.object != nil, obj["error"] == nil else { continue }
+            let usage = obj["usage"] ?? obj
+            let identity = usage["identity"] ?? obj["identity"] ?? obj
+            guard let duet = parseDuetCredit(from: usage, now: now) else { continue }
+
+            let rawOrg = JSONWalk.firstString(usage, keys: ["accountOrganization"])
+                ?? JSONWalk.firstString(identity, keys: ["accountOrganization"])
+            let rawEmail = JSONWalk.firstString(usage, keys: ["accountEmail"])
+                ?? JSONWalk.firstString(identity, keys: ["accountEmail"])
+            guard let profile = matchAnthropicProfile(organizationName: rawOrg, email: rawEmail, profiles: profiles),
+                  seenOrgIDs.insert(profile.id).inserted else {
+                continue
+            }
+
+            let captured = AIMDateParser.parse(usage["updatedAt"]) ?? now
+            out.append(CachedPlatformBilling(
+                orgID: profile.id,
+                organizationName: rawOrg?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+                    ? rawOrg!.trimmingCharacters(in: .whitespacesAndNewlines)
+                    : profile.resolvedOrganizationName,
+                accountEmail: rawEmail ?? profile.emailHint,
+                capturedAt: captured,
+                source: AIMSource.codexbarWeb,
+                duetCredit: duet
+            ))
+        }
+        return out
+    }
+
+    /// Single-account convenience wrapper over `parseClaudeWebDuetBillings`.
     public static func parseClaudeWebDuetBilling(
         data: Data,
         profiles: [AnthropicProfileConfig],
         now: Date
     ) -> CachedPlatformBilling? {
-        guard let root = JSON.parse(data), let obj = firstValidProviderObject(root) else { return nil }
-        let usage = obj["usage"] ?? obj
-        let identity = usage["identity"] ?? obj["identity"] ?? obj
-        guard let duet = parseDuetCredit(from: usage, now: now) else { return nil }
-
-        let rawOrg = JSONWalk.firstString(usage, keys: ["accountOrganization"])
-            ?? JSONWalk.firstString(identity, keys: ["accountOrganization"])
-        let rawEmail = JSONWalk.firstString(usage, keys: ["accountEmail"])
-            ?? JSONWalk.firstString(identity, keys: ["accountEmail"])
-        guard let profile = matchAnthropicProfile(organizationName: rawOrg, email: rawEmail, profiles: profiles) else {
-            return nil
-        }
-
-        let captured = AIMDateParser.parse(usage["updatedAt"]) ?? now
-        return CachedPlatformBilling(
-            orgID: profile.id,
-            organizationName: rawOrg?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
-                ? rawOrg!.trimmingCharacters(in: .whitespacesAndNewlines)
-                : profile.resolvedOrganizationName,
-            accountEmail: rawEmail ?? profile.emailHint,
-            capturedAt: captured,
-            source: AIMSource.codexbarWeb,
-            duetCredit: duet
-        )
+        parseClaudeWebDuetBillings(data: data, profiles: profiles, now: now).first
     }
 
     private static func buildDuetWindowAndValidity(

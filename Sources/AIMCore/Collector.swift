@@ -59,6 +59,14 @@ public final class QuotaCoordinator: Sendable {
                 return Part(snapshots: [], diagnostics: diags, billings: billings)
             }
 
+            // 1b-bis. Multi-account Claude Web Duet credits (`codexbar --provider claude --source web --all-accounts`)
+            if settings.anthropicProfiles.count > 1 {
+                group.addTask {
+                    let billings = await self.collectClaudeWebDuetAllAccounts(profiles: settings.anthropicProfiles, home: home, now: now)
+                    return Part(snapshots: [], diagnostics: [], billings: billings)
+                }
+            }
+
             // 1c. Per-org Anthropic Admin API (`sk-ant-admin…`) — live API keys, workspaces & cost_report
             for profile in settings.anthropicProfiles {
                 let adminKey = secrets.anthropicAdminKey(for: profile.id)
@@ -237,9 +245,8 @@ public final class QuotaCoordinator: Sendable {
             now: now
         ) {
             profileSnapshot = parsed
-            if source == "web",
-               let duetBilling = CodexBarParser.parseClaudeWebDuetBilling(data: Data(result.stdout.utf8), profiles: allProfiles, now: now) {
-                billings.append(duetBilling)
+            if source == "web" {
+                billings.append(contentsOf: CodexBarParser.parseClaudeWebDuetBillings(data: Data(result.stdout.utf8), profiles: allProfiles, now: now))
             }
             let windowsDesc = parsed.windows.prefix(2).compactMap { w -> String? in
                 w.remainingPercent.map { "\(w.label) \(AIMFormat.percent($0)) restant" }
@@ -325,6 +332,17 @@ public final class QuotaCoordinator: Sendable {
                 checkedAt: now
             )]
         )
+    }
+
+    private func collectClaudeWebDuetAllAccounts(
+        profiles: [AnthropicProfileConfig],
+        home: String,
+        now: Date
+    ) async -> [CachedPlatformBilling] {
+        let args = ["usage", "--provider", "claude", "--source", "web", "--all-accounts", "--json-only", "--web-timeout", "10"]
+        let result = await runner.run(executable: "codexbar", arguments: args, timeout: 22, currentDirectory: home)
+        guard result.launchError == nil, !result.timedOut else { return [] }
+        return CodexBarParser.parseClaudeWebDuetBillings(data: Data(result.stdout.utf8), profiles: profiles, now: now)
     }
 
     private func collectGoogleDeveloper(home: String, now: Date) async -> ([CachedPlatformBilling], CollectorDiagnostic?) {

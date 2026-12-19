@@ -959,4 +959,42 @@ struct APICreditsAndExportTests {
         #expect(xaiFocus.accounts.isEmpty)
         #expect(xaiFocus.paidBalanceUSD == 25)
     }
+
+    @Test("CodexBar --all-accounts Claude Web maps Duet credits independently to every matched Anthropic profile")
+    func testClaudeWebAllAccountsDuetMapping() {
+        let p1 = AnthropicProfileConfig(id: "claude", displayName: "claude", organizationName: "Org One", configDir: "~/.claude", emailHint: "one@example.com")
+        let p2 = AnthropicProfileConfig(id: "claude-two", displayName: "claude-two", organizationName: "Org Two", configDir: "~/.claude-two", emailHint: "two@example.com")
+        let p3 = AnthropicProfileConfig(id: "claude-three", displayName: "claude-three", organizationName: "Org Three", configDir: "~/.claude-three", emailHint: "three@example.com")
+
+        let json = """
+        [
+          {
+            "provider": "claude",
+            "usage": {
+              "accountEmail": "one@example.com",
+              "details": [{"title": "Claude Duet credit", "rows": [{"id": "claude-duet-credit", "label": "Claude Duet credit", "value": "$350.00 of $500.00 remaining", "secondaryValue": "Resets 2026-12-22T22:00:00Z", "usageValue": 350.0, "progress": {"total": 500, "used": 150}}]}]
+            }
+          },
+          {
+            "provider": "claude",
+            "usage": {
+              "accountEmail": "two@example.com",
+              "details": [{"title": "Claude Duet credit", "rows": [{"id": "claude-duet-credit", "label": "Claude Duet credit", "value": "$390.00 of $500.00 remaining", "secondaryValue": "Resets 2026-12-20T07:00:00Z", "usageValue": 390.0, "progress": {"total": 500, "used": 110}}]}]
+            }
+          },
+          {
+            "provider": "claude",
+            "usage": {
+              "accountEmail": "three@example.com",
+              "details": [{"title": "Claude Duet credit", "rows": [{"id": "claude-duet-credit", "label": "Claude Duet credit", "value": "$500.00 of $500.00 remaining", "secondaryValue": "Resets 2026-12-21T09:00:00Z", "usageValue": 500.0, "progress": {"total": 500, "used": 0}}]}]
+            }
+          }
+        ]
+        """
+        let billings = CodexBarParser.parseClaudeWebDuetBillings(data: Data(json.utf8), profiles: [p1, p2, p3], now: fixedNow)
+        #expect(billings.count == 3)
+        #expect(billings.first(where: { $0.orgID == "claude" })?.duetCredit?.remainingUSD == 350.0)
+        #expect(billings.first(where: { $0.orgID == "claude-two" })?.duetCredit?.remainingUSD == 390.0)
+        #expect(billings.first(where: { $0.orgID == "claude-three" })?.duetCredit?.remainingUSD == 500.0)
+    }
 }
