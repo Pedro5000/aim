@@ -1,0 +1,182 @@
+import SwiftUI
+import AIMCore
+
+struct PrecisionQuotaBar: View {
+    @Environment(\.colorScheme) private var colorScheme
+    var usedFraction: Double
+    var elapsedFraction: Double?
+    var tint: Color
+    var barHeight: CGFloat = 6.5
+
+    var body: some View {
+        let t = AIMSurfaceTokens.resolve(colorScheme)
+        Canvas { ctx, size in
+            let w = max(1, size.width)
+            let h = size.height
+            let trackY = (h - barHeight) / 2
+            let radius = barHeight / 2
+
+            let trackRect = CGRect(x: 0, y: trackY, width: w, height: barHeight)
+            let trackPath = Path(roundedRect: trackRect, cornerRadius: radius)
+            ctx.fill(trackPath, with: .color(t.trackBg))
+
+            let clampedUsed = min(1, max(0, usedFraction))
+            if clampedUsed > 0.004 {
+                let fillWidth = max(barHeight, w * clampedUsed)
+                let fillRect = CGRect(x: 0, y: trackY, width: min(w, fillWidth), height: barHeight)
+                let fillPath = Path(roundedRect: fillRect, cornerRadius: radius)
+                let gradient = Gradient(colors: [tint.opacity(0.72), tint])
+                ctx.fill(
+                    fillPath,
+                    with: .linearGradient(
+                        gradient,
+                        startPoint: CGPoint(x: 0, y: trackY),
+                        endPoint: CGPoint(x: fillRect.maxX, y: trackY)
+                    )
+                )
+            }
+
+            if let elapsedFraction {
+                let clampedElapsed = min(0.985, max(0.015, elapsedFraction))
+                let tickX = (w * clampedElapsed).rounded()
+                let haloRect = CGRect(x: tickX - 2, y: 0, width: 4, height: h)
+                ctx.fill(
+                    Path(roundedRect: haloRect, cornerRadius: 2),
+                    with: .color(t.card.opacity(0.85))
+                )
+                let tickRect = CGRect(x: tickX - 0.9, y: 0.5, width: 1.8, height: h - 1)
+                ctx.fill(
+                    Path(roundedRect: tickRect, cornerRadius: 0.9),
+                    with: .color(Color.primary.opacity(0.9))
+                )
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: barHeight + 5)
+        .accessibilityHidden(true)
+    }
+}
+
+struct LiveCountdownText: View {
+    var resetsAt: Date
+    var prefix: String = ""
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 60)) { context in
+            Text(prefix + AIMFormat.countdown(to: resetsAt, now: context.date))
+                .monospacedDigit()
+        }
+    }
+}
+
+struct QuotaWindowRow: View {
+    var window: WindowMetrics
+    var compact: Bool = false
+
+    private var tint: Color { AIMPalette.color(for: window.health) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: compact ? 3 : 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(window.label)
+                    .font(.system(size: compact ? 11 : 12, weight: .semibold))
+                    .foregroundStyle(.primary.opacity(0.92))
+                    .lineLimit(1)
+
+                if !compact, window.isUnderUsed, let surplus = window.surplusPercent {
+                    PillBadge(text: "+\(Int(surplus.rounded())) %", color: AIMPalette.surplus)
+                } else if !compact, window.health == .critical {
+                    PillBadge(text: "Saturé", color: AIMPalette.critical)
+                } else if !compact, window.isExpired {
+                    PillBadge(text: "Échu", color: .secondary)
+                }
+
+                Spacer(minLength: 4)
+
+                readoutView
+            }
+
+            if let used = window.usedPercent {
+                PrecisionQuotaBar(
+                    usedFraction: used / 100.0,
+                    elapsedFraction: (window.isExpired || window.kind == .trial) ? nil : window.elapsedPercent.map { $0 / 100.0 },
+                    tint: tint,
+                    barHeight: compact ? 4.5 : 6
+                )
+            }
+
+            if !compact {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    if let line = secondaryCaption {
+                        Text(line)
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                    Spacer(minLength: 4)
+                    if let validUntil = window.validUntil, window.kind == .trial || window.kind == .monthly {
+                        Text("\(AIMFormat.shortDate(validUntil)) · \(AIMFormat.validityCountdown(to: validUntil, now: Date()))")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .monospacedDigit()
+                            .foregroundStyle(validityColor(validUntil))
+                    } else if let resetsAt = window.resetsAt {
+                        LiveCountdownText(resetsAt: resetsAt, prefix: "Reset ")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(accessibilityText)
+    }
+
+    @ViewBuilder
+    private var readoutView: some View {
+        if let rem = window.remainingPercent {
+            HStack(spacing: 3) {
+                Text(AIMFormat.percent(rem))
+                    .font(.system(size: compact ? 11.5 : 13, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(window.health == .critical ? AIMPalette.critical : .primary)
+                Text("restant")
+                    .font(.system(size: compact ? 9.5 : 10.5))
+                    .foregroundStyle(.secondary)
+            }
+            .fixedSize()
+        } else if let balance = window.balanceText {
+            Text(balance)
+                .font(.system(size: compact ? 11 : 12.5, weight: .bold, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(.primary)
+                .fixedSize()
+        } else {
+            Text("À renseigner")
+                .font(.system(size: 10.5))
+                .foregroundStyle(.tertiary)
+        }
+    }
+
+    private var secondaryCaption: String? {
+        if let balance = window.balanceText, window.usedPercent != nil {
+            return balance
+        }
+        if window.kind == .trial || window.usedPercent == nil {
+            return window.detail ?? window.summaryLine
+        }
+        return window.summaryLine ?? window.detail
+    }
+
+    private func validityColor(_ date: Date) -> Color {
+        let secs = date.timeIntervalSinceNow
+        if secs <= 48 * 3600 { return AIMPalette.critical }
+        if secs <= 5 * 86_400 { return AIMPalette.warm }
+        return .secondary
+    }
+
+    private var accessibilityText: String {
+        let pct = window.remainingPercent.map { "\(AIMFormat.percent($0)) restant" } ?? window.balanceText ?? "sans signal"
+        return "\(window.label), \(pct)"
+    }
+}

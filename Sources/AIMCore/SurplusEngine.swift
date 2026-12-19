@@ -1,0 +1,305 @@
+import Foundation
+
+public struct SurplusEngine: Sendable {
+    public var minimumElapsedPercent: Double
+    public var minimumSurplusPercent: Double
+    public var rollingDays: Int
+
+    public init(minimumElapsedPercent: Double = 20, minimumSurplusPercent: Double = 15, rollingDays: Int = 7) {
+        self.minimumElapsedPercent = minimumElapsedPercent
+        self.minimumSurplusPercent = minimumSurplusPercent
+        self.rollingDays = max(2, rollingDays)
+    }
+
+    public func metrics(for window: QuotaWindow, now: Date) -> WindowMetrics {
+        let normalized = QuotaMath.normalize(window)
+        let used = normalized.usedPercent
+        let remaining = normalized.remainingPercent
+        let isExpired = normalized.resetsAt.map { $0 <= now } ?? false
+        let elapsed = isExpired ? 100.0 : QuotaMath.elapsedPercent(window: normalized, now: now)
+
+        var surplus: Double?
+        var paceRatio: Double?
+        var underUsed = false
+        var summaryLine: String?
+
+        if let used, let elapsed, !isExpired {
+            surplus = max(0, elapsed - used)
+            if elapsed >= 5 {
+                paceRatio = used / elapsed
+            }
+            underUsed = elapsed >= minimumElapsedPercent && (elapsed - used) >= minimumSurplusPercent
+            summaryLine = AIMFormat.surplusSummary(used: used, elapsed: elapsed)
+        } else if isExpired, let used {
+            summaryLine = "Fenêtre échue (\(AIMFormat.percent(used)) utilisés avant reset)"
+        }
+
+        let hasSignal = used != nil || normalized.balance != nil || normalized.usedAmount != nil
+        let health = QuotaHealth.evaluate(usedPercent: used, underUsed: underUsed, hasSignal: hasSignal)
+
+        var balanceText: String?
+        if let balance = normalized.balance {
+            if let limit = normalized.limitAmount, limit > 0 {
+                balanceText = "\(AIMFormat.amount(balance, unit: nil)) / \(AIMFormat.amount(limit, unit: normalized.unit))"
+            } else {
+                balanceText = AIMFormat.amount(balance, unit: normalized.unit)
+            }
+        } else if let usedAmount = normalized.usedAmount {
+            if let limit = normalized.limitAmount, limit > 0 {
+                balanceText = "\(AIMFormat.amount(usedAmount, unit: nil)) / \(AIMFormat.amount(limit, unit: normalized.unit)) consommés"
+            } else {
+                balanceText = "\(AIMFormat.amount(usedAmount, unit: normalized.unit)) consommés"
+            }
+        }
+
+        return WindowMetrics(
+            kind: normalized.kind,
+            label: normalized.label,
+            hasSignal: hasSignal,
+            usedPercent: used,
+            remainingPercent: remaining,
+            elapsedPercent: elapsed,
+            surplusPercent: surplus,
+            paceRatio: paceRatio,
+            isUnderUsed: underUsed,
+            isExpired: isExpired,
+            resetsAt: normalized.resetsAt,
+            validUntil: normalized.validUntil,
+            windowSeconds: normalized.windowSeconds ?? normalized.kind.defaultDuration,
+            balanceText: balanceText,
+            detail: normalized.detail,
+            summaryLine: summaryLine,
+            health: health
+        )
+    }
+
+    public func rollingStats(samples: [UsageSample], now: Date, paceUsed: Double?, paceElapsed: Double?) -> RollingStats? {
+        let cutoff = now.addingTimeInterval(-Double(rollingDays) * 86_400)
+        let ordered = samples
+            .filter { $0.capturedAt >= cutoff && $0.capturedAt <= now.addingTimeInterval(60) }
+            .sorted { $0.capturedAt < $1.capturedAt }
+        guard ordered.count >= 2 else { return nil }
+
+        var total = 0.0
+        for index in 1..<ordered.count {
+            let prev = ordered[index - 1].usedPercent
+            let curr = ordered[index].usedPercent
+            if curr + 0.5 < prev {
+                total += max(0, curr)
+            } else {
+                total += max(0, curr - prev)
+            }
+        }
+
+        let spanSeconds = ordered.last!.capturedAt.timeIntervalSince(ordered.first!.capturedAt)
+        let observedDays = min(Double(rollingDays), max(1.0, spanSeconds / 86_400))
+        let daily = total / observedDays
+
+        var pace: Double?
+        if let paceUsed, let paceElapsed, paceElapsed >= 5 {
+            pace = paceUsed / paceElapsed
+        }
+
+        let spanLabel = observedDays < Double(rollingDays) - 0.5
+            ? "\(AIMFormat.number(observedDays, digits: 1)) j observés"
+            : "\(rollingDays) j"
+        let pacePart = pace.map { " · \(AIMFormat.pace($0))" } ?? ""
+        let summary = "Moy. (\(spanLabel)) : \(AIMFormat.number(daily, digits: 1)) % / j\(pacePart)"
+
+        return RollingStats(
+            configuredDays: rollingDays,
+            observedDays: observedDays,
+            sampleCount: ordered.count,
+            totalConsumedPercent: total,
+            averageDailyPercent: daily,
+            paceRatio: pace,
+            summary: summary
+        )
+    }
+
+    public func rank(reports: [AccountReport]) -> [SurplusRank] {
+        var ranks: [SurplusRank] = []
+        var seenPools = Set<String>()
+
+        // Rank per best exploitable window on each account (including Fable even if general weekly is at 100%!).
+        for report in reports where report.hasSignal {
+            let bestWindow = report.windows
+                .filter { $0.hasSignal && !$0.isExpired && ($0.surplusPercent ?? 0) >= 1 && $0.kind != .rateLimit }
+                .max { ($0.surplusPercent ?? 0) < ($1.surplusPercent ?? 0) }
+            guard let best = bestWindow, let surplus = best.surplusPercent, surplus >= 1 else { continue }
+
+            if let pool = report.sharesPoolID {
+                guard seenPools.insert(pool).inserted else { continue }
+                ranks.append(SurplusRank(
+                    id: pool,
+                    title: "Grok / X (pool partagé)",
+                    accountIDs: [report.accountID],
+                    surplusPercent: surplus,
+                    remainingPercent: best.remainingPercent ?? 0,
+                    windowLabel: best.label,
+                    resetsAt: best.resetsAt,
+                    summaryLine: best.summaryLine ?? "",
+                    isUnderUsed: best.isUnderUsed
+                ))
+            } else {
+                let title = best.kind == .scopedWeekly
+                    ? "\(report.displayName) · \(best.label)"
+                    : report.displayName
+                ranks.append(SurplusRank(
+                    id: "\(report.accountID)|\(best.label)",
+                    title: title,
+                    accountIDs: [report.accountID],
+                    surplusPercent: surplus,
+                    remainingPercent: best.remainingPercent ?? 0,
+                    windowLabel: best.label,
+                    resetsAt: best.resetsAt,
+                    summaryLine: best.summaryLine ?? "",
+                    isUnderUsed: best.isUnderUsed
+                ))
+            }
+        }
+        return ranks.sorted { a, b in
+            if a.surplusPercent == b.surplusPercent { return a.title < b.title }
+            return a.surplusPercent > b.surplusPercent
+        }
+    }
+}
+
+// MARK: - Timely Passive Opportunity Matcher
+
+public enum OpportunityEngine {
+    /// Identifies the best moments to launch passive tasks:
+    /// 1. Quotas/credits/trials expiring or resetting soon with significant unused capacity.
+    /// 2. Accounts with substantial under-used surplus right now.
+    /// Pairs each opportunity with the highest-priority passive suggestion matching the provider & effort.
+    public static func detect(
+        reports: [AccountReport],
+        validities: [ValidityNotice],
+        suggestions: [Suggestion],
+        expiryWarningDays: Int,
+        now: Date
+    ) -> [PassiveOpportunity] {
+        var opportunities: [PassiveOpportunity] = []
+        let warningSeconds = Double(max(1, expiryWarningDays)) * 86_400
+        let passivePool = suggestions.sorted { a, b in
+            if a.isPassive != b.isPassive { return a.isPassive }
+            if a.priority.rank != b.priority.rank { return a.priority.rank < b.priority.rank }
+            if a.origin != b.origin { return a.origin == "manual" }
+            return a.title < b.title
+        }
+
+        // 1. Expiring trials, monthly API credits, or free reset credits within `expiryWarningDays`.
+        for notice in validities {
+            let remaining = notice.date.timeIntervalSince(now)
+            guard remaining > 0 && remaining <= warningSeconds else { continue }
+            guard notice.kind == .trialExpiry || notice.kind == .creditRenewal || notice.kind == .resetCreditExpiry else { continue }
+
+            let account = reports.first(where: { $0.accountID == notice.accountID })
+            let matched = bestSuggestion(for: account, desiredEffort: .large, from: passivePool)
+            let urgency: OpportunityUrgency = remaining <= 48 * 3600 ? .high : .medium
+            let remText = notice.remainingSummary ?? AIMFormat.validityCountdown(to: notice.date, now: now)
+            let dayBucket = Int(notice.date.timeIntervalSince1970 / 86_400)
+
+            opportunities.append(PassiveOpportunity(
+                id: "validity:\(notice.id)",
+                accountID: notice.accountID,
+                accountName: notice.accountName,
+                windowLabel: notice.title,
+                urgency: urgency,
+                headline: "\(notice.title) expire le \(AIMFormat.shortDate(notice.date)) (\(AIMFormat.validityCountdown(to: notice.date, now: now)))",
+                deadline: notice.date,
+                remainingSummary: remText,
+                suggestion: matched,
+                notificationKey: "validity|\(notice.id)|\(dayBucket)"
+            ))
+        }
+
+        // 2. Active quota windows with significant unused headroom before reset.
+        for report in reports where report.hasSignal {
+            for win in report.windows where win.hasSignal && !win.isExpired && win.kind != .rateLimit && win.kind != .balance {
+                guard let rem = win.remainingPercent, rem >= 25 else { continue }
+                let timeLeft = win.resetsAt.map { $0.timeIntervalSince(now) }
+                let surplus = win.surplusPercent ?? 0
+
+                let isUrgentSession = (win.kind == .session) && rem >= 40 && (timeLeft ?? 99_999) <= 2.5 * 3600
+                let isUrgentWeekly = (win.kind == .weekly || win.kind == .scopedWeekly) && rem >= 30 && (timeLeft ?? 999_999) <= 48 * 3600
+                let isBigSurplus = win.isUnderUsed && surplus >= 25
+
+                guard isUrgentSession || isUrgentWeekly || isBigSurplus else { continue }
+
+                let urgency: OpportunityUrgency
+                if isUrgentWeekly && rem >= 50 {
+                    urgency = .high
+                } else if isUrgentSession || isUrgentWeekly || surplus >= 35 {
+                    urgency = .medium
+                } else {
+                    urgency = .low
+                }
+
+                let desiredEffort: Effort = win.kind == .session ? .small : .large
+                let matched = bestSuggestion(for: report, desiredEffort: desiredEffort, from: passivePool)
+                let label = win.kind == .scopedWeekly ? "\(report.displayName) · \(win.label)" : "\(report.displayName) (\(win.label))"
+                let resetPart = win.resetsAt.map { " · reset dans \(AIMFormat.countdown(to: $0, now: now))" } ?? ""
+                let cycleStamp = win.resetsAt.map { Int($0.timeIntervalSince1970 / 3600) } ?? 0
+
+                opportunities.append(PassiveOpportunity(
+                    id: "window:\(report.accountID):\(win.label)",
+                    accountID: report.accountID,
+                    accountName: label,
+                    windowLabel: win.label,
+                    urgency: urgency,
+                    headline: "\(AIMFormat.percent(rem)) restant\(resetPart)",
+                    deadline: win.resetsAt,
+                    remainingSummary: win.balanceText ?? "\(AIMFormat.percent(rem)) dispo",
+                    suggestion: matched,
+                    notificationKey: "window|\(report.accountID)|\(win.kind.rawValue)|\(cycleStamp)"
+                ))
+            }
+        }
+
+        // Deduplicate, sort by urgency then earliest deadline, and diversify suggestions across cards.
+        var seen = Set<String>()
+        var sorted = opportunities
+            .filter { seen.insert($0.id).inserted }
+            .sorted { a, b in
+                if a.urgency != b.urgency { return a.urgency > b.urgency }
+                return (a.deadline ?? .distantFuture) < (b.deadline ?? .distantFuture)
+            }
+
+        var usedSuggestionIDs = Set<String>()
+        for idx in sorted.indices {
+            let acc = reports.first(where: { $0.accountID == sorted[idx].accountID })
+            let unusedPool = passivePool.filter { !usedSuggestionIDs.contains($0.id) }
+            if let pick = bestSuggestion(for: acc, desiredEffort: .medium, from: unusedPool.isEmpty ? passivePool : unusedPool) {
+                sorted[idx].suggestion = pick
+                usedSuggestionIDs.insert(pick.id)
+            }
+        }
+        return Array(sorted.prefix(8))
+    }
+
+    private static func bestSuggestion(
+        for account: AccountReport?,
+        desiredEffort: Effort,
+        from pool: [Suggestion]
+    ) -> Suggestion? {
+        guard !pool.isEmpty else { return nil }
+        let affinityMatches = pool.filter { suggestion in
+            guard let account else { return true }
+            return matches(affinity: suggestion.affinity, provider: account.provider)
+        }
+        let candidates = affinityMatches.isEmpty ? pool : affinityMatches
+        return candidates.first(where: { $0.effort == desiredEffort }) ?? candidates.first
+    }
+
+    static func matches(affinity: AccountAffinity, provider: ProviderKind) -> Bool {
+        switch affinity {
+        case .auto: return true
+        case .claude: return provider == .claudeProfile || provider == .claudeDuet || provider == .antigravityClaude
+        case .gemini: return provider == .antigravityGemini || provider == .geminiWeb || provider == .geminiOpenClaw || provider == .geminiCLI || provider == .geminiMonthlyCredits
+        case .codex: return provider == .chatgptCodex
+        case .grok: return provider == .grok || provider == .grokExternal
+        case .api: return provider == .anthropicAPI || provider == .geminiAPI || provider == .xaiAPI
+        }
+    }
+}

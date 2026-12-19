@@ -1,0 +1,1471 @@
+import Foundation
+
+public enum AIMSource {
+    public static let codexbar = "codexbar"
+    public static let codexbarWeb = "codexbar-web"
+    public static let codexbarCLI = "codexbar-cli"
+    public static let codexbarPlatform = "codexbar-platform"
+    public static let codexbarGoogleDev = "codexbar-googledev"
+    public static let agy = "agy"
+    public static let grok = "grok"
+    public static let localCodex = "local-codex"
+    public static let anthropicAPI = "anthropic-api"
+    public static let xaiAPI = "xai-api"
+    public static let geminiAPI = "gemini-api"
+    public static let probe = "probe"
+    public static let manual = "manual"
+    public static let demo = "demo"
+}
+
+public enum SourcePriority {
+    public static func rank(_ source: String) -> Int {
+        switch source {
+        case AIMSource.probe: return 95
+        case AIMSource.codexbarWeb, AIMSource.codexbarCLI, AIMSource.codexbar, AIMSource.codexbarPlatform, AIMSource.codexbarGoogleDev: return 90
+        case AIMSource.anthropicAPI, AIMSource.xaiAPI, AIMSource.geminiAPI: return 85
+        case AIMSource.agy, AIMSource.grok: return 80
+        case AIMSource.localCodex: return 60
+        case AIMSource.manual: return 40
+        case AIMSource.demo: return 0
+        default: return 30
+        }
+    }
+}
+
+public enum SnapshotMerge {
+    public static func merge(_ snapshots: [AccountSnapshot]) -> [AccountSnapshot] {
+        let ordered = snapshots.sorted { a, b in
+            let ra = SourcePriority.rank(a.source)
+            let rb = SourcePriority.rank(b.source)
+            if ra == rb { return a.capturedAt > b.capturedAt }
+            return ra > rb
+        }
+        var result: [String: AccountSnapshot] = [:]
+        var seenWindows: [String: Set<String>] = [:]
+        var seenValidities: [String: Set<String>] = [:]
+        var orderKeys: [String] = []
+
+        for snapshot in ordered {
+            let key = snapshot.accountID
+            if result[key] == nil {
+                result[key] = snapshot
+                seenWindows[key] = Set(snapshot.windows.map(windowKey))
+                seenValidities[key] = Set(snapshot.validities.map(\.id))
+                orderKeys.append(key)
+                continue
+            }
+            var existing = result[key]!
+            var wKeys = seenWindows[key] ?? []
+            for window in snapshot.windows {
+                let wk = windowKey(window)
+                if wKeys.contains(wk) { continue }
+                existing.windows.append(window)
+                wKeys.insert(wk)
+            }
+            var vKeys = seenValidities[key] ?? []
+            for v in snapshot.validities {
+                if vKeys.insert(v.id).inserted {
+                    existing.validities.append(v)
+                }
+            }
+            if existing.planLabel == nil { existing.planLabel = snapshot.planLabel }
+            if existing.accountEmail == nil { existing.accountEmail = snapshot.accountEmail }
+            if existing.note == nil { existing.note = snapshot.note }
+            if existing.launchCLI == nil { existing.launchCLI = snapshot.launchCLI }
+            if existing.launchURL == nil { existing.launchURL = snapshot.launchURL }
+            if existing.launchEnvOverrides.isEmpty { existing.launchEnvOverrides = snapshot.launchEnvOverrides }
+            result[key] = existing
+            seenWindows[key] = wKeys
+            seenValidities[key] = vKeys
+        }
+        return orderKeys.compactMap { result[$0] }
+    }
+
+    private static func windowKey(_ window: QuotaWindow) -> String {
+        switch window.kind {
+        case .other, .balance, .rateLimit, .scopedWeekly, .monthly, .trial:
+            return window.kind.rawValue + "|" + window.label
+        default:
+            return window.kind.rawValue
+        }
+    }
+}
+
+// MARK: - Window Builder
+
+enum WindowFactory {
+    static func fromObject(
+        _ object: JSONValue,
+        fallbackKind: WindowKind? = nil,
+        labelOverride: String? = nil
+    ) -> QuotaWindow? {
+        var used = JSONWalk.firstNumber(object, keys: ["usedPercent", "used_percent", "usedPct", "used_pct", "percentUsed"])
+        var remaining = JSONWalk.firstNumber(object, keys: ["remainingPercent", "remaining_percent", "remainingPct", "remaining_pct", "leftPercent"])
+
+        if remaining == nil, let frac = JSONWalk.firstNumber(object, keys: ["remaining_fraction", "remainingFraction"]) {
+            remaining = frac <= 1.0 ? frac * 100 : frac
+        }
+        if used == nil, let frac = JSONWalk.firstNumber(object, keys: ["used_fraction", "usedFraction"]) {
+            used = frac <= 1.0 ? frac * 100 : frac
+        }
+
+        let minutes = JSONWalk.firstNumber(object, keys: ["windowMinutes", "window_minutes", "minutes"])
+        let seconds = JSONWalk.firstNumber(object, keys: ["windowSeconds", "window_seconds", "seconds"])
+        let resets = JSONWalk.firstDate(object, keys: ["resetsAt", "resets_at", "resetAt", "reset_at", "reset_time", "resetTime", "resets"])
+        let balance = JSONWalk.firstNumber(object, keys: ["balance", "remaining", "remainingCredits"])
+        let limit = JSONWalk.firstNumber(object, keys: ["limit", "allowance", "cap"])
+        let usedAmount = JSONWalk.firstNumber(object, keys: ["used", "usedAmount", "spend"])
+        let unit = JSONWalk.firstString(object, keys: ["unit", "currency", "currencyCode"])
+        let detail = JSONWalk.firstString(object, keys: ["description", "resetDescription", "detail"])
+
+        guard used != nil || remaining != nil || balance != nil || usedAmount != nil else { return nil }
+
+        let explicitName = JSONWalk.firstString(object, keys: ["period", "window", "kind", "id"])?.lowercased()
+        let namedKind = classifyKind(fromName: explicitName)
+
+        let duration: TimeInterval?
+        if let seconds, seconds > 0 {
+            duration = seconds
+        } else if let minutes, minutes > 0 {
+            duration = minutes * 60
+        } else {
+            duration = nil
+        }
+
+        let durationKind = duration.map(QuotaMath.kind(forSeconds:))
+        let resolvedKind: WindowKind
+        if let namedKind {
+            resolvedKind = namedKind
+        } else if let durationKind {
+            resolvedKind = durationKind
+        } else if used == nil && remaining == nil && limit == nil && balance != nil {
+            resolvedKind = .balance
+        } else {
+            resolvedKind = fallbackKind ?? .other
+        }
+
+        let finalDuration = duration ?? resolvedKind.defaultDuration
+        let resolvedLabel = labelOverride ?? QuotaMath.label(kind: resolvedKind, seconds: finalDuration)
+
+        return QuotaMath.normalize(
+            QuotaWindow(
+                kind: resolvedKind,
+                label: resolvedLabel,
+                usedPercent: used,
+                remainingPercent: remaining,
+                usedAmount: usedAmount,
+                limitAmount: limit,
+                unit: unit,
+                resetsAt: resets,
+                windowSeconds: finalDuration,
+                balance: (used == nil && remaining == nil) ? balance : (limit != nil ? balance : nil),
+                detail: detail
+            )
+        )
+    }
+
+    static func classifyKind(fromName raw: String?) -> WindowKind? {
+        guard let name = raw?.lowercased(), !name.isEmpty else { return nil }
+        if name.contains("week") || name.contains("hebdo") || name.contains("7d") { return .weekly }
+        if name.contains("month") || name.contains("mensuel") || name.contains("30d") { return .monthly }
+        if name.contains("day") || name.contains("daily") || name.contains("24h") { return .daily }
+        if name.contains("5h") || name.contains("session") || name.contains("hour") || name.contains("horaire") { return .session }
+        if name.contains("rpm") || name.contains("rate") { return .rateLimit }
+        if name.contains("credit") || name.contains("balance") { return .balance }
+        return nil
+    }
+}
+
+// MARK: - Antigravity (`agy usage --json`)
+
+public enum AgyUsageParser {
+    public static func parse(data: Data, now: Date) -> [AccountSnapshot] {
+        guard let root = JSON.parse(data) else { return [] }
+
+        if let groups = root["command"]?["data"]?["groups"]?.array ?? root["groups"]?.array, !groups.isEmpty {
+            var snapshots: [AccountSnapshot] = []
+            for group in groups {
+                let groupName = JSONWalk.firstString(group, keys: ["name", "title"]) ?? ""
+                let rawDesc = JSONWalk.firstString(group, keys: ["description"])
+                let groupDesc = rawDesc?.replacingOccurrences(of: "Models within this group:", with: "Modèles :")
+                let lower = groupName.lowercased()
+                let provider: ProviderKind = (lower.contains("claude") || lower.contains("3p") || lower.contains("gpt") || lower.contains("opus"))
+                    ? .antigravityClaude
+                    : .antigravityGemini
+                guard let buckets = group["buckets"]?.array else { continue }
+                var windows: [QuotaWindow] = []
+                for bucket in buckets {
+                    if let window = WindowFactory.fromObject(bucket) {
+                        windows.append(window)
+                    }
+                }
+                guard !windows.isEmpty else { continue }
+                windows.sort { $0.kind.sortRank < $1.kind.sortRank }
+                snapshots.append(AccountSnapshot(
+                    accountID: provider.accountID,
+                    provider: provider,
+                    displayName: provider.displayName,
+                    capturedAt: now,
+                    source: AIMSource.agy,
+                    windows: windows,
+                    note: groupDesc,
+                    launchCLI: "agy"
+                ))
+            }
+            if !snapshots.isEmpty { return snapshots }
+        }
+        return []
+    }
+}
+
+// MARK: - Grok (`grok usage --json`)
+
+public enum GrokUsageParser {
+    public static func parse(data: Data, now: Date) -> [AccountSnapshot] {
+        guard let root = JSON.parse(data), root.object != nil else { return [] }
+        let plan = AIMFormat.planDisplayName(root["plan"]?.string)
+        var snapshots: [AccountSnapshot] = []
+        var mainWindows: [QuotaWindow] = []
+
+        if let direct = WindowFactory.fromObject(root, fallbackKind: .weekly) {
+            mainWindows.append(direct)
+        }
+
+        var noteParts: [String] = []
+        if let payg = root["payAsYouGo"]?.object {
+            let mode = payg["mode"]?.string
+            let usedCents = payg["usedCents"]?.double ?? 0
+            let usedUSD = usedCents / 100.0
+            if usedCents > 0 {
+                let limitUSD = payg["limitCents"]?.double.map { $0 / 100.0 }
+                let paygWindow = QuotaMath.normalize(QuotaWindow(
+                    kind: .balance,
+                    label: "Pay-as-you-go",
+                    usedAmount: usedUSD,
+                    limitAmount: limitUSD,
+                    unit: "USD",
+                    detail: mode.map { "Mode : \($0)" }
+                ))
+                snapshots.append(AccountSnapshot(
+                    accountID: ProviderKind.grokExternal.accountID,
+                    provider: .grokExternal,
+                    displayName: ProviderKind.grokExternal.displayName,
+                    capturedAt: now,
+                    source: AIMSource.grok,
+                    windows: [paygWindow],
+                    planLabel: plan,
+                    note: "Consommation additionnelle facturée hors forfait.",
+                    launchCLI: "grok"
+                ))
+            } else if let mode, !mode.isEmpty {
+                noteParts.append("Pay-as-you-go : \(mode) (0 $ dépensés)")
+            }
+        }
+
+        if !mainWindows.isEmpty {
+            snapshots.insert(AccountSnapshot(
+                accountID: ProviderKind.grok.accountID,
+                provider: .grok,
+                displayName: ProviderKind.grok.displayName,
+                capturedAt: now,
+                source: AIMSource.grok,
+                windows: mainWindows,
+                planLabel: plan,
+                note: noteParts.isEmpty ? nil : noteParts.joined(separator: " · "),
+                launchCLI: "grok"
+            ), at: 0)
+        }
+        return snapshots
+    }
+}
+
+// MARK: - Local Codex Sessions (`~/.codex/sessions/**/*.jsonl`)
+
+public enum CodexSessionParser {
+    public static func latestSnapshot(inJSONL text: String, fallbackDate: Date) -> AccountSnapshot? {
+        var latest: AccountSnapshot?
+        for rawLine in text.split(whereSeparator: \.isNewline) {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !line.isEmpty, line.contains("rate_limits"), let root = JSON.parse(line) else { continue }
+            let eventDate = AIMDateParser.parse(root["timestamp"]) ?? fallbackDate
+            let payload = root["payload"] ?? root
+            guard let rateLimits = payload["rate_limits"] ?? root["rate_limits"], rateLimits.object != nil else { continue }
+
+            var windows: [QuotaWindow] = []
+            if let primary = rateLimits["primary"], case .object = primary,
+               let win = WindowFactory.fromObject(primary, fallbackKind: .session) {
+                windows.append(win)
+            }
+            if let secondary = rateLimits["secondary"], case .object = secondary,
+               let win = WindowFactory.fromObject(secondary, fallbackKind: .weekly) {
+                windows.append(win)
+            }
+            if let credits = rateLimits["credits"]?.object, let balance = credits["balance"]?.double {
+                windows.append(QuotaWindow(kind: .balance, label: "Crédits", unit: "crédits", balance: balance))
+            }
+            guard !windows.isEmpty else { continue }
+            windows.sort { $0.kind.sortRank < $1.kind.sortRank }
+            latest = AccountSnapshot(
+                accountID: ProviderKind.chatgptCodex.accountID,
+                provider: .chatgptCodex,
+                displayName: ProviderKind.chatgptCodex.displayName,
+                capturedAt: eventDate,
+                source: AIMSource.localCodex,
+                windows: windows,
+                planLabel: AIMFormat.planDisplayName(rateLimits["plan_type"]?.string),
+                launchCLI: "codex"
+            )
+        }
+        return latest
+    }
+}
+
+// MARK: - CodexBar 0.87+ Real Schema Parser
+
+public enum CodexBarParser {
+    /// Parses `codexbar usage --provider claude --json-only` for a specific Anthropic profile
+    /// (`claude` or any extra profile such as `claude-work`). Extracts Weekly, Fable (`extraRateWindows`),
+    /// Extra usage balance, `subscriptionRenewsAt`, and `Limit Reset Credits` expiry!
+    public static func parseClaudeProfile(
+        data: Data,
+        profile: AnthropicProfileConfig,
+        sourceTag: String,
+        home: String,
+        now: Date
+    ) -> AccountSnapshot? {
+        guard let root = JSON.parse(data), let obj = firstValidProviderObject(root) else { return nil }
+        let usage = obj["usage"] ?? obj
+        let identity = usage["identity"] ?? obj["identity"] ?? obj
+        let email = JSONWalk.firstString(identity, keys: ["accountEmail", "email"])
+            ?? JSONWalk.firstString(usage, keys: ["accountEmail"])
+            ?? profile.emailHint
+        let plan = AIMFormat.planDisplayName(
+            JSONWalk.firstString(identity, keys: ["loginMethod", "plan"])
+                ?? JSONWalk.firstString(usage, keys: ["loginMethod", "plan"])
+        )
+        let captured = AIMDateParser.parse(usage["updatedAt"]) ?? now
+
+        var windows: [QuotaWindow] = []
+        var validities: [ValidityNotice] = []
+        var notes: [String] = []
+
+        if let primary = usage["primary"], case .object = primary,
+           let w = WindowFactory.fromObject(primary, fallbackKind: .session) {
+            windows.append(w)
+        }
+        if let secondary = usage["secondary"], case .object = secondary,
+           let w = WindowFactory.fromObject(secondary, fallbackKind: .weekly) {
+            windows.append(w)
+        }
+
+        // Unwrap nested `extraRateWindows[].window` (e.g. "Fable only")!
+        if let extras = usage["extraRateWindows"]?.array {
+            for item in extras {
+                let rawTitle = JSONWalk.firstString(item, keys: ["title", "label", "name"]) ?? "Fable"
+                let cleanTitle = rawTitle.replacingOccurrences(of: " only", with: "")
+                let inner = item["window"] ?? item
+                if var w = WindowFactory.fromObject(inner, fallbackKind: .scopedWeekly, labelOverride: cleanTitle) {
+                    w.kind = .scopedWeekly
+                    w.label = cleanTitle
+                    windows.append(w)
+                }
+            }
+        }
+
+        // Extra usage balance (e.g. $10)
+        if let cost = usage["providerCost"]?.object, let bal = cost["balance"]?.double, bal > 0 {
+            let unit = cost["currencyCode"]?.string ?? "USD"
+            windows.append(QuotaWindow(
+                kind: .balance,
+                label: "Extra usage",
+                unit: unit,
+                balance: bal
+            ))
+        }
+
+        // Subscription renewal date
+        if let renewsAt = AIMDateParser.parse(usage["subscriptionRenewsAt"]) {
+            validities.append(ValidityNotice(
+                id: "\(profile.id)|sub-renew",
+                accountID: profile.id,
+                accountName: profile.displayName,
+                title: "Renouvellement \(plan ?? "Claude")",
+                kind: .subscriptionRenewal,
+                date: renewsAt,
+                remainingSummary: "Renouvellement abonnement"
+            ))
+        }
+
+        // Limit Reset Credits in `details[].rows[]`
+        if let details = usage["details"]?.array {
+            for section in details {
+                for row in section["rows"]?.array ?? [] {
+                    let label = row["label"]?.string ?? ""
+                    let value = row["value"]?.string ?? ""
+                    let secondary = row["secondaryValue"]?.string ?? ""
+                    if label.lowercased().contains("reset credit") && !value.isEmpty {
+                        if let exp = AIMFormat.parseEnglishExpiryDate(from: secondary, relativeTo: now) {
+                            validities.append(ValidityNotice(
+                                id: "\(profile.id)|reset-credit",
+                                accountID: profile.id,
+                                accountName: profile.displayName,
+                                title: "Crédits de reset (\(value))",
+                                kind: .resetCreditExpiry,
+                                date: exp,
+                                remainingSummary: value
+                            ))
+                        } else {
+                            notes.append("Crédits de reset : \(value)\(secondary.isEmpty ? "" : " (\(secondary))")")
+                        }
+                    }
+                }
+            }
+        }
+
+        guard !windows.isEmpty else { return nil }
+        windows.sort { $0.kind.sortRank < $1.kind.sortRank }
+
+        let expandedDir = (profile.configDir as NSString).expandingTildeInPath
+        let envOverrides: [String: String] = profile.configDir == "~/.claude" ? [:] : ["CLAUDE_CONFIG_DIR": expandedDir]
+
+        return AccountSnapshot(
+            accountID: profile.id,
+            provider: .claudeProfile,
+            displayName: profile.displayName,
+            capturedAt: captured,
+            source: sourceTag,
+            windows: windows,
+            validities: validities,
+            planLabel: plan,
+            accountEmail: email,
+            note: notes.isEmpty ? nil : notes.joined(separator: " · "),
+            launchCLI: "claude",
+            launchEnvOverrides: envOverrides
+        )
+    }
+
+    public struct ClaudePlatformResult: Equatable, Sendable {
+        public var matchedProfileID: String
+        public var organizationName: String
+        public var billing: CachedPlatformBilling
+        public var windows: [QuotaWindow]
+        public var validities: [ValidityNotice]
+        public var note: String?
+    }
+
+    /// Matches a Console organization name or account email to the right AnthropicProfileConfig
+    /// so switching org in the browser updates the exact org.
+    public static func matchAnthropicProfile(
+        organizationName: String?,
+        email: String?,
+        profiles: [AnthropicProfileConfig]
+    ) -> AnthropicProfileConfig? {
+        guard !profiles.isEmpty else { return nil }
+        let orgLow = normalizedOrgName(organizationName)
+        let emailLow = (email ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+        if !emailLow.isEmpty,
+           let byEmail = profiles.first(where: { ($0.emailHint ?? "").lowercased() == emailLow }) {
+            return byEmail
+        }
+        if !orgLow.isEmpty {
+            if let exact = profiles.first(where: { normalizedOrgName($0.resolvedOrganizationName) == orgLow }) {
+                return exact
+            }
+            if let partial = profiles.first(where: {
+                let target = normalizedOrgName($0.resolvedOrganizationName)
+                return !target.isEmpty && (orgLow.contains(target) || target.contains(orgLow))
+            }) {
+                return partial
+            }
+        }
+        return profiles.first(where: { $0.usesClaudePlatformWeb }) ?? profiles.first
+    }
+
+    /// The Console uses typographic apostrophes ("Alex’s Individual Org"); settings usually hold ASCII ones.
+    static func normalizedOrgName(_ name: String?) -> String {
+        (name ?? "")
+            .replacingOccurrences(of: "\u{2019}", with: "'")
+            .replacingOccurrences(of: "\u{2018}", with: "'")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+    }
+
+    /// Parses `codexbar usage --provider claudeplatform --json-only` with full promotional credit
+    /// (`API credit`) vs purchased credit (`Purchased credit`) separation and organization matching.
+    public static func parseClaudePlatformBilling(
+        data: Data,
+        profiles: [AnthropicProfileConfig],
+        now: Date
+    ) -> ClaudePlatformResult? {
+        guard let root = JSON.parse(data), let obj = firstValidProviderObject(root) else { return nil }
+        let usage = obj["usage"] ?? obj
+        let identity = usage["identity"] ?? obj["identity"] ?? obj
+        let labels = obj["rateWindowLabels"]
+        let primaryLabel = labels?["primary"]?.string ?? ""
+        let secondaryLabel = labels?["secondary"]?.string ?? ""
+
+        let rawOrg = JSONWalk.firstString(usage, keys: ["accountOrganization"])
+            ?? JSONWalk.firstString(identity, keys: ["accountOrganization"])
+        let rawEmail = JSONWalk.firstString(usage, keys: ["accountEmail"])
+            ?? JSONWalk.firstString(identity, keys: ["accountEmail"])
+
+        guard let profile = matchAnthropicProfile(organizationName: rawOrg, email: rawEmail, profiles: profiles) else {
+            return nil
+        }
+        let orgName = rawOrg?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+            ? rawOrg!.trimmingCharacters(in: .whitespacesAndNewlines)
+            : profile.resolvedOrganizationName
+
+        let captured = AIMDateParser.parse(usage["updatedAt"]) ?? now
+
+        // Parse "This month (UTC)" spend from details
+        var monthlySpend: Double?
+        for section in usage["details"]?.array ?? [] {
+            for row in section["rows"]?.array ?? [] {
+                let lbl = (row["label"]?.string ?? "").lowercased()
+                if lbl.contains("this month") || lbl.contains("ce mois") {
+                    monthlySpend = row["value"]?.double
+                }
+            }
+        }
+
+        // Parse primary & secondary credit descriptions
+        let primaryDesc = usage["primary"]?["resetDescription"]?.string ?? ""
+        let secondaryDesc = usage["secondary"]?["resetDescription"]?.string ?? ""
+        let primaryParsed = AIMFormat.parseCreditDescription(primaryDesc, relativeTo: now)
+        let secondaryParsed = AIMFormat.parseCreditDescription(secondaryDesc, relativeTo: now)
+        let totalBalance = usage["providerCost"]?["balance"]?.double
+
+        var promoCredit: PromotionalCreditInfo?
+        var purchasedCredit: PurchasedCreditInfo?
+
+        let primaryIsPurchased = primaryLabel.lowercased().contains("purchased")
+        let secondaryIsPromo = secondaryLabel.lowercased().contains("api credit") || secondaryLabel.lowercased().contains("promo")
+
+        if let p = primaryParsed {
+            if primaryIsPurchased {
+                purchasedCredit = PurchasedCreditInfo(remainingUSD: p.remainingUSD, grantedUSD: p.grantedUSD, expiresAt: p.expiresAt)
+            } else {
+                let promoName = primaryLabel.isEmpty ? "API credit (Ultra)" : primaryLabel
+                promoCredit = PromotionalCreditInfo(
+                    name: promoName,
+                    grantedUSD: p.grantedUSD,
+                    remainingUSD: p.remainingUSD,
+                    spentUSD: max(0, p.grantedUSD - p.remainingUSD),
+                    dateGranted: profile.apiBudget.dateGranted,
+                    expiresAt: p.expiresAt ?? profile.apiBudget.validUntil,
+                    appliesTo: "Agent SDK, API, Batch API, Playground, Managed Agents",
+                    isEstimated: false
+                )
+            }
+        }
+
+        if let s = secondaryParsed {
+            if secondaryIsPromo && promoCredit == nil {
+                promoCredit = PromotionalCreditInfo(
+                    name: secondaryLabel.isEmpty ? "API credit" : secondaryLabel,
+                    grantedUSD: s.remainingUSD > s.grantedUSD ? s.remainingUSD : s.grantedUSD,
+                    remainingUSD: s.remainingUSD,
+                    spentUSD: max(0, s.grantedUSD - s.remainingUSD),
+                    dateGranted: profile.apiBudget.dateGranted,
+                    expiresAt: s.expiresAt ?? profile.apiBudget.validUntil,
+                    appliesTo: "Agent SDK, API, Batch API, Playground, Managed Agents",
+                    isEstimated: false
+                )
+            } else if purchasedCredit == nil {
+                purchasedCredit = PurchasedCreditInfo(remainingUSD: s.remainingUSD, grantedUSD: s.grantedUSD, expiresAt: s.expiresAt)
+            }
+        }
+
+        // When promotional credit is fully exhausted on an org, Claude Console omits `primary`
+        // and reports monthly spend in `This month (UTC)` (e.g. $199.91 of $200.00).
+        if promoCredit == nil, let spend = monthlySpend {
+            let cap = profile.apiBudget.monthlyLimit ?? 200.0
+            let fallbackExpiry = profile.apiBudget.validUntil ?? profile.apiBudget.resetsAt ?? ResetCalendar.startOfNextMonth(after: now)
+            promoCredit = PromotionalCreditInfo(
+                name: "Crédits API offerts",
+                grantedUSD: cap,
+                remainingUSD: max(0, cap - spend),
+                spentUSD: min(cap, max(0, spend)),
+                dateGranted: profile.apiBudget.dateGranted,
+                expiresAt: fallbackExpiry,
+                appliesTo: "Agent SDK, API, Batch API, Playground",
+                isEstimated: profile.apiBudget.validUntil == nil
+            )
+        }
+
+        // Fallback for purchased balance when secondary string was absent
+        if purchasedCredit == nil, let totalBalance, totalBalance > 0 {
+            let promoLeft = promoCredit?.remainingUSD ?? 0
+            let remainder = max(0, totalBalance - promoLeft)
+            if remainder >= 0.01 {
+                let expiry = AIMFormat.parseEnglishExpiryDate(from: secondaryDesc, relativeTo: now)
+                purchasedCredit = PurchasedCreditInfo(remainingUSD: remainder, expiresAt: expiry)
+            }
+        }
+
+        let billing = CachedPlatformBilling(
+            orgID: profile.id,
+            organizationName: orgName,
+            accountEmail: rawEmail ?? profile.emailHint,
+            capturedAt: captured,
+            source: AIMSource.codexbarPlatform,
+            promotionalCredit: promoCredit,
+            purchasedCredit: purchasedCredit,
+            totalBalanceUSD: totalBalance,
+            monthlySpendUSD: monthlySpend
+        )
+
+        let built = buildWindowsAndValidities(from: billing, profile: profile, now: now)
+        guard !built.windows.isEmpty || promoCredit != nil || purchasedCredit != nil else { return nil }
+        return ClaudePlatformResult(
+            matchedProfileID: profile.id,
+            organizationName: orgName,
+            billing: billing,
+            windows: built.windows,
+            validities: built.validities,
+            note: built.note
+        )
+    }
+
+    /// Converts a live or cached `CachedPlatformBilling` into AccountSnapshot windows & validities.
+    public static func buildWindowsAndValidities(
+        from billing: CachedPlatformBilling,
+        profile: AnthropicProfileConfig,
+        now: Date
+    ) -> (windows: [QuotaWindow], validities: [ValidityNotice], note: String?) {
+        var windows: [QuotaWindow] = []
+        var validities: [ValidityNotice] = []
+        var notes: [String] = []
+
+        if let promo = billing.promotionalCredit {
+            let monthStart = promo.dateGranted ?? ResetCalendar.startOfMonth(containing: now)
+            let expiry = promo.expiresAt ?? profile.apiBudget.validUntil ?? ResetCalendar.startOfNextMonth(after: now)
+            let duration = max(24 * 3600, expiry.timeIntervalSince(monthStart))
+            let win = QuotaMath.normalize(QuotaWindow(
+                kind: .monthly,
+                label: "API offerts \(Int(promo.grantedUSD.rounded())) $",
+                usedAmount: promo.spentUSD,
+                limitAmount: promo.grantedUSD,
+                unit: "USD",
+                resetsAt: expiry,
+                validUntil: expiry,
+                windowSeconds: duration,
+                balance: promo.remainingUSD,
+                detail: "Dépensé \(AIMFormat.amount(promo.spentUSD, unit: "USD")) · Console"
+            ))
+            windows.append(win)
+            validities.append(ValidityNotice(
+                id: "\(profile.id)|api-promo",
+                accountID: profile.id,
+                accountName: "\(profile.displayName) · API offerts",
+                title: "\(promo.name) (\(Int(promo.grantedUSD.rounded())) $)",
+                kind: .creditRenewal,
+                date: expiry,
+                remainingSummary: "\(AIMFormat.amount(promo.remainingUSD, unit: "USD")) restants (\(AIMFormat.amount(promo.spentUSD, unit: "USD")) dépensés)",
+                isEstimated: promo.isEstimated
+            ))
+        }
+
+        if let purch = billing.purchasedCredit, purch.remainingUSD >= 0.01 {
+            notes.append("Prépayé acheté : \(AIMFormat.amount(purch.remainingUSD, unit: "USD"))\(purch.expiresAt.map { " (exp. \(AIMFormat.shortDate($0)))" } ?? "")")
+            if let expiry = purch.expiresAt {
+                validities.append(ValidityNotice(
+                    id: "\(profile.id)|console-prepaid",
+                    accountID: profile.id,
+                    accountName: "\(profile.displayName) · Prépayé",
+                    title: "Crédits prépayés achetés",
+                    kind: .creditRenewal,
+                    date: expiry,
+                    remainingSummary: AIMFormat.amount(purch.remainingUSD, unit: "USD")
+                ))
+            }
+        }
+
+        return (windows, validities, notes.isEmpty ? nil : notes.joined(separator: " · "))
+    }
+
+    /// Compatibility wrapper used by callers/tests passing a single profile.
+    public static func parseClaudePlatform(
+        data: Data,
+        profile: AnthropicProfileConfig,
+        now: Date
+    ) -> (windows: [QuotaWindow], validities: [ValidityNotice], note: String?)? {
+        guard let res = parseClaudePlatformBilling(data: data, profiles: [profile], now: now) else { return nil }
+        return (res.windows, res.validities, res.note)
+    }
+
+    /// Parses `codexbar usage --provider googledeveloper --json-only` (Google Cloud developer credits).
+    public static func parseGoogleDeveloper(data: Data, now: Date) -> CachedPlatformBilling? {
+        guard let root = JSON.parse(data), let obj = firstValidProviderObject(root) else { return nil }
+        let usage = obj["usage"] ?? obj
+        let identity = usage["identity"] ?? obj["identity"] ?? obj
+        let email = JSONWalk.firstString(usage, keys: ["accountEmail"])
+            ?? JSONWalk.firstString(identity, keys: ["accountEmail"])
+        let desc = usage["primary"]?["resetDescription"]?.string ?? ""
+        guard let parsed = AIMFormat.parseCreditDescription(desc, relativeTo: now) else { return nil }
+
+        var grantedDate: Date?
+        for section in usage["details"]?.array ?? [] {
+            for row in section["rows"]?.array ?? [] {
+                if (row["label"]?.string ?? "").lowercased() == "granted",
+                   let raw = row["value"]?.string {
+                    let f = DateFormatter()
+                    f.locale = Locale(identifier: "en_US_POSIX")
+                    f.timeZone = TimeZone(secondsFromGMT: 0)
+                    f.dateFormat = "yyyy-MM-dd"
+                    grantedDate = f.date(from: raw)
+                }
+            }
+        }
+
+        let promo = PromotionalCreditInfo(
+            name: obj["rateWindowLabels"]?["primary"]?.string ?? "Google Cloud credits",
+            grantedUSD: parsed.grantedUSD,
+            remainingUSD: parsed.remainingUSD,
+            spentUSD: max(0, parsed.grantedUSD - parsed.remainingUSD),
+            dateGranted: grantedDate,
+            expiresAt: parsed.expiresAt,
+            appliesTo: "Google Cloud / Developer Program",
+            isEstimated: false
+        )
+
+        return CachedPlatformBilling(
+            orgID: "google-cloud",
+            organizationName: "Google Cloud Developer",
+            accountEmail: email,
+            capturedAt: AIMDateParser.parse(usage["updatedAt"]) ?? now,
+            source: AIMSource.codexbarGoogleDev,
+            promotionalCredit: promo,
+            purchasedCredit: nil,
+            totalBalanceUSD: usage["providerCost"]?["balance"]?.double ?? parsed.remainingUSD,
+            monthlySpendUSD: max(0, parsed.grantedUSD - parsed.remainingUSD)
+        )
+    }
+
+    /// Parses `codexbar usage --provider codex --json-only` (live weekly %, credits, and free Reset Credits with exact expiry!).
+    public static func parseCodex(data: Data, now: Date) -> AccountSnapshot? {
+        guard let root = JSON.parse(data), let obj = firstValidProviderObject(root) else { return nil }
+        let usage = obj["usage"] ?? obj
+        let identity = usage["identity"] ?? obj["identity"] ?? obj
+        let email = JSONWalk.firstString(identity, keys: ["accountEmail", "email"])
+            ?? JSONWalk.firstString(usage, keys: ["accountEmail"])
+        let plan = AIMFormat.planDisplayName(
+            JSONWalk.firstString(identity, keys: ["loginMethod", "plan"])
+                ?? JSONWalk.firstString(usage, keys: ["loginMethod", "plan"])
+        )
+        let captured = AIMDateParser.parse(usage["updatedAt"]) ?? now
+
+        var windows: [QuotaWindow] = []
+        var validities: [ValidityNotice] = []
+        var notes: [String] = []
+
+        if let primary = usage["primary"], case .object = primary,
+           let w = WindowFactory.fromObject(primary, fallbackKind: .session) {
+            windows.append(w)
+        }
+        if let secondary = usage["secondary"], case .object = secondary,
+           let w = WindowFactory.fromObject(secondary, fallbackKind: .weekly) {
+            windows.append(w)
+        }
+        if let remaining = obj["credits"]?["remaining"]?.double ?? usage["providerCost"]?["balance"]?.double {
+            windows.append(QuotaWindow(kind: .balance, label: "Crédits", unit: "crédits", balance: remaining))
+        }
+
+        // Free Reset Credits with exact `expires_at`!
+        if let resetCredits = usage["codexResetCredits"]?["credits"]?.array {
+            for credit in resetCredits where (credit["status"]?.string ?? "available") == "available" {
+                let title = credit["title"]?.string ?? "Réinitialisation complète Codex"
+                if let exp = AIMDateParser.parse(credit["expires_at"]) {
+                    notes.append("\(title) disponible · expire le \(AIMFormat.shortDate(exp))")
+                    validities.append(ValidityNotice(
+                        id: "codex|reset-credit|\(credit["id"]?.string ?? "0")",
+                        accountID: ProviderKind.chatgptCodex.accountID,
+                        accountName: ProviderKind.chatgptCodex.displayName,
+                        title: title,
+                        kind: .resetCreditExpiry,
+                        date: exp,
+                        remainingSummary: "1 crédit de reset gratuit"
+                    ))
+                }
+            }
+        } else if let avail = obj["resetCredits"]?["available"]?.double, avail > 0,
+                  let exp = AIMDateParser.parse(obj["resetCredits"]?["nextExpiresAt"]) {
+            notes.append("\(Int(avail)) crédit de reset · expire le \(AIMFormat.shortDate(exp))")
+            validities.append(ValidityNotice(
+                id: "codex|reset-credit|next",
+                accountID: ProviderKind.chatgptCodex.accountID,
+                accountName: ProviderKind.chatgptCodex.displayName,
+                title: "Crédit de reset Codex",
+                kind: .resetCreditExpiry,
+                date: exp,
+                remainingSummary: "\(Int(avail)) disponible"
+            ))
+        }
+
+        guard !windows.isEmpty else { return nil }
+        windows.sort { $0.kind.sortRank < $1.kind.sortRank }
+
+        return AccountSnapshot(
+            accountID: ProviderKind.chatgptCodex.accountID,
+            provider: .chatgptCodex,
+            displayName: ProviderKind.chatgptCodex.displayName,
+            capturedAt: captured,
+            source: AIMSource.codexbar,
+            windows: windows,
+            validities: validities,
+            planLabel: plan,
+            accountEmail: email,
+            note: notes.isEmpty ? nil : notes.joined(separator: " · "),
+            launchCLI: "codex"
+        )
+    }
+
+    /// Parses `codexbar usage --provider gemini --source web --json-only` (live Gemini Web 5h + Weekly!).
+    public static func parseGeminiWeb(data: Data, now: Date) -> AccountSnapshot? {
+        guard let root = JSON.parse(data), let obj = firstValidProviderObject(root) else { return nil }
+        let usage = obj["usage"] ?? obj
+        let captured = AIMDateParser.parse(usage["updatedAt"]) ?? now
+
+        var windows: [QuotaWindow] = []
+        if let primary = usage["primary"], case .object = primary,
+           let w = WindowFactory.fromObject(primary, fallbackKind: .session) {
+            windows.append(w)
+        }
+        if let secondary = usage["secondary"], case .object = secondary,
+           let w = WindowFactory.fromObject(secondary, fallbackKind: .weekly) {
+            windows.append(w)
+        }
+        guard !windows.isEmpty else { return nil }
+        windows.sort { $0.kind.sortRank < $1.kind.sortRank }
+
+        return AccountSnapshot(
+            accountID: ProviderKind.geminiWeb.accountID,
+            provider: .geminiWeb,
+            displayName: ProviderKind.geminiWeb.displayName,
+            capturedAt: captured,
+            source: AIMSource.codexbarWeb,
+            windows: windows,
+            planLabel: "Web",
+            note: "Quota de l'application Gemini Web (distinct d'Antigravity et OpenClaw).",
+            launchURL: "https://gemini.google.com/app"
+        )
+    }
+
+    /// Parses `codexbar usage --provider grok --json-only` for email/plan enrichment.
+    public static func parseGrokMeta(data: Data, now: Date) -> AccountSnapshot? {
+        guard let root = JSON.parse(data), let obj = firstValidProviderObject(root) else { return nil }
+        let usage = obj["usage"] ?? obj
+        let identity = usage["identity"] ?? obj["identity"] ?? obj
+        let email = JSONWalk.firstString(identity, keys: ["accountEmail", "email"])
+            ?? JSONWalk.firstString(usage, keys: ["accountEmail"])
+        let plan = AIMFormat.planDisplayName(JSONWalk.firstString(identity, keys: ["loginMethod", "plan"]))
+        var windows: [QuotaWindow] = []
+        if let primary = usage["primary"], case .object = primary,
+           let w = WindowFactory.fromObject(primary, fallbackKind: .weekly) {
+            windows.append(w)
+        }
+        guard !windows.isEmpty else { return nil }
+        return AccountSnapshot(
+            accountID: ProviderKind.grok.accountID,
+            provider: .grok,
+            displayName: ProviderKind.grok.displayName,
+            capturedAt: AIMDateParser.parse(usage["updatedAt"]) ?? now,
+            source: AIMSource.codexbar,
+            windows: windows,
+            planLabel: plan,
+            accountEmail: email,
+            launchCLI: "grok"
+        )
+    }
+
+    private static func firstValidProviderObject(_ root: JSONValue) -> JSONValue? {
+        let items: [JSONValue]
+        if let arr = root.array {
+            items = arr
+        } else if root.object != nil {
+            items = [root]
+        } else {
+            return nil
+        }
+        return items.first { $0["error"] == nil && $0["usage"] != nil }
+    }
+}
+
+// MARK: - Custom Shell Probes
+
+public enum CustomProbeParser {
+    public static func parse(
+        data: Data,
+        accountID: String,
+        provider: ProviderKind,
+        displayName: String,
+        now: Date,
+        defaultKind: WindowKind = .weekly
+    ) -> AccountSnapshot? {
+        guard let root = JSON.parse(data), root.object != nil else { return nil }
+        var windows: [QuotaWindow] = []
+
+        if let arr = root["windows"]?.array {
+            for item in arr {
+                if let w = WindowFactory.fromObject(item, fallbackKind: defaultKind) {
+                    windows.append(w)
+                }
+            }
+        }
+
+        if windows.isEmpty {
+            let hasExplicitPct = JSONWalk.firstNumber(root, keys: ["usedPercent", "used_percent", "remainingPercent", "remaining_percent"]) != nil
+            let allowance = JSONWalk.firstNumber(root, keys: ["allowance", "limit", "cap"])
+            let remaining = JSONWalk.firstNumber(root, keys: ["remaining", "balance"])
+            let used = JSONWalk.firstNumber(root, keys: ["used", "usedAmount", "spend"])
+            if !hasExplicitPct && (allowance != nil || remaining != nil || used != nil) {
+                let resets = JSONWalk.firstDate(root, keys: ["resetsAt", "resets_at", "resetAt"])
+                let validUntil = JSONWalk.firstDate(root, keys: ["validUntil", "expiresAt", "expires_at"]) ?? resets
+                let unit = JSONWalk.firstString(root, keys: ["unit", "currency"]) ?? "crédits"
+                let explicitKind = WindowFactory.classifyKind(fromName: JSONWalk.firstString(root, keys: ["period", "kind", "window"]))
+                let kind = explicitKind ?? (allowance != nil ? .monthly : .balance)
+                let start = ResetCalendar.startOfMonth(containing: now)
+                let resolvedResets = resets ?? (kind == .monthly ? ResetCalendar.startOfNextMonth(after: now) : nil)
+                let duration: TimeInterval? = resolvedResets.map { max(24 * 3600, $0.timeIntervalSince(start)) } ?? kind.defaultDuration
+
+                if let allowance, allowance > 0, let remaining {
+                    windows.append(QuotaMath.normalize(QuotaWindow(
+                        kind: kind,
+                        label: kind.defaultLabel,
+                        usedAmount: max(0, allowance - remaining),
+                        limitAmount: allowance,
+                        unit: unit,
+                        resetsAt: resolvedResets,
+                        validUntil: validUntil,
+                        windowSeconds: duration,
+                        balance: remaining
+                    )))
+                } else if let allowance, allowance > 0, let used {
+                    windows.append(QuotaMath.normalize(QuotaWindow(
+                        kind: kind,
+                        label: kind.defaultLabel,
+                        usedAmount: used,
+                        limitAmount: allowance,
+                        unit: unit,
+                        resetsAt: resolvedResets,
+                        validUntil: validUntil,
+                        windowSeconds: duration,
+                        balance: max(0, allowance - used)
+                    )))
+                } else if let remaining {
+                    windows.append(QuotaWindow(kind: .balance, label: "Crédits", unit: unit, resetsAt: resolvedResets, validUntil: validUntil, balance: remaining))
+                }
+            }
+        }
+
+        if windows.isEmpty, let win = WindowFactory.fromObject(root, fallbackKind: defaultKind) {
+            windows.append(win)
+        }
+
+        guard !windows.isEmpty else { return nil }
+        return AccountSnapshot(
+            accountID: accountID,
+            provider: provider,
+            displayName: displayName,
+            capturedAt: now,
+            source: AIMSource.probe,
+            windows: windows
+        )
+    }
+}
+
+// MARK: - API Parsers (Anthropic, xAI, Gemini, Rate-Limit Headers)
+
+public enum RateLimitHeaderParser {
+    public static func header(_ headers: [String: String], _ name: String) -> String? {
+        headers.first { $0.key.caseInsensitiveCompare(name) == .orderedSame }?.value
+    }
+
+    public static func requestWindow(headers: [String: String], now: Date) -> QuotaWindow? {
+        let limit = number(header(headers, "x-ratelimit-limit-requests")) ?? number(header(headers, "x-ratelimit-limit"))
+        let remaining = number(header(headers, "x-ratelimit-remaining-requests")) ?? number(header(headers, "x-ratelimit-remaining"))
+        guard let limit, limit > 0, let remaining else { return nil }
+        let reset = parseReset(
+            header(headers, "x-ratelimit-reset-requests")
+                ?? header(headers, "x-ratelimit-reset")
+                ?? header(headers, "retry-after"),
+            now: now
+        )
+        return QuotaMath.normalize(QuotaWindow(
+            kind: .rateLimit,
+            label: "Débit RPM",
+            usedAmount: max(0, limit - remaining),
+            limitAmount: limit,
+            unit: "req/min",
+            resetsAt: reset ?? now.addingTimeInterval(60),
+            windowSeconds: 60,
+            balance: remaining
+        ))
+    }
+
+    public static func tokenWindow(headers: [String: String], now: Date) -> QuotaWindow? {
+        let limit = number(header(headers, "x-ratelimit-limit-tokens"))
+        let remaining = number(header(headers, "x-ratelimit-remaining-tokens"))
+        guard let limit, limit > 0, let remaining else { return nil }
+        let reset = parseReset(header(headers, "x-ratelimit-reset-tokens"), now: now)
+        return QuotaMath.normalize(QuotaWindow(
+            kind: .rateLimit,
+            label: "Jetons / min",
+            usedAmount: max(0, limit - remaining),
+            limitAmount: limit,
+            unit: "tok/min",
+            resetsAt: reset ?? now.addingTimeInterval(60),
+            windowSeconds: 60,
+            balance: remaining
+        ))
+    }
+
+    static func parseReset(_ raw: String?, now: Date) -> Date? {
+        guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        if let iso = AIMDateParser.parseISO(raw) { return iso }
+        let cleaned = raw.lowercased().replacingOccurrences(of: "s", with: "")
+        guard let value = Double(cleaned) else { return nil }
+        if value > 1_000_000_000_000 { return Date(timeIntervalSince1970: value / 1000) }
+        if value > 1_000_000_000 { return Date(timeIntervalSince1970: value) }
+        if value >= 0 { return now.addingTimeInterval(value) }
+        return nil
+    }
+
+    private static func number(_ raw: String?) -> Double? {
+        guard let raw else { return nil }
+        return Double(raw.filter { "0123456789.".contains($0) })
+    }
+}
+
+public enum AnthropicCostParser {
+    public struct PageResult: Equatable, Sendable {
+        public var spendUSD: Double
+        public var byWorkspace: [String: Double]
+        public var hasEntries: Bool
+        public var nextPage: String?
+    }
+
+    public static func parsePage(_ data: Data, workspaces: [String: String] = [:]) -> PageResult? {
+        guard let root = JSON.parse(data), let buckets = root["data"]?.array else { return nil }
+        var cents = 0.0
+        var wsCents: [String: Double] = [:]
+        var hasEntries = false
+        for bucket in buckets {
+            for item in bucket["results"]?.array ?? [] {
+                if let amount = item["amount"]?.double {
+                    cents += amount
+                    hasEntries = true
+                    let wsID = item["workspace_id"]?.string
+                    let wsName = wsID.flatMap { workspaces[$0] } ?? (wsID == nil ? "Default" : wsID!)
+                    wsCents[wsName, default: 0] += amount
+                }
+            }
+        }
+        let hasMore = root["has_more"]?.bool ?? false
+        let nextPage = hasMore ? root["next_page"]?.string : nil
+        let byWS = wsCents.mapValues { $0 / 100.0 }
+        return PageResult(spendUSD: cents / 100.0, byWorkspace: byWS, hasEntries: hasEntries, nextPage: nextPage)
+    }
+}
+
+/// Official Anthropic Admin API parsers for `/v1/organizations/workspaces` and `/v1/organizations/api_keys`.
+public enum AnthropicAdminParser {
+    public static func parseWorkspaces(_ data: Data) -> [String: String] {
+        guard let root = JSON.parse(data), let items = root["data"]?.array else { return [:] }
+        var map: [String: String] = [:]
+        for item in items {
+            if let id = item["id"]?.string, let name = item["name"]?.string, !id.isEmpty, !name.isEmpty {
+                map[id] = name
+            }
+        }
+        return map
+    }
+
+    public static func parseAPIKeys(
+        _ data: Data,
+        orgID: String,
+        orgName: String,
+        accountEmail: String?,
+        workspaces: [String: String],
+        workspaceCosts: [String: Double] = [:]
+    ) -> [APIKeyRecord] {
+        guard let root = JSON.parse(data), let items = root["data"]?.array else { return [] }
+        var out: [APIKeyRecord] = []
+        for item in items {
+            guard let id = item["id"]?.string else { continue }
+            let status = item["status"]?.string ?? "active"
+            if status == "archived" { continue }
+            let name = item["name"]?.string ?? id
+            let hint = item["partial_key_hint"]?.string ?? ""
+            let wsID = item["workspace_id"]?.string
+            let scope = wsID.flatMap { workspaces[$0] } ?? (wsID == nil ? "Default" : wsID!)
+            let created = AIMDateParser.parse(item["created_at"])
+            let creator = item["created_by"]?["id"]?.string
+            out.append(APIKeyRecord(
+                id: "admin:\(orgID):\(id)",
+                orgID: orgID,
+                name: name,
+                keyHint: hint,
+                linkedAccount: orgName,
+                linkedEmail: accountEmail,
+                scope: scope,
+                status: status,
+                expiresAt: nil,
+                createdAt: created,
+                createdBy: creator,
+                costUSD: workspaceCosts[scope],
+                source: "admin-api"
+            ))
+        }
+        return out
+    }
+}
+
+public enum XAIAPIParser {
+    public struct KeyInfo: Equatable, Sendable {
+        public var name: String?
+        public var teamID: String?
+        public var blocked: Bool
+        public var remainingUSD: Double?
+        public var spentUSD: Double?
+        public var grantedUSD: Double?
+    }
+
+    public struct PrepaidBalance: Equatable, Sendable {
+        public var remainingUSD: Double
+        public var owedUSD: Double
+    }
+
+    public static func parseKeyInfo(_ data: Data) -> KeyInfo? {
+        guard let root = JSON.parse(data), root.object != nil else { return nil }
+        let blocked = (root["api_key_blocked"]?.bool ?? false)
+            || (root["api_key_disabled"]?.bool ?? false)
+            || (root["team_blocked"]?.bool ?? false)
+        let credits = root["credits"] ?? root
+        return KeyInfo(
+            name: root["name"]?.string,
+            teamID: root["team_id"]?.string ?? root["teamId"]?.string,
+            blocked: blocked,
+            remainingUSD: JSONWalk.firstNumber(credits, keys: ["remaining_balance", "remainingBalance", "credits_remaining", "remaining", "balance"]),
+            spentUSD: JSONWalk.firstNumber(credits, keys: ["spent_balance", "spentBalance", "total_used", "spent", "used"]),
+            grantedUSD: JSONWalk.firstNumber(credits, keys: ["total_granted", "totalGranted", "credit_limit", "granted", "limit"])
+        )
+    }
+
+    public static func parsePrepaidBalance(_ data: Data) -> PrepaidBalance? {
+        guard let root = JSON.parse(data) else { return nil }
+        if let val = root["total"]?["val"]?.double {
+            if val <= 0 {
+                return PrepaidBalance(remainingUSD: -val / 100.0, owedUSD: 0)
+            } else {
+                return PrepaidBalance(remainingUSD: 0, owedUSD: val / 100.0)
+            }
+        }
+        if let direct = root["balance"]?.double ?? root["prepaid_balance"]?.double {
+            return PrepaidBalance(remainingUSD: abs(direct) / 100.0, owedUSD: 0)
+        }
+        return nil
+    }
+}
+
+public enum GeminiAPIParser {
+    public static func generativeModelCount(from data: Data) -> Int? {
+        guard let root = JSON.parse(data), let models = root["models"]?.array else { return nil }
+        return models.filter { model in
+            let methods = model["supportedGenerationMethods"]?.array?.compactMap(\.string) ?? []
+            return methods.isEmpty || methods.contains("generateContent")
+        }.count
+    }
+
+    public static func isInvalidKey(status: Int, body: Data) -> Bool {
+        if status == 401 || status == 403 { return true }
+        let text = String(decoding: body, as: UTF8.self).lowercased()
+        return status == 400 && (text.contains("api_key_invalid") || text.contains("api key not valid") || text.contains("invalid api key"))
+    }
+
+    public static func tierLabel(_ tier: String) -> String {
+        switch tier {
+        case "free": return "Palier gratuit"
+        case "paid": return "Palier payant"
+        default: return "Palier auto"
+        }
+    }
+}
+
+// MARK: - Manual & Profile Sub-Quota Builders
+
+public enum ManualSnapshotBuilder {
+    public static func monthlyBudgetWindow(
+        config: ManualBudgetConfig,
+        label: String,
+        now: Date,
+        overrideSpendUSD: Double? = nil,
+        calendar: Calendar = .current
+    ) -> QuotaWindow? {
+        let limit = config.monthlyLimit
+        let activeSpend: Double?
+        let activeBalance: Double?
+
+        if let overrideSpendUSD {
+            activeSpend = overrideSpendUSD
+            activeBalance = nil
+        } else {
+            switch config.mode {
+            case .spend:
+                activeSpend = config.manualSpend
+                activeBalance = nil
+            case .balance:
+                activeBalance = config.manualBalance
+                activeSpend = nil
+            }
+        }
+        guard limit != nil || activeSpend != nil || activeBalance != nil else { return nil }
+
+        let start = ResetCalendar.startOfMonth(containing: now, calendar: calendar)
+        let resets = config.validUntil ?? config.resetsAt ?? ResetCalendar.startOfNextMonth(after: now, calendar: calendar)
+        let duration = max(24 * 3600, resets.timeIntervalSince(start))
+
+        var window = QuotaWindow(
+            kind: .monthly,
+            label: label,
+            unit: config.unit,
+            resetsAt: resets,
+            validUntil: resets,
+            windowSeconds: duration
+        )
+        if let limit, limit > 0 { window.limitAmount = limit }
+        if let spend = activeSpend {
+            window.usedAmount = max(0, spend)
+            if let limit, limit > 0 {
+                window.usedPercent = spend / limit * 100
+                window.balance = max(0, limit - spend)
+            }
+        } else if let balance = activeBalance {
+            window.balance = max(0, balance)
+            if let limit, limit > 0 {
+                window.usedAmount = max(0, limit - balance)
+                window.usedPercent = (limit - balance) / limit * 100
+            }
+        }
+        return QuotaMath.normalize(window)
+    }
+
+    public static func monthlyBudget(
+        provider: ProviderKind,
+        accountID: String? = nil,
+        displayName: String? = nil,
+        label: String = "Mensuel",
+        config: ManualBudgetConfig,
+        now: Date,
+        overrideSpendUSD: Double? = nil,
+        source: String = AIMSource.manual,
+        note: String? = nil,
+        calendar: Calendar = .current
+    ) -> AccountSnapshot? {
+        guard let window = monthlyBudgetWindow(config: config, label: label, now: now, overrideSpendUSD: overrideSpendUSD, calendar: calendar) else {
+            return nil
+        }
+        let targetID = accountID ?? provider.accountID
+        let targetName = displayName ?? provider.displayName
+        var validities: [ValidityNotice] = []
+        if let validUntil = window.validUntil {
+            let remStr = window.balance.map { AIMFormat.amount($0, unit: window.unit) + " restants" }
+            validities.append(ValidityNotice(
+                id: "\(targetID)|monthly-credit",
+                accountID: targetID,
+                accountName: targetName,
+                title: "Renouvellement \(label)",
+                kind: .creditRenewal,
+                date: validUntil,
+                remainingSummary: remStr,
+                isEstimated: config.validUntil == nil && config.resetsAt == nil
+            ))
+        }
+        return AccountSnapshot(
+            accountID: targetID,
+            provider: provider,
+            displayName: targetName,
+            capturedAt: now,
+            source: source,
+            windows: [window],
+            validities: validities,
+            note: note
+        )
+    }
+
+    /// Synthesizes the Anthropic profile's `API 200 $/mois` and `Essai Claude Duet` windows + validity notices
+    /// so every Anthropic profile (`claude`, `claude-work`, …) shows its complete picture.
+    public static func anthropicProfileExtras(
+        profile: AnthropicProfileConfig,
+        existingWindows: [QuotaWindow],
+        now: Date,
+        home: String
+    ) -> AccountSnapshot {
+        var windows: [QuotaWindow] = []
+        var validities: [ValidityNotice] = []
+
+        // 1. API 200 $/mois (unless live claudeplatform or API cost_report already populated `.monthly`)
+        let hasLiveMonthly = existingWindows.contains { $0.kind == .monthly }
+        if !hasLiveMonthly {
+            let capLabel = "API \(Int(profile.apiBudget.monthlyLimit ?? 200)) $/mois"
+            if let apiWin = monthlyBudgetWindow(config: profile.apiBudget, label: capLabel, now: now) {
+                windows.append(apiWin)
+                if let validUntil = apiWin.validUntil {
+                    let remStr = apiWin.balance.map { AIMFormat.amount($0, unit: "USD") + " restants" }
+                    validities.append(ValidityNotice(
+                        id: "\(profile.id)|api-credit",
+                        accountID: profile.id,
+                        accountName: "\(profile.displayName) · API",
+                        title: "Validité crédits \(capLabel)",
+                        kind: .creditRenewal,
+                        date: validUntil,
+                        remainingSummary: remStr,
+                        isEstimated: profile.apiBudget.validUntil == nil
+                    ))
+                }
+            }
+        }
+
+        // 2. Essai Claude Duet
+        if profile.duetTrial.enabled {
+            let used = profile.duetTrial.usedPercent ?? 0
+            let duetWin = QuotaMath.normalize(QuotaWindow(
+                kind: .trial,
+                label: "Essai Claude Duet",
+                usedPercent: used,
+                resetsAt: profile.duetTrial.resetsAt ?? profile.duetTrial.validUntil,
+                validUntil: profile.duetTrial.validUntil,
+                windowSeconds: WindowKind.trial.defaultDuration,
+                detail: profile.duetTrial.validUntil.map { "Valable jusqu'au \(AIMFormat.shortDate($0))" }
+                    ?? (profile.duetTrial.note ?? "Date de fin d'essai à préciser (icône crayon)")
+            ))
+            windows.append(duetWin)
+            if let exp = profile.duetTrial.validUntil {
+                validities.append(ValidityNotice(
+                    id: "\(profile.id)|duet-trial",
+                    accountID: profile.id,
+                    accountName: "\(profile.displayName) · Duet",
+                    title: "Fin d'essai Claude Duet",
+                    kind: .trialExpiry,
+                    date: exp,
+                    remainingSummary: "\(AIMFormat.percent(100 - used)) restant"
+                ))
+            }
+        }
+
+        // 3. Optional manual subscription renewal date
+        if let subEnd = profile.subscriptionValidUntil {
+            validities.append(ValidityNotice(
+                id: "\(profile.id)|sub-valid",
+                accountID: profile.id,
+                accountName: profile.displayName,
+                title: "Renouvellement \(profile.displayName)",
+                kind: .subscriptionRenewal,
+                date: subEnd
+            ))
+        }
+
+        let expandedDir = (profile.configDir as NSString).expandingTildeInPath
+        let envOverrides: [String: String] = profile.configDir == "~/.claude" ? [:] : ["CLAUDE_CONFIG_DIR": expandedDir]
+
+        return AccountSnapshot(
+            accountID: profile.id,
+            provider: .claudeProfile,
+            displayName: profile.displayName,
+            capturedAt: now,
+            source: AIMSource.manual,
+            windows: windows,
+            validities: validities,
+            accountEmail: profile.emailHint,
+            launchCLI: "claude",
+            launchEnvOverrides: envOverrides
+        )
+    }
+
+    public static func openClaw(config: OpenClawQuotaConfig, now: Date) -> AccountSnapshot? {
+        guard config.enabled else { return nil }
+        var windows: [QuotaWindow] = []
+        var validities: [ValidityNotice] = []
+        if let used = config.usedPercent {
+            windows.append(QuotaMath.normalize(QuotaWindow(
+                kind: config.windowKind,
+                label: config.windowKind.defaultLabel,
+                usedPercent: used,
+                resetsAt: config.resetsAt,
+                validUntil: config.validUntil,
+                windowSeconds: config.windowKind.defaultDuration,
+                detail: config.resetsAt.map { "Reset prévu le \(AIMFormat.shortDate($0))" }
+            )))
+        } else {
+            windows.append(QuotaWindow(
+                kind: config.windowKind,
+                label: config.windowKind.defaultLabel,
+                resetsAt: config.resetsAt,
+                validUntil: config.validUntil,
+                windowSeconds: config.windowKind.defaultDuration,
+                detail: "Suivi manuel ou sonde shell (clique le crayon pour saisir % / reset)"
+            ))
+        }
+        if let exp = config.validUntil {
+            validities.append(ValidityNotice(
+                id: "gemini-openclaw|valid",
+                accountID: ProviderKind.geminiOpenClaw.accountID,
+                accountName: ProviderKind.geminiOpenClaw.displayName,
+                title: "Validité quota OpenClaw",
+                kind: .creditRenewal,
+                date: exp,
+                remainingSummary: config.usedPercent.map { "\(AIMFormat.percent(100 - $0)) restant" }
+            ))
+        }
+        return AccountSnapshot(
+            accountID: ProviderKind.geminiOpenClaw.accountID,
+            provider: .geminiOpenClaw,
+            displayName: ProviderKind.geminiOpenClaw.displayName,
+            capturedAt: now,
+            source: AIMSource.manual,
+            windows: windows,
+            validities: validities,
+            planLabel: "OpenClaw",
+            note: config.note,
+            launchURL: "https://gemini.google.com/app"
+        )
+    }
+
+    public static func customOffer(_ offer: CustomOffer, now: Date) -> AccountSnapshot? {
+        guard let used = offer.usedPercent else { return nil }
+        let win = QuotaMath.normalize(QuotaWindow(
+            kind: offer.windowKind,
+            label: offer.windowKind.defaultLabel,
+            usedPercent: used,
+            resetsAt: offer.resetsAt,
+            validUntil: offer.validUntil,
+            windowSeconds: offer.windowKind.defaultDuration
+        ))
+        var validities: [ValidityNotice] = []
+        if let exp = offer.validUntil {
+            validities.append(ValidityNotice(
+                id: "custom:\(offer.id)|valid",
+                accountID: "custom:\(offer.id)",
+                accountName: offer.name,
+                title: "Validité \(offer.name)",
+                kind: .creditRenewal,
+                date: exp,
+                remainingSummary: "\(AIMFormat.percent(100 - used)) restant"
+            ))
+        }
+        return AccountSnapshot(
+            accountID: "custom:\(offer.id)",
+            provider: .custom,
+            displayName: offer.name,
+            capturedAt: now,
+            source: AIMSource.manual,
+            windows: [win],
+            validities: validities,
+            note: offer.note,
+            launchCLI: offer.launchCLI,
+            launchURL: offer.webURL
+        )
+    }
+}

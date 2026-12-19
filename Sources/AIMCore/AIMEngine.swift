@@ -1,0 +1,940 @@
+import Foundation
+
+public actor AIMEngine {
+    public let store: AIMStoring
+    public let secrets: SecretStoring
+    public let coordinator: QuotaCoordinator
+    public let scanner: ProjectScanner
+    public let home: String
+    public let startupWarning: String?
+
+    private var lastCollectorSnapshots: [AccountSnapshot] = []
+    private var lastDiagnostics: [CollectorDiagnostic] = []
+    private var lastScan = ProjectScanResult(projects: [], notes: [])
+    private var platformCache: [String: CachedPlatformBilling] = [:]
+    private var hasCompletedLiveRefresh = false
+    private var notifiedKeys = Set<String>()
+    private let agentExportPath: String
+
+    public init(
+        store: AIMStoring? = nil,
+        secrets: SecretStoring? = nil,
+        coordinator: QuotaCoordinator = QuotaCoordinator(),
+        scanner: ProjectScanner = ProjectScanner(),
+        home: String = FileManager.default.homeDirectoryForCurrentUser.path,
+        agentExportPath: String? = nil
+    ) {
+        self.coordinator = coordinator
+        self.scanner = scanner
+        self.home = home
+        self.secrets = secrets ?? KeychainSecretStore()
+        self.agentExportPath = agentExportPath ?? (AIMPaths.agentExportDirectory(home: home) + "/quotas.json")
+
+        if let store {
+            self.store = store
+            self.startupWarning = nil
+        } else {
+            do {
+                self.store = try SQLiteStore(path: AIMPaths.databasePath)
+                self.startupWarning = nil
+            } catch {
+                self.store = MemoryStore()
+                self.startupWarning = "Stockage SQLite indisponible (mode mémoire) : \(error.localizedDescription)"
+            }
+        }
+
+        if let cached = try? self.store.latestSnapshots(since: Date().addingTimeInterval(-7 * 86_400)) {
+            self.lastCollectorSnapshots = cached.filter { $0.source != AIMSource.manual && $0.source != AIMSource.demo }
+        }
+        if let pCache = try? self.store.loadPlatformCache() {
+            self.platformCache = pCache
+        }
+    }
+
+    public func preview(now: Date = Date()) -> DashboardState {
+        rebuild(now: now)
+    }
+
+    @discardableResult
+    public func refresh(now: Date = Date()) async -> DashboardState {
+        let settings = loadSettingsSafe()
+        let resolved = resolveSecrets(settings)
+
+        async let collectedTask = coordinator.collect(settings: settings, secrets: resolved, home: home, now: now)
+        async let scanTask: ProjectScanResult = settings.projectRoots.isEmpty
+            ? ProjectScanResult(projects: [], notes: [])
+            : scanner.scan(roots: settings.projectRoots, includeGitHub: settings.includeGitHubIssues, now: now)
+
+        let (collected, scanResult) = await (collectedTask, scanTask)
+
+        if !collected.snapshots.isEmpty || !hasCompletedLiveRefresh {
+            lastCollectorSnapshots = collected.snapshots
+        }
+        if !collected.platformBillings.isEmpty {
+            mergePlatformBillings(collected.platformBillings)
+            try? store.savePlatformCache(platformCache)
+        }
+        lastDiagnostics = collected.diagnostics
+        lastScan = scanResult
+        hasCompletedLiveRefresh = true
+
+        let latestSettings = loadSettingsSafe()
+        let platformOverlays = buildPlatformSnapshotOverlays(settings: latestSettings, now: now)
+        let manuals = ManualSnapshots.build(settings: latestSettings, home: home, now: now, existing: lastCollectorSnapshots + platformOverlays)
+        let merged = SnapshotMerge.merge(lastCollectorSnapshots + platformOverlays + manuals)
+        let showDemo = latestSettings.demoMode || (merged.isEmpty && latestSettings.autoDemoFallback)
+
+        if !showDemo && !merged.isEmpty {
+            try? store.insertSnapshots(merged)
+            try? store.prune(before: now.addingTimeInterval(-90 * 86_400))
+        }
+        let state = rebuild(now: now)
+        AgentSnapshotExporter.write(state: state, to: agentExportPath, now: now)
+        return state
+    }
+
+    /// Returns high/medium urgency opportunities that haven't triggered a macOS notification yet in this cycle.
+    public func drainNewNotifiableOpportunities(from state: DashboardState) -> [PassiveOpportunity] {
+        guard state.settings.enableOpportunityNotifications, !state.usingDemoData else { return [] }
+        var fresh: [PassiveOpportunity] = []
+        for opp in state.opportunities where opp.urgency >= .medium {
+            if notifiedKeys.insert(opp.notificationKey).inserted {
+                fresh.append(opp)
+            }
+        }
+        return Array(fresh.prefix(2))
+    }
+
+    @discardableResult
+    public func updateSettings(_ mutate: @Sendable (inout AppSettings) -> Void, now: Date = Date()) -> DashboardState {
+        var settings = loadSettingsSafe()
+        mutate(&settings)
+        settings.refreshMinutes = min(180, max(2, settings.refreshMinutes))
+        settings.rollingDays = min(30, max(2, settings.rollingDays))
+        settings.underUsedMinElapsed = min(80, max(5, settings.underUsedMinElapsed))
+        settings.underUsedMinSurplus = min(60, max(5, settings.underUsedMinSurplus))
+        settings.expiryWarningDays = min(30, max(1, settings.expiryWarningDays))
+        try? store.saveSettings(settings)
+        let state = rebuild(now: now)
+        AgentSnapshotExporter.write(state: state, to: agentExportPath, now: now)
+        return state
+    }
+
+    @discardableResult
+    public func upsertAPIKey(_ record: APIKeyRecord, now: Date = Date()) -> DashboardState {
+        updateSettings({ settings in
+            if let idx = settings.manualAPIKeys.firstIndex(where: { $0.id == record.id }) {
+                settings.manualAPIKeys[idx] = record
+            } else {
+                settings.manualAPIKeys.append(record)
+            }
+        }, now: now)
+    }
+
+    @discardableResult
+    public func deleteAPIKey(id: String, now: Date = Date()) -> DashboardState {
+        updateSettings({ settings in
+            settings.manualAPIKeys.removeAll { $0.id == id }
+        }, now: now)
+    }
+
+    @discardableResult
+    public func assignLocalEnvKey(candidateID: String, toOrgID: String?, now: Date = Date()) -> DashboardState {
+        updateSettings({ settings in
+            if let toOrgID, !toOrgID.isEmpty {
+                settings.localKeyAssignments[candidateID] = toOrgID
+            } else {
+                settings.localKeyAssignments.removeValue(forKey: candidateID)
+            }
+        }, now: now)
+    }
+
+    @discardableResult
+    public func adjustBudget(accountID: String, provider: ProviderKind, delta: Double, now: Date = Date()) -> DashboardState {
+        var settings = loadSettingsSafe()
+        switch provider {
+        case .claudeProfile:
+            if let idx = settings.anthropicProfiles.firstIndex(where: { $0.id == accountID }) {
+                if var cached = platformCache[accountID], var promo = cached.promotionalCredit {
+                    let nextRem = min(promo.grantedUSD, max(0, promo.remainingUSD + delta))
+                    promo.remainingUSD = nextRem
+                    promo.spentUSD = max(0, promo.grantedUSD - nextRem)
+                    cached.promotionalCredit = promo
+                    cached.capturedAt = now
+                    platformCache[accountID] = cached
+                    try? store.savePlatformCache(platformCache)
+                    settings.anthropicProfiles[idx].apiBudget.mode = .balance
+                    settings.anthropicProfiles[idx].apiBudget.manualBalance = nextRem
+                } else {
+                    settings.anthropicProfiles[idx].apiBudget.adjustRemaining(by: delta)
+                }
+            }
+        case .geminiMonthlyCredits:
+            settings.geminiMonthly.adjustRemaining(by: delta)
+        case .xaiAPI:
+            settings.xaiAPI.adjustRemaining(by: delta)
+        case .geminiAPI:
+            settings.geminiAPI.adjustRemaining(by: delta)
+        case .geminiOpenClaw:
+            let cur = settings.geminiOpenClaw.usedPercent ?? 0
+            // delta > 0 means +10% remaining -> usedPercent decreases by delta
+            settings.geminiOpenClaw.usedPercent = QuotaMath.clampPercent(cur - delta)
+        default:
+            break
+        }
+        try? store.saveSettings(settings)
+        let state = rebuild(now: now)
+        AgentSnapshotExporter.write(state: state, to: agentExportPath, now: now)
+        return state
+    }
+
+    @discardableResult
+    public func updatePoolCredits(
+        orgID: String,
+        grantedUSD: Double?,
+        remainingUSD: Double?,
+        purchasedUSD: Double?,
+        dateGranted: Date?,
+        expiresAt: Date?,
+        now: Date = Date()
+    ) -> DashboardState {
+        var settings = loadSettingsSafe()
+        if let idx = settings.anthropicProfiles.firstIndex(where: { $0.id == orgID }) {
+            settings.anthropicProfiles[idx].apiBudget.monthlyLimit = grantedUSD
+            settings.anthropicProfiles[idx].apiBudget.mode = .balance
+            settings.anthropicProfiles[idx].apiBudget.manualBalance = remainingUSD
+            settings.anthropicProfiles[idx].apiBudget.dateGranted = dateGranted
+            settings.anthropicProfiles[idx].apiBudget.validUntil = expiresAt
+            settings.anthropicProfiles[idx].apiBudget.purchasedBalanceUSD = purchasedUSD
+        } else if orgID == ProviderKind.geminiAPI.accountID {
+            settings.geminiAPI.monthlyLimit = grantedUSD
+            settings.geminiAPI.mode = .balance
+            settings.geminiAPI.manualBalance = remainingUSD
+            settings.geminiAPI.dateGranted = dateGranted
+            settings.geminiAPI.validUntil = expiresAt
+            settings.geminiAPI.purchasedBalanceUSD = purchasedUSD
+        } else if orgID == ProviderKind.xaiAPI.accountID {
+            settings.xaiAPI.monthlyLimit = grantedUSD
+            settings.xaiAPI.mode = .balance
+            settings.xaiAPI.manualBalance = remainingUSD
+            settings.xaiAPI.dateGranted = dateGranted
+            settings.xaiAPI.validUntil = expiresAt
+            settings.xaiAPI.purchasedBalanceUSD = purchasedUSD
+        }
+        if var cached = platformCache[orgID] {
+            if let grantedUSD, let remainingUSD {
+                cached.promotionalCredit = PromotionalCreditInfo(
+                    name: cached.promotionalCredit?.name ?? "API credit (Ultra)",
+                    grantedUSD: grantedUSD,
+                    remainingUSD: remainingUSD,
+                    spentUSD: max(0, grantedUSD - remainingUSD),
+                    dateGranted: dateGranted,
+                    expiresAt: expiresAt,
+                    appliesTo: cached.promotionalCredit?.appliesTo ?? "Agent SDK, API, Batch API, Playground",
+                    isEstimated: expiresAt == nil
+                )
+            }
+            if let purchasedUSD {
+                cached.purchasedCredit = PurchasedCreditInfo(
+                    remainingUSD: purchasedUSD,
+                    grantedUSD: cached.purchasedCredit?.grantedUSD,
+                    expiresAt: cached.purchasedCredit?.expiresAt
+                )
+            }
+            cached.capturedAt = now
+            platformCache[orgID] = cached
+            try? store.savePlatformCache(platformCache)
+        }
+        try? store.saveSettings(settings)
+        let state = rebuild(now: now)
+        AgentSnapshotExporter.write(state: state, to: agentExportPath, now: now)
+        return state
+    }
+
+    public func saveSecret(_ account: SecretAccount, value: String?) throws {
+        try secrets.write(account, value: value)
+    }
+
+    public func secretOrigins() -> [SecretAccount: SecretOrigin] {
+        let settings = loadSettingsSafe()
+        let envPath = settings.sharedEnvFilePath(home: home)
+        var out: [SecretAccount: SecretOrigin] = [:]
+        for account in SecretAccount.all(profiles: settings.anthropicProfiles) {
+            out[account] = SecretResolver.origin(store: secrets, account: account, sharedEnvPath: envPath)
+        }
+        return out
+    }
+
+    private func resolveSecrets(_ settings: AppSettings) -> ResolvedSecrets {
+        SecretResolver.resolve(
+            store: secrets,
+            profiles: settings.anthropicProfiles,
+            sharedEnvPath: settings.sharedEnvFilePath(home: home)
+        )
+    }
+
+    public func testSecret(_ account: SecretAccount, now: Date = Date()) async -> String {
+        let settings = loadSettingsSafe()
+        let resolved = resolveSecrets(settings)
+        return await coordinator.testSecret(account, settings: settings, secrets: resolved, now: now)
+    }
+
+    public func testProbe(_ command: String, now: Date = Date()) async -> String {
+        await coordinator.testProbe(command, home: home, now: now)
+    }
+
+    @discardableResult
+    public func addTask(
+        title: String,
+        details: String,
+        category: SuggestionCategory,
+        projectPath: String?,
+        effort: Effort,
+        isPassive: Bool = true,
+        priority: TaskPriority = .normal,
+        affinity: AccountAffinity = .auto,
+        now: Date = Date()
+    ) -> DashboardState {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return rebuild(now: now) }
+        let task = ManualTask(
+            title: trimmed,
+            details: details.trimmingCharacters(in: .whitespacesAndNewlines),
+            category: category,
+            projectPath: projectPath,
+            effort: effort,
+            isPassive: isPassive,
+            priority: priority,
+            affinity: affinity,
+            createdAt: now
+        )
+        try? store.upsertTask(task)
+        return rebuild(now: now)
+    }
+
+    @discardableResult
+    public func setTaskDone(id: String, now: Date = Date()) -> DashboardState {
+        let raw = id.hasPrefix("manual:") ? String(id.dropFirst("manual:".count)) : id
+        if var task = (try? store.loadTasks())?.first(where: { $0.id == raw }) {
+            task.status = .done
+            try? store.upsertTask(task)
+        }
+        return rebuild(now: now)
+    }
+
+    @discardableResult
+    public func deleteTask(id: String, now: Date = Date()) -> DashboardState {
+        let raw = id.hasPrefix("manual:") ? String(id.dropFirst("manual:".count)) : id
+        try? store.deleteTask(id: raw)
+        return rebuild(now: now)
+    }
+
+    public func launchPlan(
+        suggestion: Suggestion?,
+        accountID: String,
+        freeformTitle: String?,
+        freeformDetail: String?,
+        projectPath: String?,
+        promptOverride: String? = nil,
+        now: Date = Date()
+    ) -> LaunchPlan? {
+        let state = rebuild(now: now)
+        guard let account = state.allAccounts.first(where: { $0.accountID == accountID }) else { return nil }
+        return SessionLauncher.plan(
+            taskTitle: suggestion?.title ?? freeformTitle ?? "Session libre",
+            detail: suggestion?.detail ?? freeformDetail ?? "",
+            projectPath: suggestion?.projectPath ?? projectPath,
+            account: account,
+            terminal: state.settings.terminal,
+            category: suggestion?.category,
+            isPassive: suggestion?.isPassive ?? false,
+            promptOverride: promptOverride,
+            passAPIKey: state.settings.passAPIKeyToSession
+        )
+    }
+
+    // MARK: - State Assembly
+
+    private func loadSettingsSafe() -> AppSettings {
+        (try? store.loadSettings()) ?? .default
+    }
+
+    private func rebuild(now: Date) -> DashboardState {
+        let settings = loadSettingsSafe()
+        let platformOverlays = buildPlatformSnapshotOverlays(settings: settings, now: now)
+        let manuals = ManualSnapshots.build(settings: settings, home: home, now: now, existing: lastCollectorSnapshots + platformOverlays)
+        let live = SnapshotMerge.merge(lastCollectorSnapshots + platformOverlays + manuals)
+
+        let forcedDemo = settings.demoMode
+        let fallbackDemo = !forcedDemo && live.isEmpty && settings.autoDemoFallback
+        let usingDemo = forcedDemo || fallbackDemo
+
+        let snapshots: [AccountSnapshot]
+        let samples: [UsageSample]
+        let scan: ProjectScanResult
+        let apiPools: [APICreditPoolReport]
+        let localEnvKeys: [LocalEnvKeyCandidate]
+
+        if usingDemo {
+            snapshots = DemoData.snapshots(now: now)
+            samples = DemoData.samples(now: now)
+            scan = DemoData.scan(now: now)
+            apiPools = DemoData.apiPools(now: now)
+            localEnvKeys = DemoData.localEnvKeys(now: now)
+        } else {
+            snapshots = live
+            samples = (try? store.samples(since: now.addingTimeInterval(-30 * 86_400))) ?? []
+            scan = lastScan
+            let scannedLocals = LocalEnvKeyScanner.scan(home: home, directory: settings.envDirectory, assignments: settings.localKeyAssignments)
+            let builtPools = buildAPICreditPools(settings: settings, localCandidates: scannedLocals, now: now)
+            apiPools = builtPools.pools
+            localEnvKeys = builtPools.locals
+        }
+
+        let surplusEngine = SurplusEngine(
+            minimumElapsedPercent: settings.underUsedMinElapsed,
+            minimumSurplusPercent: settings.underUsedMinSurplus,
+            rollingDays: settings.rollingDays
+        )
+
+        let activeReports = snapshots
+            .map { makeReport(from: $0, samples: samples, settings: settings, surplusEngine: surplusEngine, now: now) }
+            .sorted { a, b in sortReports(a, b, settings: settings) }
+
+        let silentReports = usingDemo ? [] : buildSilentCatalog(active: activeReports, settings: settings)
+        let ranking = surplusEngine.rank(reports: activeReports)
+        let tasks = (try? store.loadTasks()) ?? []
+        let suggestions = SuggestionEngine.make(
+            scan: scan,
+            manuals: tasks,
+            reports: activeReports,
+            ranking: ranking,
+            now: now
+        )
+
+        // Collect all upcoming validity notices sorted chronologically
+        var allValidities: [ValidityNotice] = []
+        var seenValIDs = Set<String>()
+        for report in activeReports {
+            for v in report.validities {
+                if seenValIDs.insert(v.id).inserted {
+                    allValidities.append(v)
+                }
+            }
+        }
+        allValidities.sort { $0.date < $1.date }
+
+        let opportunities = OpportunityEngine.detect(
+            reports: activeReports,
+            validities: allValidities,
+            suggestions: suggestions,
+            expiryWarningDays: settings.expiryWarningDays,
+            now: now
+        )
+
+        let activeSections = ProviderKind.sectionOrder.compactMap { title -> AccountSection? in
+            let items = activeReports.filter { $0.sectionTitle == title }
+            return items.isEmpty ? nil : AccountSection(title: title, accounts: items)
+        }
+
+        return DashboardState(
+            generatedAt: now,
+            usingDemoData: usingDemo,
+            demoIsFallback: fallbackDemo,
+            settings: settings,
+            activeAccounts: activeReports,
+            silentAccounts: silentReports,
+            activeSections: activeSections,
+            ranking: ranking,
+            validities: allValidities,
+            opportunities: opportunities,
+            apiPools: apiPools,
+            localEnvKeys: localEnvKeys,
+            agentExportPath: agentExportPath,
+            discoveredProjects: scan.projects,
+            suggestions: suggestions,
+            diagnostics: lastDiagnostics,
+            startupWarning: startupWarning
+        )
+    }
+
+    // MARK: - Platform Billing Cache & API Credit Pools
+
+    private func mergePlatformBillings(_ incoming: [CachedPlatformBilling]) {
+        for item in incoming {
+            if var existing = platformCache[item.orgID] {
+                if item.source == AIMSource.codexbarPlatform || item.source == AIMSource.codexbarGoogleDev {
+                    existing.organizationName = item.organizationName
+                    if let email = item.accountEmail { existing.accountEmail = email }
+                    existing.capturedAt = item.capturedAt
+                    existing.source = item.source
+                    if let promo = item.promotionalCredit { existing.promotionalCredit = promo }
+                    if let purch = item.purchasedCredit { existing.purchasedCredit = purch }
+                    if let tot = item.totalBalanceUSD { existing.totalBalanceUSD = tot }
+                    if let ms = item.monthlySpendUSD { existing.monthlySpendUSD = ms }
+                } else if item.source == AIMSource.anthropicAPI {
+                    if !item.adminKeys.isEmpty { existing.adminKeys = item.adminKeys }
+                    if !item.workspaceCosts.isEmpty { existing.workspaceCosts = item.workspaceCosts }
+                    if let ms = item.monthlySpendUSD { existing.monthlySpendUSD = ms }
+                    if existing.promotionalCredit == nil {
+                        existing.promotionalCredit = item.promotionalCredit
+                        existing.capturedAt = item.capturedAt
+                        existing.source = item.source
+                    }
+                }
+                platformCache[item.orgID] = existing
+            } else {
+                platformCache[item.orgID] = item
+            }
+        }
+    }
+
+    private func buildPlatformSnapshotOverlays(settings: AppSettings, now: Date) -> [AccountSnapshot] {
+        var out: [AccountSnapshot] = []
+        for profile in settings.anthropicProfiles {
+            guard let cached = platformCache[profile.id] else { continue }
+            let built = CodexBarParser.buildWindowsAndValidities(from: cached, profile: profile, now: now)
+            guard !built.windows.isEmpty || !built.validities.isEmpty else { continue }
+            let expandedDir = (profile.configDir as NSString).expandingTildeInPath
+            let envOverrides: [String: String] = profile.configDir == "~/.claude" ? [:] : ["CLAUDE_CONFIG_DIR": expandedDir]
+            out.append(AccountSnapshot(
+                accountID: profile.id,
+                provider: .claudeProfile,
+                displayName: profile.displayName,
+                capturedAt: cached.capturedAt,
+                source: cached.source,
+                windows: built.windows,
+                validities: built.validities,
+                accountEmail: cached.accountEmail ?? profile.emailHint,
+                note: built.note,
+                launchCLI: "claude",
+                launchEnvOverrides: envOverrides
+            ))
+        }
+        return out
+    }
+
+    private func buildAPICreditPools(
+        settings: AppSettings,
+        localCandidates: [LocalEnvKeyCandidate],
+        now: Date
+    ) -> (pools: [APICreditPoolReport], locals: [LocalEnvKeyCandidate]) {
+        let resolvedSecrets = resolveSecrets(settings)
+        var updatedLocals = localCandidates
+        var pools: [APICreditPoolReport] = []
+
+        // 1. Anthropic organizations, one per profile
+        for profile in settings.anthropicProfiles {
+            let cached = platformCache[profile.id]
+            let orgName = cached?.organizationName ?? profile.resolvedOrganizationName
+            let email = cached?.accountEmail ?? profile.emailHint
+            let adminKey = resolvedSecrets.anthropicAdminKey(for: profile.id)
+            let hasAdmin = adminKey?.hasPrefix("sk-ant-admin") == true
+
+            let promo: PromotionalCreditInfo?
+            if let livePromo = cached?.promotionalCredit {
+                var p = livePromo
+                if p.dateGranted == nil { p.dateGranted = profile.apiBudget.dateGranted }
+                promo = p
+            } else {
+                let cap = profile.apiBudget.monthlyLimit ?? 200.0
+                let rem: Double
+                let spent: Double
+                if profile.apiBudget.mode == .balance {
+                    rem = profile.apiBudget.manualBalance ?? cap
+                    spent = max(0, cap - rem)
+                } else {
+                    spent = profile.apiBudget.manualSpend ?? 0
+                    rem = max(0, cap - spent)
+                }
+                let exp = profile.apiBudget.validUntil ?? profile.apiBudget.resetsAt ?? ResetCalendar.startOfNextMonth(after: now)
+                promo = PromotionalCreditInfo(
+                    name: "API credit (Ultra)",
+                    grantedUSD: cap,
+                    remainingUSD: rem,
+                    spentUSD: spent,
+                    dateGranted: profile.apiBudget.dateGranted,
+                    expiresAt: exp,
+                    appliesTo: "Agent SDK, API, Batch API, Playground",
+                    isEstimated: profile.apiBudget.validUntil == nil
+                )
+            }
+
+            let purchased: PurchasedCreditInfo? = cached?.purchasedCredit
+                ?? profile.apiBudget.purchasedBalanceUSD.map { PurchasedCreditInfo(remainingUSD: $0) }
+
+            let totalBal = cached?.totalBalanceUSD ?? ((promo?.remainingUSD ?? 0) + (purchased?.remainingUSD ?? 0))
+
+            // Merge keys: Admin API keys + manual keys + assigned local `.env` keys
+            var mergedKeys: [APIKeyRecord] = []
+            var seenHints = Set<String>()
+
+            for var adminK in cached?.adminKeys ?? [] {
+                // Correlate local env candidate by hint fingerprint!
+                if let fp = adminK.matchFingerprint,
+                   let matchIdx = updatedLocals.firstIndex(where: { cand in
+                       guard cand.providerFamily == "anthropic" else { return false }
+                       let probe = APIKeyRecord(orgID: profile.id, name: "", keyHint: cand.keyHint)
+                       guard let cfp = probe.matchFingerprint else { return false }
+                       return cfp.prefix == fp.prefix && cfp.suffix == fp.suffix
+                   }) {
+                    adminK.localEnvFile = updatedLocals[matchIdx].filePath
+                    adminK.localEnvVar = updatedLocals[matchIdx].envVar
+                    updatedLocals[matchIdx].assignedOrgID = profile.id
+                }
+                mergedKeys.append(adminK)
+                seenHints.insert(adminK.keyHint.lowercased())
+            }
+
+            for manualK in settings.manualAPIKeys where manualK.orgID == profile.id {
+                var k = manualK
+                if k.linkedAccount == nil { k.linkedAccount = orgName }
+                if k.linkedEmail == nil { k.linkedEmail = email }
+                if let fp = k.matchFingerprint,
+                   let matchIdx = updatedLocals.firstIndex(where: { cand in
+                       guard cand.providerFamily == "anthropic" else { return false }
+                       let probe = APIKeyRecord(orgID: profile.id, name: "", keyHint: cand.keyHint)
+                       guard let cfp = probe.matchFingerprint else { return false }
+                       return cfp.prefix == fp.prefix && cfp.suffix == fp.suffix
+                   }) {
+                    if k.localEnvFile == nil { k.localEnvFile = updatedLocals[matchIdx].filePath }
+                    if k.localEnvVar == nil { k.localEnvVar = updatedLocals[matchIdx].envVar }
+                    updatedLocals[matchIdx].assignedOrgID = profile.id
+                }
+                if k.keyHint.isEmpty || seenHints.insert(k.keyHint.lowercased()).inserted {
+                    mergedKeys.append(k)
+                }
+            }
+
+            for cand in updatedLocals where cand.assignedOrgID == profile.id && cand.providerFamily == "anthropic" {
+                if seenHints.insert(cand.keyHint.lowercased()).inserted {
+                    mergedKeys.append(APIKeyRecord(
+                        id: "local:\(cand.id)",
+                        orgID: profile.id,
+                        name: cand.suggestedKeyName,
+                        keyHint: cand.keyHint,
+                        linkedAccount: orgName,
+                        linkedEmail: email,
+                        scope: "Local env",
+                        status: "active",
+                        createdAt: cand.modifiedAt,
+                        localEnvFile: cand.filePath,
+                        localEnvVar: cand.envVar,
+                        source: "local-env"
+                    ))
+                }
+            }
+
+            let isLive = cached != nil
+            let srcLabel: String = {
+                guard let cached else { return "Suivi manuel" }
+                if !cached.adminKeys.isEmpty { return "Admin API + Console" }
+                return AIMFormat.sourceDisplayName(cached.source)
+            }()
+
+            pools.append(APICreditPoolReport(
+                orgID: profile.id,
+                profileID: profile.id,
+                providerFamily: "anthropic",
+                displayName: profile.displayName,
+                organizationName: orgName,
+                accountEmail: settings.showIdentity ? email : nil,
+                promotionalCredit: promo,
+                purchasedCredit: purchased,
+                totalBalanceUSD: totalBal,
+                monthlySpendUSD: cached?.monthlySpendUSD ?? promo?.spentUSD,
+                syncedAt: cached?.capturedAt,
+                isLive: isLive,
+                sourceLabel: srcLabel,
+                hasAdminKey: hasAdmin,
+                keys: mergedKeys,
+                consoleURL: "https://platform.claude.com/spending/billing"
+            ))
+        }
+
+        // 2. Gemini API (Google AI Studio · 100 $/mois)
+        do {
+            let cfg = settings.geminiAPI
+            let cap = cfg.monthlyLimit ?? 100.0
+            let rem = cfg.mode == .balance ? (cfg.manualBalance ?? cap) : max(0, cap - (cfg.manualSpend ?? 0))
+            let spent = max(0, cap - rem)
+            let exp = cfg.validUntil ?? cfg.resetsAt ?? ResetCalendar.startOfNextMonth(after: now)
+            let promo = PromotionalCreditInfo(
+                name: "Crédits API Gemini",
+                grantedUSD: cap,
+                remainingUSD: rem,
+                spentUSD: spent,
+                dateGranted: cfg.dateGranted,
+                expiresAt: exp,
+                appliesTo: "Google AI Studio · Gemini API",
+                isEstimated: cfg.validUntil == nil
+            )
+            var geminiKeys: [APIKeyRecord] = settings.manualAPIKeys.filter { $0.orgID == ProviderKind.geminiAPI.accountID }
+            var seen = Set(geminiKeys.map { $0.keyHint.lowercased() })
+            for cand in updatedLocals where cand.providerFamily == "gemini" && (cand.assignedOrgID == nil || cand.assignedOrgID == ProviderKind.geminiAPI.accountID) {
+                if seen.insert(cand.keyHint.lowercased()).inserted {
+                    geminiKeys.append(APIKeyRecord(
+                        id: "local:\(cand.id)",
+                        orgID: ProviderKind.geminiAPI.accountID,
+                        name: cand.suggestedKeyName,
+                        keyHint: cand.keyHint,
+                        linkedAccount: "Google AI Studio",
+                        scope: GeminiAPIParser.tierLabel(settings.geminiAPITier),
+                        status: "active",
+                        createdAt: cand.modifiedAt,
+                        localEnvFile: cand.filePath,
+                        localEnvVar: cand.envVar,
+                        source: "local-env"
+                    ))
+                }
+            }
+            pools.append(APICreditPoolReport(
+                orgID: ProviderKind.geminiAPI.accountID,
+                providerFamily: "gemini",
+                displayName: "API Gemini · \(Int(cap)) $/mois",
+                organizationName: "Google AI Studio",
+                accountEmail: nil,
+                promotionalCredit: promo,
+                purchasedCredit: cfg.purchasedBalanceUSD.map { PurchasedCreditInfo(remainingUSD: $0) },
+                totalBalanceUSD: rem,
+                monthlySpendUSD: spent,
+                syncedAt: now,
+                isLive: resolvedSecrets.gemini != nil,
+                sourceLabel: resolvedSecrets.gemini != nil ? "Clé vérifiée + suivi" : "Suivi manuel",
+                hasAdminKey: false,
+                keys: geminiKeys,
+                consoleURL: "https://aistudio.google.com/apikey"
+            ))
+        }
+
+        // 3. Google Cloud Developer Credits (live via `codexbar --provider googledeveloper`)
+        if let gdev = platformCache["google-cloud"] {
+            pools.append(APICreditPoolReport(
+                orgID: "google-cloud",
+                providerFamily: "gemini",
+                displayName: "Google Cloud Credits",
+                organizationName: gdev.organizationName,
+                accountEmail: settings.showIdentity ? gdev.accountEmail : nil,
+                promotionalCredit: gdev.promotionalCredit,
+                purchasedCredit: gdev.purchasedCredit,
+                totalBalanceUSD: gdev.totalBalanceUSD,
+                monthlySpendUSD: gdev.monthlySpendUSD,
+                syncedAt: gdev.capturedAt,
+                isLive: true,
+                sourceLabel: AIMFormat.sourceDisplayName(gdev.source),
+                hasAdminKey: false,
+                keys: settings.manualAPIKeys.filter { $0.orgID == "google-cloud" },
+                consoleURL: "https://console.cloud.google.com/billing"
+            ))
+        }
+
+        // 4. xAI API (if configured or has keys)
+        let xaiKeys = settings.manualAPIKeys.filter { $0.orgID == ProviderKind.xaiAPI.accountID }
+        if settings.xaiAPI.hasManualNumbers || resolvedSecrets.xai != nil || !xaiKeys.isEmpty {
+            let cfg = settings.xaiAPI
+            let cap = cfg.monthlyLimit ?? 0
+            let rem = cfg.mode == .balance ? (cfg.manualBalance ?? cap) : max(0, cap - (cfg.manualSpend ?? 0))
+            let promo: PromotionalCreditInfo? = cap > 0 ? PromotionalCreditInfo(
+                name: "Crédits API xAI",
+                grantedUSD: cap,
+                remainingUSD: rem,
+                spentUSD: max(0, cap - rem),
+                dateGranted: cfg.dateGranted,
+                expiresAt: cfg.validUntil ?? cfg.resetsAt,
+                appliesTo: "xAI API",
+                isEstimated: cfg.validUntil == nil
+            ) : nil
+            pools.append(APICreditPoolReport(
+                orgID: ProviderKind.xaiAPI.accountID,
+                providerFamily: "xai",
+                displayName: "API xAI",
+                organizationName: "xAI Console",
+                promotionalCredit: promo,
+                purchasedCredit: cfg.purchasedBalanceUSD.map { PurchasedCreditInfo(remainingUSD: $0) },
+                totalBalanceUSD: rem,
+                monthlySpendUSD: promo?.spentUSD,
+                syncedAt: now,
+                isLive: resolvedSecrets.xai != nil,
+                sourceLabel: resolvedSecrets.xai != nil ? "API xAI" : "Suivi manuel",
+                hasAdminKey: false,
+                keys: xaiKeys,
+                consoleURL: "https://console.x.ai/"
+            ))
+        }
+
+        return (pools, updatedLocals)
+    }
+
+    private func makeReport(
+        from snapshot: AccountSnapshot,
+        samples: [UsageSample],
+        settings: AppSettings,
+        surplusEngine: SurplusEngine,
+        now: Date
+    ) -> AccountReport {
+        let provider = snapshot.provider
+        let metricsList = snapshot.windows
+            .sorted { $0.kind.sortRank < $1.kind.sortRank }
+            .map { surplusEngine.metrics(for: $0, now: now) }
+
+        let activeWindows = metricsList.filter(\.hasSignal)
+        let headline = activeWindows
+            .filter { $0.surplusPercent != nil && !$0.isExpired && $0.kind != .rateLimit }
+            .max { ($0.surplusPercent ?? 0) < ($1.surplusPercent ?? 0) }
+            ?? activeWindows.first
+
+        let primaryQuotaWindows = activeWindows.filter { $0.kind == .session || $0.kind == .daily || $0.kind == .weekly || $0.kind == .scopedWeekly }
+        let worstHealth = (primaryQuotaWindows.isEmpty ? activeWindows : primaryQuotaWindows).map(\.health).max() ?? .silent
+        let underUsed = activeWindows.contains(where: \.isUnderUsed)
+        let surplus = headline?.surplusPercent
+        let isStale = now.timeIntervalSince(snapshot.capturedAt) > 6 * 3600
+
+        let preferredHistoryKind = headline?.kind ?? activeWindows.first?.kind
+        let accountSamples = samples.filter { sample in
+            sample.accountID == snapshot.accountID && (preferredHistoryKind == nil || sample.windowKind == preferredHistoryKind)
+        }
+        let rolling = surplusEngine.rollingStats(
+            samples: accountSamples,
+            now: now,
+            paceUsed: headline?.usedPercent,
+            paceElapsed: headline?.elapsedPercent
+        )
+
+        var pool: String?
+        if settings.grokSharesXWeeklyPool && provider == .grok {
+            pool = "grok-x-weekly"
+        }
+
+        let envName: String? = settings.passAPIKeyToSession ? {
+            switch provider {
+            case .xaiAPI: return SecretAccount.xai.primaryEnvironmentName
+            case .geminiAPI: return SecretAccount.gemini.primaryEnvironmentName
+            default: return nil
+            }
+        }() : nil
+
+        let displayName: String = (provider == .custom || provider == .claudeProfile)
+            ? snapshot.displayName
+            : provider.displayName
+
+        return AccountReport(
+            accountID: snapshot.accountID,
+            profileID: provider == .claudeProfile ? snapshot.accountID : nil,
+            provider: provider,
+            displayName: displayName,
+            subtitle: provider.subtitle,
+            sectionTitle: provider.sectionTitle,
+            hasSignal: !activeWindows.isEmpty,
+            isStale: isStale,
+            capturedAt: snapshot.capturedAt,
+            source: snapshot.source,
+            sourceLabel: AIMFormat.sourceDisplayName(snapshot.source),
+            planLabel: snapshot.planLabel,
+            accountEmail: settings.showIdentity ? snapshot.accountEmail : nil,
+            note: snapshot.note,
+            sharesPoolID: pool,
+            windows: metricsList,
+            validities: snapshot.validities.sorted { $0.date < $1.date },
+            headline: headline,
+            worstHealth: worstHealth,
+            rolling: rolling,
+            history: accountSamples,
+            isUnderUsed: underUsed,
+            surplusPercent: surplus,
+            launchCLI: snapshot.launchCLI ?? provider.defaultLaunchCLI,
+            launchURL: snapshot.launchURL ?? provider.defaultLaunchURL,
+            launchEnvironmentName: envName,
+            launchEnvOverrides: snapshot.launchEnvOverrides
+        )
+    }
+
+    private func buildSilentCatalog(active: [AccountReport], settings: AppSettings) -> [AccountReport] {
+        let activeIDs = Set(active.map(\.accountID))
+        var out: [AccountReport] = []
+
+        for provider in ProviderKind.quietCatalogOrder where !activeIDs.contains(provider.accountID) {
+            out.append(AccountReport(
+                accountID: provider.accountID,
+                provider: provider,
+                displayName: provider.displayName,
+                subtitle: provider.subtitle,
+                sectionTitle: provider.sectionTitle,
+                hasSignal: false,
+                isStale: false,
+                capturedAt: nil,
+                source: "silent",
+                sourceLabel: "Non configuré",
+                planLabel: nil,
+                accountEmail: nil,
+                note: silentHint(for: provider),
+                sharesPoolID: nil,
+                windows: [],
+                validities: [],
+                headline: nil,
+                worstHealth: .silent,
+                rolling: nil,
+                history: [],
+                isUnderUsed: false,
+                surplusPercent: nil,
+                launchCLI: provider.defaultLaunchCLI,
+                launchURL: provider.defaultLaunchURL
+            ))
+        }
+
+        for offer in settings.customOffers where !activeIDs.contains("custom:\(offer.id)") {
+            out.append(AccountReport(
+                accountID: "custom:\(offer.id)",
+                provider: .custom,
+                displayName: offer.name,
+                subtitle: "Offre personnalisée",
+                sectionTitle: ProviderKind.custom.sectionTitle,
+                hasSignal: false,
+                isStale: false,
+                capturedAt: nil,
+                source: "silent",
+                sourceLabel: "Sans signal",
+                planLabel: nil,
+                accountEmail: nil,
+                note: offer.note,
+                sharesPoolID: nil,
+                windows: [],
+                validities: [],
+                headline: nil,
+                worstHealth: .silent,
+                rolling: nil,
+                history: [],
+                isUnderUsed: false,
+                surplusPercent: nil,
+                launchCLI: offer.launchCLI,
+                launchURL: offer.webURL
+            ))
+        }
+        return out
+    }
+
+    private func silentHint(for provider: ProviderKind) -> String {
+        switch provider {
+        case .geminiCLI: return "Alimenté si Gemini CLI est authentifié OAuth."
+        case .geminiMonthlyCredits: return "Saisis ton plafond mensuel AI Pro / Ultra dans Réglages."
+        case .xaiAPI: return "Ajoute ta clé API xAI ou un budget mensuel dans Réglages."
+        default: return "Non configuré."
+        }
+    }
+
+    private func sortReports(_ a: AccountReport, _ b: AccountReport, settings: AppSettings) -> Bool {
+        // Keep Anthropic profiles in the user's configured order
+        if a.provider == .claudeProfile && b.provider == .claudeProfile {
+            let ia = settings.anthropicProfiles.firstIndex(where: { $0.id == a.accountID }) ?? 99
+            let ib = settings.anthropicProfiles.firstIndex(where: { $0.id == b.accountID }) ?? 99
+            return ia < ib
+        }
+        // Keep Google & Gemini family in logical order: Antigravity -> Gemini Web -> OpenClaw -> API 100$
+        if a.sectionTitle == "Google & Gemini" && b.sectionTitle == "Google & Gemini" {
+            let order: [ProviderKind] = [.antigravityGemini, .antigravityClaude, .geminiWeb, .geminiOpenClaw, .geminiAPI, .geminiCLI, .geminiMonthlyCredits]
+            let ia = order.firstIndex(of: a.provider) ?? 99
+            let ib = order.firstIndex(of: b.provider) ?? 99
+            return ia < ib
+        }
+        return a.displayName < b.displayName
+    }
+}

@@ -1,0 +1,179 @@
+import XCTest
+@testable import AIMCore
+
+final class RealCLISchemaTests: XCTestCase {
+    let now = Date(timeIntervalSince1970: 1_797_616_800) // 2026-12-18T18:00:00Z
+
+    func testRealAgyUsageJSONSplitsGeminiAndClaudeGroups() {
+        let json = """
+        {
+          "status": "SUCCESS",
+          "command": {
+            "name": "usage",
+            "data": {
+              "groups": [
+                {
+                  "name": "Gemini Models",
+                  "description": "Models within this group: Gemini 4 Neon, Gemini 4 Carbon",
+                  "buckets": [
+                    { "id": "gemini-weekly", "window": "weekly", "remaining_fraction": 0.941, "reset_time": "2026-12-25T02:08:21Z" },
+                    { "id": "gemini-5h", "window": "5h", "remaining_fraction": 0.895, "reset_time": "2026-12-18T20:12:57Z" }
+                  ]
+                },
+                {
+                  "name": "Claude and GPT models",
+                  "description": "Models within this group: Claude Opus 5.5, Claude Sonnet 5.5",
+                  "buckets": [
+                    { "id": "3p-weekly", "window": "weekly", "remaining_fraction": 0.201, "reset_time": "2026-12-25T05:10:10Z" },
+                    { "id": "3p-5h", "window": "5h", "remaining_fraction": 0, "reset_time": "2026-12-18T18:28:52Z" }
+                  ]
+                }
+              ]
+            }
+          }
+        }
+        """
+
+        let snapshots = AgyUsageParser.parse(data: Data(json.utf8), now: now)
+        XCTAssertEqual(snapshots.count, 2)
+        let byID = Dictionary(uniqueKeysWithValues: snapshots.map { ($0.accountID, $0) })
+        XCTAssertEqual(byID["antigravity-gemini"]?.windows[0].remainingPercent ?? -1, 89.5, accuracy: 0.1)
+        XCTAssertEqual(byID["antigravity-gemini"]?.note, "Modèles : Gemini 4 Neon, Gemini 4 Carbon")
+        XCTAssertEqual(byID["antigravity-claude"]?.windows[0].usedPercent ?? -1, 100, accuracy: 0.1)
+    }
+
+    func testRealCodexBarClaudeWebExtractsFableRenewalAndResetCredits() {
+        let json = """
+        [{
+          "provider": "claude",
+          "source": "web",
+          "usage": {
+            "subscriptionRenewsAt": "2026-12-25T10:07:35Z",
+            "details": [{"rows": [{"label": "Limit Reset Credits", "value": "2 available", "secondaryValue": "Expires Mar 9 at 3:59 PM"}]}],
+            "loginMethod": "Claude Max 20x",
+            "accountEmail": "alex@example.com",
+            "secondary": {"usedPercent": 61, "windowMinutes": 10080, "resetsAt": "2026-12-22T22:00:00Z"},
+            "extraRateWindows": [{"id": "claude-weekly-scoped-fable", "title": "Fable only", "window": {"usedPercent": 67, "windowMinutes": 10080, "resetsAt": "2026-12-22T22:00:00Z"}}],
+            "providerCost": {"currencyCode": "USD", "period": "Extra usage", "balance": 10, "used": 0},
+            "updatedAt": "2026-12-18T18:01:20Z"
+          }
+        }]
+        """
+        let profile = DemoData.sampleProfiles[0]
+        let snap = CodexBarParser.parseClaudeProfile(data: Data(json.utf8), profile: profile, sourceTag: AIMSource.codexbarWeb, home: "/Users/test", now: now)
+        XCTAssertNotNil(snap)
+        XCTAssertEqual(snap?.accountID, "claude")
+        XCTAssertEqual(snap?.planLabel, "Max 20×")
+        XCTAssertEqual(snap?.windows.first(where: { $0.kind == .weekly })?.usedPercent ?? -1, 61, accuracy: 0.1)
+        let fable = snap?.windows.first(where: { $0.kind == .scopedWeekly })
+        XCTAssertEqual(fable?.label, "Fable")
+        XCTAssertEqual(fable?.usedPercent ?? -1, 67, accuracy: 0.1)
+        XCTAssertEqual(snap?.windows.first(where: { $0.kind == .balance })?.balance ?? -1, 10, accuracy: 0.1)
+        XCTAssertTrue(snap?.validities.contains { $0.kind == .subscriptionRenewal } == true)
+        XCTAssertTrue(snap?.validities.contains { $0.kind == .resetCreditExpiry } == true)
+    }
+
+    func testRealCodexBarExtraProfileSetClaudeConfigDirOverride() {
+        let json = """
+        [{
+          "provider": "claude",
+          "source": "claude",
+          "usage": {
+            "loginMethod": "Ultra",
+            "accountEmail": "dev@northwind.example",
+            "secondary": {"usedPercent": 100, "windowMinutes": 10080, "resetsAt": "2026-12-21T09:00:00Z"},
+            "extraRateWindows": [{"id": "claude-weekly-scoped-fable", "title": "Fable only", "window": {"usedPercent": 0, "windowMinutes": 10080, "resetsAt": "2026-12-21T09:00:00Z"}}],
+            "updatedAt": "2026-12-18T18:03:49Z"
+          }
+        }]
+        """
+        let profile = DemoData.sampleProfiles[2] // claude-client
+        let snap = CodexBarParser.parseClaudeProfile(data: Data(json.utf8), profile: profile, sourceTag: AIMSource.codexbarCLI, home: "/Users/test", now: now)
+        XCTAssertEqual(snap?.accountID, "claude-client")
+        XCTAssertEqual(snap?.windows.first(where: { $0.kind == .weekly })?.usedPercent ?? -1, 100, accuracy: 0.1)
+        XCTAssertEqual(snap?.windows.first(where: { $0.kind == .scopedWeekly })?.remainingPercent ?? -1, 100, accuracy: 0.1)
+        XCTAssertTrue(snap?.launchEnvOverrides["CLAUDE_CONFIG_DIR"]?.hasSuffix(".claude-client") == true)
+    }
+
+    func testRealCodexBarClaudePlatformParsesMonthlySpendAndPrepaidExpiry() {
+        let json = """
+        [{
+          "provider": "claudeplatform",
+          "source": "web",
+          "usage": {
+            "secondary": {"usedPercent": 32.72, "resetDescription": "$3.70 of $5.50 left · Expires Dec 17, 2027 (UTC)"},
+            "providerCost": {"balance": 3.71, "currencyCode": "USD"},
+            "details": [{"title": "Billing", "rows": [{"label": "This month (UTC)", "value": "$199.91"}]}],
+            "updatedAt": "2026-12-18T18:02:42Z"
+          }
+        }]
+        """
+        let profile = DemoData.sampleProfiles[0]
+        let parsed = CodexBarParser.parseClaudePlatform(data: Data(json.utf8), profile: profile, now: now)
+        XCTAssertNotNil(parsed)
+        XCTAssertEqual(parsed?.windows.first?.usedAmount ?? -1, 199.91, accuracy: 0.01)
+        XCTAssertEqual(parsed?.windows.first?.limitAmount ?? -1, 200.0, accuracy: 0.01)
+        XCTAssertTrue(parsed?.validities.contains { $0.id == "claude|console-prepaid" } == true)
+    }
+
+    func testRealCodexBarCodexExtractsLiveWeeklyCreditsAndResetCreditExpiry() {
+        let json = """
+        [{
+          "provider": "codex",
+          "source": "oauth",
+          "credits": {"remaining": 44218.5879},
+          "usage": {
+            "secondary": {"usedPercent": 64, "windowMinutes": 10080, "resetsAt": "2026-12-22T04:59:25Z"},
+            "identity": {"accountEmail": "alex@example.com", "loginMethod": "prolite"},
+            "codexResetCredits": {
+              "availableCount": 1,
+              "credits": [{"id": "c1", "status": "available", "title": "Réinitialisation complète", "expires_at": "2026-12-26T06:18:47Z"}]
+            },
+            "updatedAt": "2026-12-18T18:02:18Z"
+          }
+        }]
+        """
+        let snap = CodexBarParser.parseCodex(data: Data(json.utf8), now: now)
+        XCTAssertEqual(snap?.planLabel, "Pro Lite")
+        XCTAssertEqual(snap?.windows.first(where: { $0.kind == .weekly })?.usedPercent ?? -1, 64, accuracy: 0.1)
+        XCTAssertEqual(snap?.windows.first(where: { $0.kind == .balance })?.balance ?? -1, 44218.59, accuracy: 0.05)
+        XCTAssertEqual(snap?.validities.first?.kind, .resetCreditExpiry)
+    }
+
+    func testRealCodexBarGeminiWebParsesDualWindows() {
+        let json = """
+        [{
+          "source": "Gemini app",
+          "provider": "gemini",
+          "usage": {
+            "primary": {"resetsAt": "2026-12-18T22:57:03Z", "windowMinutes": 300, "usedPercent": 0},
+            "secondary": {"resetsAt": "2026-12-21T19:57:03Z", "windowMinutes": 10080, "usedPercent": 0},
+            "updatedAt": "2026-12-18T18:04:21Z"
+          }
+        }]
+        """
+        let snap = CodexBarParser.parseGeminiWeb(data: Data(json.utf8), now: now)
+        XCTAssertEqual(snap?.provider, .geminiWeb)
+        XCTAssertEqual(snap?.windows.count, 2)
+        XCTAssertEqual(snap?.windows[0].kind, .session)
+        XCTAssertEqual(snap?.windows[1].kind, .weekly)
+    }
+
+    func testRealGrokUsageJSONClassifiesWeeklyWindow() {
+        let json = """
+        {"status":"ok","plan":"Premium","period":"weekly","usedPercent":48.4,"resetsAt":"2026-12-20T00:44:39Z","payAsYouGo":{"mode":"unlimited","usedCents":0}}
+        """
+        let snaps = GrokUsageParser.parse(data: Data(json.utf8), now: now)
+        XCTAssertEqual(snaps.first?.windows.first?.kind, .weekly)
+        XCTAssertEqual(snaps.first?.planLabel, "Premium")
+    }
+
+    func testRealCodexSessionJSONLPreservesWeeklyAndCredits() {
+        let jsonl = """
+        {"timestamp":"2026-12-15T08:18:04.170Z","type":"event_msg","payload":{"rate_limits":{"primary":{"used_percent":8.0,"window_minutes":10080,"resets_at":1797915565},"credits":{"balance":"44218.58"},"plan_type":"prolite"}}}
+        """
+        let snap = CodexSessionParser.latestSnapshot(inJSONL: jsonl, fallbackDate: now)
+        XCTAssertEqual(snap?.windows[0].kind, .weekly)
+        XCTAssertEqual(snap?.windows[1].kind, .balance)
+    }
+}

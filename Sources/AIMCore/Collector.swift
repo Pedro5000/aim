@@ -1,0 +1,903 @@
+import Foundation
+
+public struct CollectorReport: Sendable {
+    public var snapshots: [AccountSnapshot]
+    public var diagnostics: [CollectorDiagnostic]
+    public var platformBillings: [CachedPlatformBilling]
+
+    public init(
+        snapshots: [AccountSnapshot],
+        diagnostics: [CollectorDiagnostic],
+        platformBillings: [CachedPlatformBilling] = []
+    ) {
+        self.snapshots = snapshots
+        self.diagnostics = diagnostics
+        self.platformBillings = platformBillings
+    }
+}
+
+public final class QuotaCoordinator: Sendable {
+    public let runner: CommandRunning
+    public let http: HTTPFetching
+
+    public init(
+        runner: CommandRunning = ProcessCommandRunner(),
+        http: HTTPFetching = URLSessionHTTP()
+    ) {
+        self.runner = runner
+        self.http = http
+    }
+
+    public func collect(
+        settings: AppSettings,
+        secrets: ResolvedSecrets,
+        home: String,
+        now: Date
+    ) async -> CollectorReport {
+        struct Part: Sendable {
+            var snapshots: [AccountSnapshot]
+            var diagnostics: [CollectorDiagnostic]
+            var billings: [CachedPlatformBilling]
+        }
+
+        var allSnapshots: [AccountSnapshot] = []
+        var allDiagnostics: [CollectorDiagnostic] = []
+        var allBillings: [CachedPlatformBilling] = []
+
+        await withTaskGroup(of: Part.self) { group in
+            // 1. All configured Anthropic profiles in parallel
+            for profile in settings.anthropicProfiles {
+                group.addTask {
+                    let (snaps, diags) = await self.collectAnthropicProfile(profile, home: home, now: now)
+                    return Part(snapshots: snaps, diagnostics: diags, billings: [])
+                }
+            }
+
+            // 1b. Anthropic Console Billing (`codexbar --provider claudeplatform`) — auto-matches active org!
+            group.addTask {
+                let (billings, diags) = await self.collectClaudePlatform(profiles: settings.anthropicProfiles, home: home, now: now)
+                return Part(snapshots: [], diagnostics: diags, billings: billings)
+            }
+
+            // 1c. Per-org Anthropic Admin API (`sk-ant-admin…`) — live API keys, workspaces & cost_report
+            for profile in settings.anthropicProfiles {
+                let adminKey = secrets.anthropicAdminKey(for: profile.id)
+                group.addTask {
+                    let (snaps, billing, diag) = await self.collectAnthropicAdminAPI(profile: profile, key: adminKey, now: now)
+                    return Part(snapshots: snaps, diagnostics: diag.map { [$0] } ?? [], billings: billing.map { [$0] } ?? [])
+                }
+            }
+
+            // 2. Antigravity (agy CLI)
+            group.addTask {
+                let (snaps, diag) = await self.collectAgy(home: home, now: now)
+                return Part(snapshots: snaps, diagnostics: [diag], billings: [])
+            }
+
+            // 3. Gemini Web (CodexBar --provider gemini --source web)
+            group.addTask {
+                let (snaps, diag) = await self.collectGeminiWeb(home: home, now: now)
+                return Part(snapshots: snaps, diagnostics: [diag], billings: [])
+            }
+
+            // 3b. Google Developer / Cloud credits (CodexBar --provider googledeveloper)
+            group.addTask {
+                let (billings, diag) = await self.collectGoogleDeveloper(home: home, now: now)
+                return Part(snapshots: [], diagnostics: diag.map { [$0] } ?? [], billings: billings)
+            }
+
+            // 4. ChatGPT / Codex (CodexBar live OAuth/web + local JSONL fallback)
+            group.addTask {
+                let (snaps, diags) = await self.collectCodex(home: home, now: now)
+                return Part(snapshots: snaps, diagnostics: diags, billings: [])
+            }
+
+            // 5. Grok / Grok Build (grok CLI + CodexBar metadata)
+            group.addTask {
+                let (snaps, diag) = await self.collectGrok(home: home, now: now)
+                return Part(snapshots: snaps, diagnostics: [diag], billings: [])
+            }
+
+            // 7. xAI API & Management prepaid balance
+            group.addTask {
+                let (snaps, diags) = await self.collectXAI(settings: settings, secrets: secrets, home: home, now: now)
+                return Part(snapshots: snaps, diagnostics: diags, billings: [])
+            }
+
+            // 8. Gemini API key validation (/v1beta/models)
+            group.addTask {
+                let (snaps, diags) = await self.collectGeminiAPI(settings: settings, secrets: secrets, home: home, now: now)
+                return Part(snapshots: snaps, diagnostics: diags, billings: [])
+            }
+
+            // 9. Shell probes (OpenClaw, Gemini Monthly, custom offers)
+            group.addTask {
+                let (snaps, diags) = await self.collectProbes(settings: settings, home: home, now: now)
+                return Part(snapshots: snaps, diagnostics: diags, billings: [])
+            }
+
+            for await part in group {
+                allSnapshots.append(contentsOf: part.snapshots)
+                allDiagnostics.append(contentsOf: part.diagnostics)
+                allBillings.append(contentsOf: part.billings)
+            }
+        }
+
+        let profileIDs = settings.anthropicProfiles.map(\.id)
+        let order = profileIDs + ["claudeplatform"] + profileIDs.map { "anthropic-admin-\($0)" } + [
+            "agy", "gemini-web", "googledeveloper", "gemini-api", "probe-openclaw",
+            "codexbar-codex", "local-codex",
+            "grok", "xai-api"
+        ]
+        allDiagnostics.sort { a, b in
+            let ia = order.firstIndex(of: a.id) ?? 99
+            let ib = order.firstIndex(of: b.id) ?? 99
+            if ia == ib { return a.name < b.name }
+            return ia < ib
+        }
+        return CollectorReport(snapshots: allSnapshots, diagnostics: allDiagnostics, platformBillings: allBillings)
+    }
+
+    // MARK: - Interactive Tests (Settings)
+
+    public func testSecret(_ account: SecretAccount, settings: AppSettings, secrets: ResolvedSecrets, now: Date) async -> String {
+        if account.isAnthropicAdmin {
+            let profile = settings.anthropicProfiles.first(where: { $0.adminSecretAccount == account })
+                ?? settings.anthropicProfiles.first
+                ?? AnthropicProfileConfig.defaultProfiles[0]
+            guard let key = secrets.value(for: account), !key.isEmpty else { return "Aucune clé Admin configurée pour \(profile.id)." }
+            let (_, _, diag) = await collectAnthropicAdminAPI(profile: profile, key: key, now: now)
+            return diag?.message ?? "Aucune réponse."
+        }
+        switch account {
+        case .xai, .xaiManagement:
+            let (_, diags) = await collectXAI(settings: settings, secrets: secrets, home: FileManager.default.homeDirectoryForCurrentUser.path, now: now)
+            return diags.first?.message ?? "Aucune clé xAI configurée."
+        case .gemini:
+            let (_, diags) = await collectGeminiAPI(settings: settings, secrets: secrets, home: FileManager.default.homeDirectoryForCurrentUser.path, now: now)
+            return diags.first?.message ?? "Aucune clé Gemini configurée."
+        default:
+            return "Aucun test disponible pour « \(account.title) »."
+        }
+    }
+
+    public func testProbe(_ command: String, home: String, now: Date) async -> String {
+        let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "Commande vide." }
+        let result = await runner.runShell(trimmed, timeout: 8, currentDirectory: home)
+        if result.timedOut { return "Délai dépassé (8 s)." }
+        if let err = result.launchError { return "Erreur d'exécution : \(err)" }
+        guard let snap = CustomProbeParser.parse(data: Data(result.stdout.utf8), accountID: "test", provider: .custom, displayName: "Test", now: now),
+              let first = snap.windows.first else {
+            let excerpt = result.stderr.trimmingCharacters(in: .whitespacesAndNewlines).prefix(120)
+            return excerpt.isEmpty
+                ? "Sortie JSON illisible (code \(result.exitCode))."
+                : "Sortie illisible (code \(result.exitCode)) : \(excerpt)"
+        }
+        let pct = first.usedPercent.map { AIMFormat.percent($0) + " utilisé" } ?? first.balance.map { AIMFormat.amount($0, unit: first.unit) } ?? "OK"
+        return "Sonde valide · \(first.label) · \(pct)"
+    }
+
+    // MARK: - Anthropic Multi-Profile Collector
+
+    private func collectAnthropicProfile(_ profile: AnthropicProfileConfig, home: String, now: Date) async -> ([AccountSnapshot], [CollectorDiagnostic]) {
+        let start = Date()
+        var diagnostics: [CollectorDiagnostic] = []
+        let expandedDir = (profile.configDir as NSString).expandingTildeInPath
+        let env: [String: String] = profile.configDir == "~/.claude" ? [:] : ["CLAUDE_CONFIG_DIR": expandedDir]
+
+        let source = profile.codexBarSource
+        let args = ["usage", "--provider", "claude", "--source", source, "--json-only", "--web-timeout", "6"]
+        let result = await runner.run(executable: "codexbar", arguments: args, timeout: 18, currentDirectory: home, environment: env)
+        let ms = elapsedMs(since: start)
+
+        var profileSnapshot: AccountSnapshot?
+        if result.launchError != nil {
+            diagnostics.append(CollectorDiagnostic(id: profile.id, name: "Claude · \(profile.displayName)", status: .unavailable, snapshotCount: 0, durationMs: ms, message: "CodexBar non installé.", checkedAt: now))
+        } else if result.timedOut {
+            diagnostics.append(CollectorDiagnostic(id: profile.id, name: "Claude · \(profile.displayName)", status: .error, snapshotCount: 0, durationMs: ms, message: "Délai dépassé sur CodexBar (\(source)).", checkedAt: now))
+        } else if let parsed = CodexBarParser.parseClaudeProfile(
+            data: Data(result.stdout.utf8),
+            profile: profile,
+            sourceTag: source == "web" ? AIMSource.codexbarWeb : AIMSource.codexbarCLI,
+            home: home,
+            now: now
+        ) {
+            profileSnapshot = parsed
+            let windowsDesc = parsed.windows.prefix(2).compactMap { w -> String? in
+                w.remainingPercent.map { "\(w.label) \(AIMFormat.percent($0)) restant" }
+            }.joined(separator: " · ")
+            diagnostics.append(CollectorDiagnostic(id: profile.id, name: "Claude · \(profile.displayName)", status: .ok, snapshotCount: 1, durationMs: ms, message: windowsDesc.isEmpty ? "Quota lu." : windowsDesc, checkedAt: now))
+        } else {
+            diagnostics.append(CollectorDiagnostic(id: profile.id, name: "Claude · \(profile.displayName)", status: .empty, snapshotCount: 0, durationMs: ms, message: "Pas de réponse exploitable (\(source)).", checkedAt: now))
+        }
+
+        // Optional shell probes attached to the profile's API budget or Duet trial
+        if let apiProbe = profile.apiBudget.probeCommand?.trimmingCharacters(in: .whitespacesAndNewlines), !apiProbe.isEmpty {
+            let res = await runner.runShell(apiProbe, timeout: 8, currentDirectory: home)
+            if let snap = CustomProbeParser.parse(data: Data(res.stdout.utf8), accountID: profile.id, provider: .claudeProfile, displayName: profile.displayName, now: now, defaultKind: .monthly) {
+                if var existing = profileSnapshot {
+                    existing.windows.append(contentsOf: snap.windows)
+                    profileSnapshot = existing
+                } else {
+                    profileSnapshot = snap
+                }
+            }
+        }
+        if let duetProbe = profile.duetTrial.probeCommand?.trimmingCharacters(in: .whitespacesAndNewlines), !duetProbe.isEmpty {
+            let res = await runner.runShell(duetProbe, timeout: 8, currentDirectory: home)
+            if let snap = CustomProbeParser.parse(data: Data(res.stdout.utf8), accountID: profile.id, provider: .claudeProfile, displayName: profile.displayName, now: now, defaultKind: .trial) {
+                var duetWins = snap.windows
+                for i in duetWins.indices {
+                    duetWins[i].kind = .trial
+                    duetWins[i].label = "Essai Claude Duet"
+                }
+                if var existing = profileSnapshot {
+                    existing.windows.append(contentsOf: duetWins)
+                    profileSnapshot = existing
+                } else {
+                    var copy = snap
+                    copy.windows = duetWins
+                    profileSnapshot = copy
+                }
+            }
+        }
+
+        return (profileSnapshot.map { [$0] } ?? [], diagnostics)
+    }
+
+    /// Reads the currently active Claude Console org (`platform.claude.com/spending/billing`) via CodexBar
+    /// and matches it by `accountOrganization` to the right Anthropic profile.
+    private func collectClaudePlatform(
+        profiles: [AnthropicProfileConfig],
+        home: String,
+        now: Date
+    ) async -> ([CachedPlatformBilling], [CollectorDiagnostic]) {
+        let start = Date()
+        let res = await runner.run(
+            executable: "codexbar",
+            arguments: ["usage", "--provider", "claudeplatform", "--json-only", "--web-timeout", "6"],
+            timeout: 14,
+            currentDirectory: home
+        )
+        let ms = elapsedMs(since: start)
+        if res.launchError != nil {
+            return ([], [CollectorDiagnostic(id: "claudeplatform", name: "Console Anthropic (crédits API)", status: .unavailable, snapshotCount: 0, durationMs: ms, message: "CodexBar non installé.", checkedAt: now)])
+        }
+        if res.timedOut {
+            return ([], [CollectorDiagnostic(id: "claudeplatform", name: "Console Anthropic (crédits API)", status: .error, snapshotCount: 0, durationMs: ms, message: "Délai dépassé sur `claudeplatform`.", checkedAt: now)])
+        }
+        guard let parsed = CodexBarParser.parseClaudePlatformBilling(data: Data(res.stdout.utf8), profiles: profiles, now: now) else {
+            return ([], [CollectorDiagnostic(id: "claudeplatform", name: "Console Anthropic (crédits API)", status: .empty, snapshotCount: 0, durationMs: ms, message: "Session platform.claude.com absente du navigateur.", checkedAt: now)])
+        }
+        let promoMsg: String = parsed.billing.promotionalCredit.map {
+            "Offerts : \(AIMFormat.amount($0.remainingUSD, unit: "USD")) / \(AIMFormat.amount($0.grantedUSD, unit: "USD"))"
+        } ?? "Soldes lus"
+        let purchMsg: String = parsed.billing.purchasedCredit.map {
+            " · Prépayé \(AIMFormat.amount($0.remainingUSD, unit: "USD"))"
+        } ?? ""
+        return (
+            [parsed.billing],
+            [CollectorDiagnostic(
+                id: "claudeplatform",
+                name: "Console Anthropic · \(parsed.organizationName)",
+                status: .ok,
+                snapshotCount: 1,
+                durationMs: ms,
+                message: "Org « \(parsed.organizationName) » → \(parsed.matchedProfileID) · \(promoMsg)\(purchMsg).",
+                checkedAt: now
+            )]
+        )
+    }
+
+    private func collectGoogleDeveloper(home: String, now: Date) async -> ([CachedPlatformBilling], CollectorDiagnostic?) {
+        let start = Date()
+        let res = await runner.run(
+            executable: "codexbar",
+            arguments: ["usage", "--provider", "googledeveloper", "--json-only", "--web-timeout", "6"],
+            timeout: 12,
+            currentDirectory: home
+        )
+        let ms = elapsedMs(since: start)
+        guard res.launchError == nil, !res.timedOut,
+              let billing = CodexBarParser.parseGoogleDeveloper(data: Data(res.stdout.utf8), now: now) else {
+            return ([], nil)
+        }
+        let msg = billing.promotionalCredit.map {
+            "Cloud credits : \(AIMFormat.amount($0.remainingUSD, unit: "USD")) / \(AIMFormat.amount($0.grantedUSD, unit: "USD"))"
+        } ?? "Crédits lus."
+        return (
+            [billing],
+            CollectorDiagnostic(
+                id: "googledeveloper",
+                name: "Google Cloud Developer",
+                status: .ok,
+                snapshotCount: 1,
+                durationMs: ms,
+                message: msg,
+                checkedAt: now
+            )
+        )
+    }
+
+    // MARK: - Antigravity, Gemini Web, Codex, Grok
+
+    private func collectAgy(home: String, now: Date) async -> ([AccountSnapshot], CollectorDiagnostic) {
+        let start = Date()
+        let result = await runner.run(executable: "agy", arguments: ["usage", "--json"], timeout: 10, currentDirectory: home)
+        let ms = elapsedMs(since: start)
+        if result.launchError != nil {
+            return ([], CollectorDiagnostic(id: "agy", name: "Antigravity (agy)", status: .unavailable, snapshotCount: 0, durationMs: ms, message: "CLI agy non installée.", checkedAt: now))
+        }
+        if result.timedOut {
+            return ([], CollectorDiagnostic(id: "agy", name: "Antigravity (agy)", status: .error, snapshotCount: 0, durationMs: ms, message: "Délai dépassé sur `agy usage --json`.", checkedAt: now))
+        }
+        let snapshots = AgyUsageParser.parse(data: Data(result.stdout.utf8), now: now)
+        if snapshots.isEmpty {
+            return ([], CollectorDiagnostic(id: "agy", name: "Antigravity (agy)", status: .empty, snapshotCount: 0, durationMs: ms, message: "Réponse agy sans quota exploitable.", checkedAt: now))
+        }
+        return (snapshots, CollectorDiagnostic(id: "agy", name: "Antigravity (agy)", status: .ok, snapshotCount: snapshots.count, durationMs: ms, message: "\(snapshots.count) groupe(s) lus (Gemini & Claude/GPT).", checkedAt: now))
+    }
+
+    private func collectGeminiWeb(home: String, now: Date) async -> ([AccountSnapshot], CollectorDiagnostic) {
+        let start = Date()
+        let result = await runner.run(executable: "codexbar", arguments: ["usage", "--provider", "gemini", "--source", "web", "--json-only", "--web-timeout", "6"], timeout: 12, currentDirectory: home)
+        let ms = elapsedMs(since: start)
+        if result.launchError != nil {
+            return ([], CollectorDiagnostic(id: "gemini-web", name: "Gemini Web", status: .unavailable, snapshotCount: 0, durationMs: ms, message: "CodexBar non installé.", checkedAt: now))
+        }
+        if result.timedOut {
+            return ([], CollectorDiagnostic(id: "gemini-web", name: "Gemini Web", status: .error, snapshotCount: 0, durationMs: ms, message: "Délai dépassé sur Gemini Web.", checkedAt: now))
+        }
+        guard let snap = CodexBarParser.parseGeminiWeb(data: Data(result.stdout.utf8), now: now) else {
+            return ([], CollectorDiagnostic(id: "gemini-web", name: "Gemini Web", status: .empty, snapshotCount: 0, durationMs: ms, message: "Session Gemini Web introuvable dans le navigateur.", checkedAt: now))
+        }
+        return ([snap], CollectorDiagnostic(id: "gemini-web", name: "Gemini Web", status: .ok, snapshotCount: 1, durationMs: ms, message: "Quotas 5 h & Hebdo lus en direct.", checkedAt: now))
+    }
+
+    private func collectCodex(home: String, now: Date) async -> ([AccountSnapshot], [CollectorDiagnostic]) {
+        var snapshots: [AccountSnapshot] = []
+        var diagnostics: [CollectorDiagnostic] = []
+
+        // Live CodexBar OAuth/web first (exact live % + free Reset Credit expiry!)
+        let start = Date()
+        let res = await runner.run(executable: "codexbar", arguments: ["usage", "--provider", "codex", "--json-only", "--web-timeout", "6"], timeout: 12, currentDirectory: home)
+        let ms = elapsedMs(since: start)
+        if res.launchError == nil && !res.timedOut,
+           let live = CodexBarParser.parseCodex(data: Data(res.stdout.utf8), now: now) {
+            snapshots.append(live)
+            diagnostics.append(CollectorDiagnostic(id: "codexbar-codex", name: "ChatGPT / Codex (live)", status: .ok, snapshotCount: 1, durationMs: ms, message: "Quota exact, crédits et crédit de reset lus.", checkedAt: now))
+        } else if res.launchError != nil {
+            diagnostics.append(CollectorDiagnostic(id: "codexbar-codex", name: "ChatGPT / Codex (CodexBar)", status: .unavailable, snapshotCount: 0, durationMs: ms, message: "CodexBar absent — repli sur sessions locales.", checkedAt: now))
+        } else {
+            diagnostics.append(CollectorDiagnostic(id: "codexbar-codex", name: "ChatGPT / Codex (live)", status: .empty, snapshotCount: 0, durationMs: ms, message: "Repli sur sessions locales ~/.codex/sessions.", checkedAt: now))
+        }
+
+        // Local JSONL fallback only if live CodexBar didn't succeed
+        if snapshots.isEmpty {
+            let (localSnaps, localDiag) = collectLocalCodex(home: home, now: now)
+            snapshots.append(contentsOf: localSnaps)
+            diagnostics.append(localDiag)
+        }
+        return (snapshots, diagnostics)
+    }
+
+    private func collectGrok(home: String, now: Date) async -> ([AccountSnapshot], CollectorDiagnostic) {
+        let start = Date()
+        let result = await runner.run(executable: "grok", arguments: ["usage", "--json"], timeout: 10, currentDirectory: home)
+        let ms = elapsedMs(since: start)
+        if result.launchError != nil {
+            return ([], CollectorDiagnostic(id: "grok", name: "Grok / Grok Build", status: .unavailable, snapshotCount: 0, durationMs: ms, message: "CLI grok non installée.", checkedAt: now))
+        }
+        if result.timedOut {
+            return ([], CollectorDiagnostic(id: "grok", name: "Grok / Grok Build", status: .error, snapshotCount: 0, durationMs: ms, message: "Délai dépassé sur `grok usage --json`.", checkedAt: now))
+        }
+        let snapshots = GrokUsageParser.parse(data: Data(result.stdout.utf8), now: now)
+        if snapshots.isEmpty {
+            return ([], CollectorDiagnostic(id: "grok", name: "Grok / Grok Build", status: .empty, snapshotCount: 0, durationMs: ms, message: "Réponse grok sans quota lisible.", checkedAt: now))
+        }
+        return (snapshots, CollectorDiagnostic(id: "grok", name: "Grok / Grok Build", status: .ok, snapshotCount: snapshots.count, durationMs: ms, message: "Quota hebdo Grok lu en direct.", checkedAt: now))
+    }
+
+    private func collectLocalCodex(home: String, now: Date) -> ([AccountSnapshot], CollectorDiagnostic) {
+        let start = Date()
+        let rootPath = home + "/.codex/sessions"
+        guard FileManager.default.fileExists(atPath: rootPath) else {
+            return ([], CollectorDiagnostic(id: "local-codex", name: "Sessions Codex locales", status: .unavailable, snapshotCount: 0, durationMs: elapsedMs(since: start), message: "Dossier ~/.codex/sessions absent.", checkedAt: now))
+        }
+        let files = newestJSONLFiles(in: rootPath, limit: 12)
+        var best: AccountSnapshot?
+        for (filePath, modified) in files {
+            guard let text = readTailUTF8(path: filePath, maxBytes: 260_000) else { continue }
+            guard let snapshot = CodexSessionParser.latestSnapshot(inJSONL: text, fallbackDate: modified) else { continue }
+            if let existing = best {
+                if snapshot.capturedAt > existing.capturedAt { best = snapshot }
+            } else {
+                best = snapshot
+            }
+            if let current = best, now.timeIntervalSince(current.capturedAt) < 86_400 { break }
+        }
+        let ms = elapsedMs(since: start)
+        guard let best else {
+            return ([], CollectorDiagnostic(id: "local-codex", name: "Sessions Codex locales", status: .empty, snapshotCount: 0, durationMs: ms, message: "Aucun bloc `rate_limits` récent.", checkedAt: now))
+        }
+        return ([best], CollectorDiagnostic(id: "local-codex", name: "Sessions Codex locales", status: .ok, snapshotCount: 1, durationMs: ms, message: "Dernier relevé \(AIMFormat.relativeAge(from: best.capturedAt, now: now)).", checkedAt: now))
+    }
+
+    // MARK: - API Keys & Probes
+
+    private func collectAnthropicAdminAPI(
+        profile: AnthropicProfileConfig,
+        key: String?,
+        now: Date
+    ) async -> ([AccountSnapshot], CachedPlatformBilling?, CollectorDiagnostic?) {
+        guard let key = key?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty else {
+            return ([], nil, nil)
+        }
+        let diagID = "anthropic-admin-\(profile.id)"
+        let diagName = "API Admin Anthropic · \(profile.displayName)"
+        if !key.hasPrefix("sk-ant-admin") {
+            return ([], nil, CollectorDiagnostic(
+                id: diagID,
+                name: diagName,
+                status: .unavailable,
+                snapshotCount: 0,
+                durationMs: 0,
+                message: "Clé standard détectée. Une clé Admin (`sk-ant-admin…`) est requise pour lister clés, scopes et coûts.",
+                checkedAt: now
+            ))
+        }
+        let start = Date()
+        let headers = ["x-api-key": key, "anthropic-version": "2023-06-01", "accept": "application/json"]
+
+        // 1. Fetch Workspaces (`/v1/organizations/workspaces`)
+        var workspaces: [String: String] = [:]
+        if let wsURL = URL(string: "https://api.anthropic.com/v1/organizations/workspaces?limit=100") {
+            let wsResp = await http.get(url: wsURL, headers: headers, timeout: 12)
+            if wsResp.error == nil, (200..<300).contains(wsResp.status) {
+                workspaces = AnthropicAdminParser.parseWorkspaces(wsResp.body)
+            }
+        }
+
+        // 2. Fetch Cost Report grouped by workspace (`/v1/organizations/cost_report`)
+        let cal = Calendar.current
+        let monthStart = ResetCalendar.startOfMonth(containing: now, calendar: cal)
+        let monthEnd = ResetCalendar.startOfNextMonth(after: now, calendar: cal)
+
+        var totalSpend = 0.0
+        var workspaceCosts: [String: Double] = [:]
+        var anyData = false
+        var pageToken: String? = nil
+        var pagesFetched = 0
+
+        while pagesFetched < 10 {
+            var components = URLComponents(string: "https://api.anthropic.com/v1/organizations/cost_report")
+            var items = [
+                URLQueryItem(name: "starting_at", value: AIMDateParser.iso(monthStart)),
+                URLQueryItem(name: "ending_at", value: AIMDateParser.iso(monthEnd)),
+                URLQueryItem(name: "bucket_width", value: "1d"),
+                URLQueryItem(name: "group_by[]", value: "workspace_id"),
+                URLQueryItem(name: "limit", value: "31")
+            ]
+            if let pageToken { items.append(URLQueryItem(name: "page", value: pageToken)) }
+            components?.queryItems = items
+            guard let url = components?.url else { break }
+
+            let response = await http.get(url: url, headers: headers, timeout: 15)
+            pagesFetched += 1
+            if let err = response.error {
+                return ([], nil, CollectorDiagnostic(id: diagID, name: diagName, status: .error, snapshotCount: 0, durationMs: elapsedMs(since: start), message: "Injoignable : \(err)", checkedAt: now))
+            }
+            if response.status == 401 || response.status == 403 {
+                return ([], nil, CollectorDiagnostic(id: diagID, name: diagName, status: .error, snapshotCount: 0, durationMs: elapsedMs(since: start), message: "Clé Admin refusée (HTTP \(response.status)).", checkedAt: now))
+            }
+            guard (200..<300).contains(response.status), let page = AnthropicCostParser.parsePage(response.body, workspaces: workspaces) else {
+                return ([], nil, CollectorDiagnostic(id: diagID, name: diagName, status: .error, snapshotCount: 0, durationMs: elapsedMs(since: start), message: "Réponse HTTP \(response.status).", checkedAt: now))
+            }
+            totalSpend += page.spendUSD
+            for (ws, cost) in page.byWorkspace {
+                workspaceCosts[ws, default: 0] += cost
+            }
+            if page.hasEntries { anyData = true }
+            if let next = page.nextPage, !next.isEmpty { pageToken = next } else { break }
+        }
+
+        // 3. Fetch Active API Keys (`/v1/organizations/api_keys`)
+        var fetchedKeys: [APIKeyRecord] = []
+        if let keysURL = URL(string: "https://api.anthropic.com/v1/organizations/api_keys?status=active&limit=100") {
+            let kResp = await http.get(url: keysURL, headers: headers, timeout: 12)
+            if kResp.error == nil, (200..<300).contains(kResp.status) {
+                fetchedKeys = AnthropicAdminParser.parseAPIKeys(
+                    kResp.body,
+                    orgID: profile.id,
+                    orgName: profile.resolvedOrganizationName,
+                    accountEmail: profile.emailHint,
+                    workspaces: workspaces,
+                    workspaceCosts: workspaceCosts
+                )
+            }
+        }
+
+        let ms = elapsedMs(since: start)
+        let spendValue = anyData ? totalSpend : 0.0
+        let cap = profile.apiBudget.monthlyLimit ?? 200.0
+        let expiry = profile.apiBudget.validUntil ?? profile.apiBudget.resetsAt ?? ResetCalendar.startOfNextMonth(after: now)
+
+        let billing = CachedPlatformBilling(
+            orgID: profile.id,
+            organizationName: profile.resolvedOrganizationName,
+            accountEmail: profile.emailHint,
+            capturedAt: now,
+            source: AIMSource.anthropicAPI,
+            promotionalCredit: PromotionalCreditInfo(
+                name: "API credit (Admin API)",
+                grantedUSD: cap,
+                remainingUSD: max(0, cap - spendValue),
+                spentUSD: spendValue,
+                dateGranted: profile.apiBudget.dateGranted,
+                expiresAt: expiry,
+                appliesTo: "Agent SDK, API, Batch API, Playground",
+                isEstimated: profile.apiBudget.validUntil == nil
+            ),
+            purchasedCredit: profile.apiBudget.purchasedBalanceUSD.map { PurchasedCreditInfo(remainingUSD: $0) },
+            totalBalanceUSD: nil,
+            monthlySpendUSD: spendValue,
+            adminKeys: fetchedKeys,
+            workspaceCosts: workspaceCosts
+        )
+
+        let snap = ManualSnapshotBuilder.monthlyBudget(
+            provider: .claudeProfile,
+            accountID: profile.id,
+            displayName: profile.displayName,
+            label: "API offerts \(Int(cap)) $",
+            config: profile.apiBudget,
+            now: now,
+            overrideSpendUSD: spendValue,
+            source: AIMSource.anthropicAPI,
+            note: "Dépense lue via Admin API (\(fetchedKeys.count) clé(s) actives)."
+        )
+        return (
+            snap.map { [$0] } ?? [],
+            billing,
+            CollectorDiagnostic(
+                id: diagID,
+                name: diagName,
+                status: .ok,
+                snapshotCount: 1,
+                durationMs: ms,
+                message: "\(fetchedKeys.count) clé(s) · Dépense du mois : \(AIMFormat.amount(spendValue, unit: "USD")).",
+                checkedAt: now
+            )
+        )
+    }
+
+    private func collectXAI(settings: AppSettings, secrets: ResolvedSecrets, home: String, now: Date) async -> ([AccountSnapshot], [CollectorDiagnostic]) {
+        let key = secrets.xai?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let mgmt = secrets.xaiManagement?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let probe = settings.xaiAPI.probeCommand?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (key?.isEmpty == false) || (mgmt?.isEmpty == false) || (probe?.isEmpty == false) else { return ([], []) }
+
+        let start = Date()
+        var snapshots: [AccountSnapshot] = []
+        var keyInfo: XAIAPIParser.KeyInfo?
+        var headers: [String: String] = [:]
+        var prepaid: XAIAPIParser.PrepaidBalance?
+        var messages: [String] = []
+        var hadError = false
+
+        if let key, !key.isEmpty {
+            let auth = ["Authorization": "Bearer \(key)", "accept": "application/json"]
+            if let url = URL(string: "https://api.x.ai/v1/api-key") {
+                let resp = await http.get(url: url, headers: auth, timeout: 12)
+                headers.merge(resp.headers) { _, new in new }
+                if resp.error == nil, (200..<300).contains(resp.status) {
+                    keyInfo = XAIAPIParser.parseKeyInfo(resp.body)
+                    if keyInfo?.blocked == true { hadError = true; messages.append("Clé xAI bloquée.") }
+                } else if resp.status == 401 || resp.status == 403 {
+                    hadError = true; messages.append("Clé API xAI refusée (HTTP \(resp.status)).")
+                }
+            }
+            if let url = URL(string: "https://api.x.ai/v1/models") {
+                let resp = await http.get(url: url, headers: auth, timeout: 12)
+                headers.merge(resp.headers) { _, new in new }
+                if resp.error == nil, (200..<300).contains(resp.status), keyInfo == nil {
+                    keyInfo = XAIAPIParser.KeyInfo(name: nil, teamID: nil, blocked: false, remainingUSD: nil, spentUSD: nil, grantedUSD: nil)
+                }
+            }
+        }
+
+        let teamID = settings.xaiTeamID?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? keyInfo?.teamID
+        if let mgmt, !mgmt.isEmpty, let teamID, !teamID.isEmpty,
+           let encodedTeam = teamID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
+           let url = URL(string: "https://management-api.x.ai/v1/billing/teams/\(encodedTeam)/prepaid/balance") {
+            let resp = await http.get(url: url, headers: ["Authorization": "Bearer \(mgmt)", "accept": "application/json"], timeout: 12)
+            if resp.error == nil, (200..<300).contains(resp.status), let parsed = XAIAPIParser.parsePrepaidBalance(resp.body) {
+                prepaid = parsed
+            } else {
+                messages.append("Solde prépayé xAI indisponible (HTTP \(resp.status)).")
+            }
+        }
+
+        if let probe, !probe.isEmpty {
+            let res = await runner.runShell(probe, timeout: 8, currentDirectory: home)
+            if let snap = CustomProbeParser.parse(data: Data(res.stdout.utf8), accountID: ProviderKind.xaiAPI.accountID, provider: .xaiAPI, displayName: ProviderKind.xaiAPI.displayName, now: now, defaultKind: .monthly) {
+                snapshots.append(snap)
+            }
+        }
+
+        if keyInfo != nil || prepaid != nil {
+            var windows: [QuotaWindow] = []
+            let limit = keyInfo?.grantedUSD ?? settings.xaiAPI.monthlyLimit
+            let startOfMonth = ResetCalendar.startOfMonth(containing: now)
+            let resets = settings.xaiAPI.validUntil ?? settings.xaiAPI.resetsAt ?? ResetCalendar.startOfNextMonth(after: now)
+            let duration = max(24 * 3600, resets.timeIntervalSince(startOfMonth))
+
+            if let prepaid {
+                var w = QuotaWindow(kind: .monthly, label: "Prépayé", unit: "USD", resetsAt: resets, validUntil: resets, windowSeconds: duration)
+                w.balance = prepaid.remainingUSD
+                if let limit, limit > 0 { w.limitAmount = limit }
+                if prepaid.owedUSD > 0 {
+                    w.detail = "Dû : \(AIMFormat.amount(prepaid.owedUSD, unit: "USD"))"
+                    w.usedPercent = 100; w.remainingPercent = 0
+                }
+                windows.append(QuotaMath.normalize(w))
+            }
+            if let rpm = RateLimitHeaderParser.requestWindow(headers: headers, now: now) { windows.append(rpm) }
+            if let tpm = RateLimitHeaderParser.tokenWindow(headers: headers, now: now) { windows.append(tpm) }
+
+            snapshots.append(AccountSnapshot(
+                accountID: ProviderKind.xaiAPI.accountID,
+                provider: .xaiAPI,
+                displayName: ProviderKind.xaiAPI.displayName,
+                capturedAt: now,
+                source: AIMSource.xaiAPI,
+                windows: windows,
+                planLabel: keyInfo?.name,
+                note: prepaid != nil ? "Solde prépayé lu via l'API Management xAI." : "Clé xAI active.",
+                launchCLI: "zsh"
+            ))
+        }
+
+        let diag = CollectorDiagnostic(
+            id: "xai-api",
+            name: "API xAI",
+            status: hadError ? .error : (snapshots.isEmpty ? .empty : .ok),
+            snapshotCount: snapshots.count,
+            durationMs: elapsedMs(since: start),
+            message: messages.isEmpty ? "Clé xAI valide." : messages.joined(separator: " "),
+            checkedAt: now
+        )
+        return (snapshots, [diag])
+    }
+
+    private func collectGeminiAPI(settings: AppSettings, secrets: ResolvedSecrets, home: String, now: Date) async -> ([AccountSnapshot], [CollectorDiagnostic]) {
+        let key = secrets.gemini?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let probe = settings.geminiAPI.probeCommand?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (key?.isEmpty == false) || (probe?.isEmpty == false) else { return ([], []) }
+
+        let start = Date()
+        var snapshots: [AccountSnapshot] = []
+        var message = ""
+        var status: DiagnosticStatus = .empty
+
+        if let probe, !probe.isEmpty {
+            let res = await runner.runShell(probe, timeout: 8, currentDirectory: home)
+            if let snap = CustomProbeParser.parse(data: Data(res.stdout.utf8), accountID: ProviderKind.geminiAPI.accountID, provider: .geminiAPI, displayName: ProviderKind.geminiAPI.displayName, now: now, defaultKind: .monthly) {
+                snapshots.append(snap)
+                status = .ok
+                message = "Sonde Gemini API lue."
+            }
+        }
+
+        if let key, !key.isEmpty, let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models") {
+            let resp = await http.get(url: url, headers: ["x-goog-api-key": key, "accept": "application/json"], timeout: 12)
+            if let err = resp.error {
+                status = .error; message = "API Gemini injoignable : \(err)"
+            } else if GeminiAPIParser.isInvalidKey(status: resp.status, body: resp.body) || !(200..<300).contains(resp.status) {
+                status = .error; message = "Clé API Gemini refusée (HTTP \(resp.status))."
+            } else {
+                let count = GeminiAPIParser.generativeModelCount(from: resp.body)
+                var windows: [QuotaWindow] = []
+                if let rpm = RateLimitHeaderParser.requestWindow(headers: resp.headers, now: now) { windows.append(rpm) }
+                if let tpm = RateLimitHeaderParser.tokenWindow(headers: resp.headers, now: now) { windows.append(tpm) }
+                let countText = count.map { "\($0) modèles génératifs" } ?? "modèles disponibles"
+                let tier = GeminiAPIParser.tierLabel(settings.geminiAPITier)
+                snapshots.append(AccountSnapshot(
+                    accountID: ProviderKind.geminiAPI.accountID,
+                    provider: .geminiAPI,
+                    displayName: ProviderKind.geminiAPI.displayName,
+                    capturedAt: now,
+                    source: AIMSource.geminiAPI,
+                    windows: windows,
+                    planLabel: tier,
+                    note: "Clé valide · \(countText). Google AI Studio n'expose pas la conso en API (suivi sur plafond 100 $/mois).",
+                    launchCLI: "gemini"
+                ))
+                status = .ok; message = "Clé valide · \(countText) (\(tier))."
+            }
+        }
+
+        return (snapshots, [CollectorDiagnostic(id: "gemini-api", name: "API Gemini · 100 $/mois", status: status, snapshotCount: snapshots.count, durationMs: elapsedMs(since: start), message: message.isEmpty ? "Vérifiée." : message, checkedAt: now)])
+    }
+
+    private func collectProbes(settings: AppSettings, home: String, now: Date) async -> ([AccountSnapshot], [CollectorDiagnostic]) {
+        var snapshots: [AccountSnapshot] = []
+        var diagnostics: [CollectorDiagnostic] = []
+
+        if let cmd = settings.geminiOpenClaw.probeCommand?.trimmingCharacters(in: .whitespacesAndNewlines), !cmd.isEmpty {
+            let start = Date()
+            let res = await runner.runShell(cmd, timeout: 8, currentDirectory: home)
+            if var snap = CustomProbeParser.parse(
+                data: Data(res.stdout.utf8),
+                accountID: ProviderKind.geminiOpenClaw.accountID,
+                provider: .geminiOpenClaw,
+                displayName: ProviderKind.geminiOpenClaw.displayName,
+                now: now,
+                defaultKind: settings.geminiOpenClaw.windowKind
+            ) {
+                snap.note = settings.geminiOpenClaw.note
+                snapshots.append(snap)
+                diagnostics.append(CollectorDiagnostic(id: "probe-openclaw", name: "Sonde OpenClaw", status: .ok, snapshotCount: 1, durationMs: elapsedMs(since: start), message: "Quota OpenClaw lu.", checkedAt: now))
+            } else {
+                diagnostics.append(CollectorDiagnostic(id: "probe-openclaw", name: "Sonde OpenClaw", status: .error, snapshotCount: 0, durationMs: elapsedMs(since: start), message: "Sonde OpenClaw illisible.", checkedAt: now))
+            }
+        }
+
+        if let cmd = settings.geminiMonthly.probeCommand?.trimmingCharacters(in: .whitespacesAndNewlines), !cmd.isEmpty {
+            let start = Date()
+            let res = await runner.runShell(cmd, timeout: 8, currentDirectory: home)
+            if var snap = CustomProbeParser.parse(
+                data: Data(res.stdout.utf8),
+                accountID: ProviderKind.geminiMonthlyCredits.accountID,
+                provider: .geminiMonthlyCredits,
+                displayName: ProviderKind.geminiMonthlyCredits.displayName,
+                now: now,
+                defaultKind: .monthly
+            ) {
+                snap.note = "Cycle mensuel lu par sonde."
+                snapshots.append(snap)
+                diagnostics.append(CollectorDiagnostic(id: "probe-gemini-monthly", name: "Sonde Crédits Gemini", status: .ok, snapshotCount: 1, durationMs: elapsedMs(since: start), message: "Sonde lue.", checkedAt: now))
+            } else {
+                diagnostics.append(CollectorDiagnostic(id: "probe-gemini-monthly", name: "Sonde Crédits Gemini", status: .error, snapshotCount: 0, durationMs: elapsedMs(since: start), message: "Sonde illisible.", checkedAt: now))
+            }
+        }
+
+        for offer in settings.customOffers {
+            guard let cmd = offer.probeCommand?.trimmingCharacters(in: .whitespacesAndNewlines), !cmd.isEmpty else { continue }
+            let start = Date()
+            let res = await runner.runShell(cmd, timeout: 8, currentDirectory: home)
+            if var snap = CustomProbeParser.parse(data: Data(res.stdout.utf8), accountID: "custom:\(offer.id)", provider: .custom, displayName: offer.name, now: now, defaultKind: offer.windowKind) {
+                snap.launchCLI = offer.launchCLI
+                snap.launchURL = offer.webURL
+                snap.note = offer.note
+                snapshots.append(snap)
+                diagnostics.append(CollectorDiagnostic(id: "probe-custom-\(offer.id)", name: "Sonde · \(offer.name)", status: .ok, snapshotCount: 1, durationMs: elapsedMs(since: start), message: "Sonde lue.", checkedAt: now))
+            } else {
+                diagnostics.append(CollectorDiagnostic(id: "probe-custom-\(offer.id)", name: "Sonde · \(offer.name)", status: .error, snapshotCount: 0, durationMs: elapsedMs(since: start), message: "Sonde illisible.", checkedAt: now))
+            }
+        }
+        return (snapshots, diagnostics)
+    }
+
+    // MARK: - Filesystem Helpers
+
+    private func newestJSONLFiles(in rootPath: String, limit: Int) -> [(String, Date)] {
+        let rootURL = URL(fileURLWithPath: rootPath)
+        guard let enumerator = FileManager.default.enumerator(
+            at: rootURL,
+            includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey],
+            options: [.skipsHiddenFiles, .skipsPackageDescendants]
+        ) else { return [] }
+        var found: [(String, Date)] = []
+        while let url = enumerator.nextObject() as? URL {
+            guard url.pathExtension.lowercased() == "jsonl" else { continue }
+            let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .isRegularFileKey])
+            guard values?.isRegularFile == true else { continue }
+            found.append((url.path, values?.contentModificationDate ?? .distantPast))
+        }
+        return Array(found.sorted { $0.1 > $1.1 }.prefix(limit))
+    }
+
+    private func readTailUTF8(path: String, maxBytes: UInt64) -> String? {
+        guard let handle = FileHandle(forReadingAtPath: path) else { return nil }
+        defer { try? handle.close() }
+        let size = handle.seekToEndOfFile()
+        let start = size > maxBytes ? size - maxBytes : 0
+        handle.seek(toFileOffset: start)
+        let data = handle.readDataToEndOfFile()
+        guard !data.isEmpty else { return nil }
+        var text = String(decoding: data, as: UTF8.self)
+        if start > 0, let newline = text.firstIndex(of: "\n") {
+            text = String(text[text.index(after: newline)...])
+        }
+        return text
+    }
+
+    private func elapsedMs(since start: Date) -> Int {
+        Int((Date().timeIntervalSince(start) * 1000).rounded())
+    }
+}
+
+// MARK: - Manual & Profile Overlay Snapshots
+
+public enum ManualSnapshots {
+    public static func build(settings: AppSettings, home: String, now: Date, existing: [AccountSnapshot]) -> [AccountSnapshot] {
+        var out: [AccountSnapshot] = []
+
+        // Every Anthropic profile gets its 200 $/mois API credits + Essai Claude Duet merged alongside live quotas
+        for profile in settings.anthropicProfiles {
+            let liveWindows = existing.filter { $0.accountID == profile.id }.flatMap(\.windows)
+            let extras = ManualSnapshotBuilder.anthropicProfileExtras(profile: profile, existingWindows: liveWindows, now: now, home: home)
+            if !extras.windows.isEmpty || !extras.validities.isEmpty {
+                out.append(extras)
+            }
+        }
+
+        // Gemini · OpenClaw (always visible if enabled, unless a probe already filled it)
+        if !existing.contains(where: { $0.accountID == ProviderKind.geminiOpenClaw.accountID }),
+           let claw = ManualSnapshotBuilder.openClaw(config: settings.geminiOpenClaw, now: now) {
+            out.append(claw)
+        }
+
+        // API Gemini · 100 $/mois
+        if !hasBudgetSignal(existing, accountID: ProviderKind.geminiAPI.accountID),
+           let geminiAPI = ManualSnapshotBuilder.monthlyBudget(
+            provider: .geminiAPI,
+            label: "API \(Int(settings.geminiAPI.monthlyLimit ?? 100)) $/mois",
+            config: settings.geminiAPI,
+            now: now,
+            note: "Crédits API Gemini (\(GeminiAPIParser.tierLabel(settings.geminiAPITier))). Ajustable avec −10 / +10 ou le crayon."
+           ) {
+            out.append(geminiAPI)
+        }
+
+        // Crédits mensuels Gemini (only if configured)
+        if !hasBudgetSignal(existing, accountID: ProviderKind.geminiMonthlyCredits.accountID),
+           let monthly = ManualSnapshotBuilder.monthlyBudget(
+            provider: .geminiMonthlyCredits,
+            label: "Mensuel",
+            config: settings.geminiMonthly,
+            now: now,
+            note: "Cycle mensuel Google AI Pro / Ultra."
+           ) {
+            out.append(monthly)
+        }
+
+        // API xAI (only if configured)
+        if !hasBudgetSignal(existing, accountID: ProviderKind.xaiAPI.accountID),
+           let xai = ManualSnapshotBuilder.monthlyBudget(
+            provider: .xaiAPI,
+            label: "Mensuel",
+            config: settings.xaiAPI,
+            now: now,
+            note: "Budget API xAI."
+           ) {
+            out.append(xai)
+        }
+
+        for offer in settings.customOffers {
+            let id = "custom:\(offer.id)"
+            if existing.contains(where: { $0.accountID == id && $0.source == AIMSource.probe }) { continue }
+            if let snap = ManualSnapshotBuilder.customOffer(offer, now: now) {
+                out.append(snap)
+            }
+        }
+        return out
+    }
+
+    private static func hasBudgetSignal(_ snapshots: [AccountSnapshot], accountID: String) -> Bool {
+        snapshots.contains { snap in
+            snap.accountID == accountID && snap.windows.contains { w in
+                (w.kind == .monthly || w.kind == .balance) && (w.usedPercent != nil || w.balance != nil || w.usedAmount != nil)
+            }
+        }
+    }
+}
+
+private extension String {
+    var nilIfEmpty: String? {
+        let trimmed = trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+}

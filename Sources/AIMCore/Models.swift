@@ -1,0 +1,1514 @@
+import Foundation
+
+public enum AIMVersion {
+    public static let current = "3.0.0"
+    public static let keychainService = "com.aim.monitor"
+}
+
+// MARK: - Providers & Profiles
+
+public enum ProviderKind: String, Codable, CaseIterable, Sendable {
+    // Anthropic (supports multiple named profiles: claude, claude-work, …)
+    case claudeProfile
+    case claudeDuet
+    case anthropicAPI
+
+    // Google & Gemini family
+    case antigravityGemini
+    case antigravityClaude
+    case geminiWeb
+    case geminiOpenClaw
+    case geminiCLI
+    case geminiMonthlyCredits
+    case geminiAPI
+
+    // OpenAI
+    case chatgptCodex
+
+    // xAI & Grok
+    case grok
+    case grokExternal
+    case xaiAPI
+
+    // Other
+    case cursor
+    case custom
+
+    public var accountID: String {
+        switch self {
+        case .claudeProfile: return "claude"
+        case .claudeDuet: return "claude-duet"
+        case .anthropicAPI: return "anthropic-api"
+        case .antigravityGemini: return "antigravity-gemini"
+        case .antigravityClaude: return "antigravity-claude"
+        case .geminiWeb: return "gemini-web"
+        case .geminiOpenClaw: return "gemini-openclaw"
+        case .geminiCLI: return "gemini-cli"
+        case .geminiMonthlyCredits: return "gemini-monthly-credits"
+        case .geminiAPI: return "gemini-api"
+        case .chatgptCodex: return "chatgpt-codex"
+        case .grok: return "grok"
+        case .grokExternal: return "grok-external"
+        case .xaiAPI: return "xai-api"
+        case .cursor: return "cursor"
+        case .custom: return "custom"
+        }
+    }
+
+    public var displayName: String {
+        switch self {
+        case .claudeProfile: return "Claude"
+        case .claudeDuet: return "Claude Duet"
+        case .anthropicAPI: return "API Anthropic"
+        case .antigravityGemini: return "Antigravity · Gemini"
+        case .antigravityClaude: return "Antigravity · Claude / GPT"
+        case .geminiWeb: return "Gemini Web"
+        case .geminiOpenClaw: return "Gemini · OpenClaw"
+        case .geminiCLI: return "Gemini CLI"
+        case .geminiMonthlyCredits: return "Crédits mensuels Gemini"
+        case .geminiAPI: return "API Gemini · 100 $/mois"
+        case .chatgptCodex: return "ChatGPT / Codex"
+        case .grok: return "Grok / Grok Build"
+        case .grokExternal: return "Grok · Pay-as-you-go"
+        case .xaiAPI: return "API xAI"
+        case .cursor: return "Cursor"
+        case .custom: return "Offre perso"
+        }
+    }
+
+    public var subtitle: String {
+        switch self {
+        case .claudeProfile: return "Abonnement Claude & Claude Code"
+        case .claudeDuet: return "Essai complémentaire Claude Duet"
+        case .anthropicAPI: return "Crédits API Anthropic (200 $/mois)"
+        case .antigravityGemini: return "Modèles Gemini via Antigravity (agy)"
+        case .antigravityClaude: return "Claude Opus & Sonnet inclus dans Antigravity"
+        case .geminiWeb: return "Application web Gemini (5 h & Hebdo)"
+        case .geminiOpenClaw: return "Quota Gemini dédié OpenClaw"
+        case .geminiCLI: return "Quota Gemini en ligne de commande"
+        case .geminiMonthlyCredits: return "Crédits mensuels Google AI Pro / Ultra"
+        case .geminiAPI: return "Google AI Studio (100 $/mois · GEMINI_API_KEY)"
+        case .chatgptCodex: return "Abonnement ChatGPT & Codex CLI"
+        case .grok: return "Forfait hebdomadaire Grok / Grok Build"
+        case .grokExternal: return "Modèles externes et pay-as-you-go"
+        case .xaiAPI: return "Clé API xAI (hors forfait Grok)"
+        case .cursor: return "Abonnement Cursor"
+        case .custom: return "Offre configurée manuellement ou par sonde"
+        }
+    }
+
+    public var sectionTitle: String {
+        switch self {
+        case .claudeProfile, .claudeDuet, .anthropicAPI:
+            return "Anthropic"
+        case .antigravityGemini, .antigravityClaude, .geminiWeb, .geminiOpenClaw, .geminiCLI, .geminiMonthlyCredits, .geminiAPI:
+            return "Google & Gemini"
+        case .chatgptCodex:
+            return "OpenAI"
+        case .grok, .grokExternal, .xaiAPI:
+            return "xAI & Grok"
+        case .cursor:
+            return "Autres outils"
+        case .custom:
+            return "Offres personnalisées"
+        }
+    }
+
+    public var symbolName: String {
+        switch self {
+        case .claudeProfile, .claudeDuet, .anthropicAPI:
+            return "cpu"
+        case .antigravityGemini, .geminiWeb, .geminiCLI, .geminiMonthlyCredits, .geminiAPI:
+            return "sparkles"
+        case .antigravityClaude:
+            return "cpu.fill"
+        case .geminiOpenClaw:
+            return "flame"
+        case .chatgptCodex:
+            return "terminal"
+        case .grok, .grokExternal, .xaiAPI:
+            return "bolt.horizontal.circle"
+        case .cursor:
+            return "cursorarrow.rays"
+        case .custom:
+            return "slider.horizontal.3"
+        }
+    }
+
+    public var defaultLaunchCLI: String? {
+        switch self {
+        case .claudeProfile: return "claude"
+        case .antigravityGemini, .antigravityClaude: return "agy"
+        case .chatgptCodex: return "codex"
+        case .grok, .grokExternal: return "grok"
+        case .geminiCLI, .geminiAPI: return "gemini"
+        case .xaiAPI: return "zsh"
+        case .cursor: return "cursor"
+        case .claudeDuet, .anthropicAPI, .geminiWeb, .geminiOpenClaw, .geminiMonthlyCredits, .custom: return nil
+        }
+    }
+
+    public var defaultLaunchURL: String? {
+        switch self {
+        case .claudeDuet: return "https://claude.ai/new"
+        case .anthropicAPI: return "https://console.anthropic.com/settings/billing"
+        case .geminiWeb, .geminiMonthlyCredits, .geminiOpenClaw: return "https://gemini.google.com/app"
+        default: return nil
+        }
+    }
+
+    public static var sectionOrder: [String] {
+        ["Anthropic", "Google & Gemini", "OpenAI", "xAI & Grok", "Autres outils", "Offres personnalisées"]
+    }
+
+    public static var quietCatalogOrder: [ProviderKind] {
+        [.geminiCLI, .geminiMonthlyCredits, .xaiAPI]
+    }
+}
+
+public enum WindowKind: String, Codable, CaseIterable, Sendable {
+    case session
+    case daily
+    case weekly
+    case scopedWeekly
+    case monthly
+    case trial
+    case rateLimit
+    case balance
+    case other
+
+    public var defaultLabel: String {
+        switch self {
+        case .session: return "5 h"
+        case .daily: return "24 h"
+        case .weekly: return "Hebdo"
+        case .scopedWeekly: return "Fable"
+        case .monthly: return "Mensuel"
+        case .trial: return "Essai Duet"
+        case .rateLimit: return "Débit RPM"
+        case .balance: return "Crédits"
+        case .other: return "Fenêtre"
+        }
+    }
+
+    public var defaultDuration: TimeInterval? {
+        switch self {
+        case .session: return 5 * 3600
+        case .daily: return 24 * 3600
+        case .weekly, .scopedWeekly: return 7 * 24 * 3600
+        case .monthly: return 30 * 24 * 3600
+        case .trial: return 30 * 24 * 3600
+        case .rateLimit: return 60
+        case .balance, .other: return nil
+        }
+    }
+
+    public var sortRank: Int {
+        switch self {
+        case .session: return 0
+        case .daily: return 1
+        case .weekly: return 2
+        case .scopedWeekly: return 3
+        case .monthly: return 4
+        case .trial: return 5
+        case .rateLimit: return 6
+        case .balance: return 7
+        case .other: return 8
+        }
+    }
+}
+
+public enum ValidityKind: String, Codable, Sendable {
+    case trialExpiry
+    case creditRenewal
+    case resetCreditExpiry
+    case subscriptionRenewal
+    case quotaReset
+
+    public var label: String {
+        switch self {
+        case .trialExpiry: return "Fin d'essai"
+        case .creditRenewal: return "Validité crédits"
+        case .resetCreditExpiry: return "Crédit de reset"
+        case .subscriptionRenewal: return "Renouvellement"
+        case .quotaReset: return "Reset quota"
+        }
+    }
+
+    public var symbolName: String {
+        switch self {
+        case .trialExpiry: return "hourglass"
+        case .creditRenewal: return "dollarsign.circle"
+        case .resetCreditExpiry: return "arrow.counterclockwise.circle"
+        case .subscriptionRenewal: return "calendar.badge.clock"
+        case .quotaReset: return "clock.arrow.circlepath"
+        }
+    }
+}
+
+public struct ValidityNotice: Equatable, Sendable, Identifiable {
+    public var id: String
+    public var accountID: String
+    public var accountName: String
+    public var title: String
+    public var kind: ValidityKind
+    public var date: Date
+    public var remainingSummary: String?
+    public var isEstimated: Bool
+
+    public init(
+        id: String,
+        accountID: String,
+        accountName: String,
+        title: String,
+        kind: ValidityKind,
+        date: Date,
+        remainingSummary: String? = nil,
+        isEstimated: Bool = false
+    ) {
+        self.id = id
+        self.accountID = accountID
+        self.accountName = accountName
+        self.title = title
+        self.kind = kind
+        self.date = date
+        self.remainingSummary = remainingSummary
+        self.isEstimated = isEstimated
+    }
+}
+
+public struct QuotaWindow: Equatable, Sendable {
+    public var kind: WindowKind
+    public var label: String
+    public var usedPercent: Double?
+    public var remainingPercent: Double?
+    public var usedAmount: Double?
+    public var limitAmount: Double?
+    public var unit: String?
+    public var resetsAt: Date?
+    public var validUntil: Date?
+    public var windowSeconds: TimeInterval?
+    public var balance: Double?
+    public var detail: String?
+
+    public init(
+        kind: WindowKind,
+        label: String? = nil,
+        usedPercent: Double? = nil,
+        remainingPercent: Double? = nil,
+        usedAmount: Double? = nil,
+        limitAmount: Double? = nil,
+        unit: String? = nil,
+        resetsAt: Date? = nil,
+        validUntil: Date? = nil,
+        windowSeconds: TimeInterval? = nil,
+        balance: Double? = nil,
+        detail: String? = nil
+    ) {
+        self.kind = kind
+        self.label = label ?? kind.defaultLabel
+        self.usedPercent = usedPercent
+        self.remainingPercent = remainingPercent
+        self.usedAmount = usedAmount
+        self.limitAmount = limitAmount
+        self.unit = unit
+        self.resetsAt = resetsAt
+        self.validUntil = validUntil
+        self.windowSeconds = windowSeconds
+        self.balance = balance
+        self.detail = detail
+    }
+}
+
+public struct AccountSnapshot: Equatable, Sendable {
+    public var accountID: String
+    public var provider: ProviderKind
+    public var displayName: String
+    public var capturedAt: Date
+    public var source: String
+    public var windows: [QuotaWindow]
+    public var validities: [ValidityNotice]
+    public var planLabel: String?
+    public var accountEmail: String?
+    public var note: String?
+    public var launchCLI: String?
+    public var launchURL: String?
+    public var launchEnvOverrides: [String: String]
+
+    public init(
+        accountID: String,
+        provider: ProviderKind,
+        displayName: String,
+        capturedAt: Date,
+        source: String,
+        windows: [QuotaWindow],
+        validities: [ValidityNotice] = [],
+        planLabel: String? = nil,
+        accountEmail: String? = nil,
+        note: String? = nil,
+        launchCLI: String? = nil,
+        launchURL: String? = nil,
+        launchEnvOverrides: [String: String] = [:]
+    ) {
+        self.accountID = accountID
+        self.provider = provider
+        self.displayName = displayName
+        self.capturedAt = capturedAt
+        self.source = source
+        self.windows = windows
+        self.validities = validities
+        self.planLabel = planLabel
+        self.accountEmail = accountEmail
+        self.note = note
+        self.launchCLI = launchCLI
+        self.launchURL = launchURL
+        self.launchEnvOverrides = launchEnvOverrides
+    }
+}
+
+// MARK: - Settings & Profile Configuration
+
+public enum TerminalApp: String, Codable, CaseIterable, Sendable {
+    case terminal
+    case iterm2
+    case ghostty
+
+    public var title: String {
+        switch self {
+        case .terminal: return "Terminal"
+        case .iterm2: return "iTerm2"
+        case .ghostty: return "Ghostty"
+        }
+    }
+}
+
+public enum AppearanceMode: String, Codable, CaseIterable, Sendable {
+    case system
+    case dark
+    case light
+
+    public var title: String {
+        switch self {
+        case .system: return "Système"
+        case .dark: return "Sombre"
+        case .light: return "Clair"
+        }
+    }
+}
+
+public enum ManualBudgetMode: String, Codable, CaseIterable, Sendable {
+    case balance
+    case spend
+
+    public var title: String {
+        switch self {
+        case .balance: return "Par solde restant"
+        case .spend: return "Par dépense cumulée"
+        }
+    }
+}
+
+public struct ManualBudgetConfig: Codable, Equatable, Sendable {
+    public var monthlyLimit: Double?
+    public var mode: ManualBudgetMode
+    public var manualBalance: Double?
+    public var manualSpend: Double?
+    public var unit: String
+    public var resetsAt: Date?
+    public var dateGranted: Date?
+    public var validUntil: Date?
+    public var purchasedBalanceUSD: Double?
+    public var probeCommand: String?
+
+    public init(
+        monthlyLimit: Double? = nil,
+        mode: ManualBudgetMode = .balance,
+        manualBalance: Double? = nil,
+        manualSpend: Double? = nil,
+        unit: String = "USD",
+        resetsAt: Date? = nil,
+        dateGranted: Date? = nil,
+        validUntil: Date? = nil,
+        purchasedBalanceUSD: Double? = nil,
+        probeCommand: String? = nil
+    ) {
+        self.monthlyLimit = monthlyLimit
+        self.mode = mode
+        self.manualBalance = manualBalance
+        self.manualSpend = manualSpend
+        self.unit = unit
+        self.resetsAt = resetsAt
+        self.dateGranted = dateGranted
+        self.validUntil = validUntil
+        self.purchasedBalanceUSD = purchasedBalanceUSD
+        self.probeCommand = probeCommand
+    }
+
+    public var hasManualNumbers: Bool {
+        monthlyLimit != nil || manualBalance != nil || manualSpend != nil
+    }
+
+    public mutating func adjustRemaining(by delta: Double) {
+        mode = .balance
+        let base = manualBalance ?? monthlyLimit ?? 0
+        var next = base + delta
+        if let cap = monthlyLimit, cap > 0 {
+            next = min(cap, next)
+        }
+        manualBalance = max(0, next)
+    }
+}
+
+public struct DuetTrialConfig: Codable, Equatable, Sendable {
+    public var enabled: Bool
+    public var usedPercent: Double?
+    public var validUntil: Date?
+    public var resetsAt: Date?
+    public var note: String?
+    public var probeCommand: String?
+
+    public init(
+        enabled: Bool = true,
+        usedPercent: Double? = 0,
+        validUntil: Date? = nil,
+        resetsAt: Date? = nil,
+        note: String? = nil,
+        probeCommand: String? = nil
+    ) {
+        self.enabled = enabled
+        self.usedPercent = usedPercent
+        self.validUntil = validUntil
+        self.resetsAt = resetsAt
+        self.note = note
+        self.probeCommand = probeCommand
+    }
+}
+
+public struct AnthropicProfileConfig: Codable, Equatable, Sendable, Identifiable {
+    public var id: String                   // "claude", "claude-work"
+    public var displayName: String          // "claude", "claude-work"
+    public var organizationName: String?    // Console organization name, used to match billing data
+    public var configDir: String            // "~/.claude", "~/.claude-work"
+    public var emailHint: String?           // optional display hint
+    public var codexBarSource: String       // "web" or "cli"
+    public var usesClaudePlatformWeb: Bool  // legacy flag; claudeplatform now matches org automatically
+    public var apiBudget: ManualBudgetConfig
+    public var duetTrial: DuetTrialConfig
+    public var subscriptionValidUntil: Date?
+
+    public var resolvedOrganizationName: String {
+        if let org = organizationName?.trimmingCharacters(in: .whitespacesAndNewlines), !org.isEmpty {
+            return org
+        }
+        return displayName
+    }
+
+    public var adminSecretAccount: SecretAccount {
+        SecretAccount.anthropicAdmin(profileID: id)
+    }
+
+    public init(
+        id: String,
+        displayName: String,
+        organizationName: String? = nil,
+        configDir: String,
+        emailHint: String? = nil,
+        codexBarSource: String = "cli",
+        usesClaudePlatformWeb: Bool = false,
+        apiBudget: ManualBudgetConfig = ManualBudgetConfig(monthlyLimit: 200, mode: .balance, manualBalance: 200, unit: "USD"),
+        duetTrial: DuetTrialConfig = DuetTrialConfig(enabled: true, usedPercent: 0),
+        subscriptionValidUntil: Date? = nil
+    ) {
+        self.id = id
+        self.displayName = displayName
+        self.organizationName = organizationName
+        self.configDir = configDir
+        self.emailHint = emailHint
+        self.codexBarSource = codexBarSource
+        self.usesClaudePlatformWeb = usesClaudePlatformWeb
+        self.apiBudget = apiBudget
+        self.duetTrial = duetTrial
+        self.subscriptionValidUntil = subscriptionValidUntil
+    }
+
+    /// A single profile on the stock `~/.claude` directory. Extra accounts are added in Settings.
+    public static var defaultProfiles: [AnthropicProfileConfig] {
+        [
+            AnthropicProfileConfig(
+                id: "claude",
+                displayName: "claude",
+                configDir: "~/.claude",
+                codexBarSource: "web",
+                usesClaudePlatformWeb: true,
+                apiBudget: ManualBudgetConfig(monthlyLimit: 200, mode: .spend, manualSpend: nil, unit: "USD"),
+                duetTrial: DuetTrialConfig(enabled: true, usedPercent: 0)
+            )
+        ]
+    }
+
+    /// Builds a profile for an extra Claude Code config directory (`claude-work` -> `~/.claude-work`).
+    public static func makeProfile(id rawID: String, organizationName: String?, configDir: String?) -> AnthropicProfileConfig? {
+        let id = rawID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !id.isEmpty, id.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }) else { return nil }
+        let dir = configDir?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let org = organizationName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return AnthropicProfileConfig(
+            id: id,
+            displayName: id,
+            organizationName: (org?.isEmpty == false) ? org : nil,
+            configDir: (dir?.isEmpty == false) ? dir! : "~/.\(id)",
+            codexBarSource: "cli",
+            usesClaudePlatformWeb: false
+        )
+    }
+}
+
+public struct OpenClawQuotaConfig: Codable, Equatable, Sendable {
+    public var enabled: Bool
+    public var usedPercent: Double?
+    public var windowKind: WindowKind
+    public var resetsAt: Date?
+    public var validUntil: Date?
+    public var note: String?
+    public var probeCommand: String?
+
+    public init(
+        enabled: Bool = true,
+        usedPercent: Double? = nil,
+        windowKind: WindowKind = .daily,
+        resetsAt: Date? = nil,
+        validUntil: Date? = nil,
+        note: String? = "Quota Gemini OpenClaw (suivi séparé d'Antigravity et Web)",
+        probeCommand: String? = nil
+    ) {
+        self.enabled = enabled
+        self.usedPercent = usedPercent
+        self.windowKind = windowKind
+        self.resetsAt = resetsAt
+        self.validUntil = validUntil
+        self.note = note
+        self.probeCommand = probeCommand
+    }
+}
+
+public struct CustomOffer: Codable, Equatable, Sendable, Identifiable {
+    public var id: String
+    public var name: String
+    public var usedPercent: Double?
+    public var windowKind: WindowKind
+    public var resetsAt: Date?
+    public var validUntil: Date?
+    public var probeCommand: String?
+    public var launchCLI: String?
+    public var webURL: String?
+    public var note: String?
+
+    public init(
+        id: String = UUID().uuidString,
+        name: String,
+        usedPercent: Double? = nil,
+        windowKind: WindowKind = .weekly,
+        resetsAt: Date? = nil,
+        validUntil: Date? = nil,
+        probeCommand: String? = nil,
+        launchCLI: String? = nil,
+        webURL: String? = nil,
+        note: String? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.usedPercent = usedPercent
+        self.windowKind = windowKind
+        self.resetsAt = resetsAt
+        self.validUntil = validUntil
+        self.probeCommand = probeCommand
+        self.launchCLI = launchCLI
+        self.webURL = webURL
+        self.note = note
+    }
+}
+
+public struct AppSettings: Codable, Equatable, Sendable {
+    public var appearance: AppearanceMode
+    public var demoMode: Bool
+    public var autoDemoFallback: Bool
+    public var showIdentity: Bool
+    public var refreshMinutes: Int
+    public var terminal: TerminalApp
+    public var passAPIKeyToSession: Bool
+    public var grokSharesXWeeklyPool: Bool
+    public var projectRoots: [String]
+    public var includeGitHubIssues: Bool
+    public var underUsedMinElapsed: Double
+    public var underUsedMinSurplus: Double
+    public var rollingDays: Int
+
+    // Passive-mode & opportunity notifications
+    public var enableOpportunityNotifications: Bool
+    public var expiryWarningDays: Int
+
+    // Multi-account Anthropic + Gemini family + xAI
+    public var anthropicProfiles: [AnthropicProfileConfig]
+    public var geminiOpenClaw: OpenClawQuotaConfig
+    public var geminiMonthly: ManualBudgetConfig
+    public var geminiAPI: ManualBudgetConfig
+    public var geminiAPITier: String
+    public var xaiAPI: ManualBudgetConfig
+    public var xaiTeamID: String?
+    public var customOffers: [CustomOffer]
+
+    // API key metadata directory (hints only, never raw secrets) & local `.env` org assignments
+    public var manualAPIKeys: [APIKeyRecord]
+    public var localKeyAssignments: [String: String]
+
+    /// Folder of `.env` files read for key hints; its `env` file is also a fallback secret source.
+    public var envDirectory: String
+
+    public static var `default`: AppSettings {
+        AppSettings(
+            appearance: .dark,
+            demoMode: false,
+            autoDemoFallback: true,
+            showIdentity: true,
+            refreshMinutes: 10,
+            terminal: .iterm2,
+            passAPIKeyToSession: true,
+            grokSharesXWeeklyPool: false,
+            projectRoots: ["~/Coding"],
+            includeGitHubIssues: false,
+            underUsedMinElapsed: 20,
+            underUsedMinSurplus: 15,
+            rollingDays: 7,
+            enableOpportunityNotifications: true,
+            expiryWarningDays: 5,
+            anthropicProfiles: AnthropicProfileConfig.defaultProfiles,
+            geminiOpenClaw: OpenClawQuotaConfig(),
+            geminiMonthly: ManualBudgetConfig(unit: "crédits"),
+            geminiAPI: ManualBudgetConfig(monthlyLimit: 100, mode: .balance, manualBalance: 100, unit: "USD"),
+            geminiAPITier: "paid",
+            xaiAPI: ManualBudgetConfig(unit: "USD"),
+            xaiTeamID: nil,
+            customOffers: [],
+            manualAPIKeys: [],
+            localKeyAssignments: [:],
+            envDirectory: "~/.config/aim"
+        )
+    }
+
+    public init(
+        appearance: AppearanceMode = .dark,
+        demoMode: Bool = false,
+        autoDemoFallback: Bool = true,
+        showIdentity: Bool = true,
+        refreshMinutes: Int = 10,
+        terminal: TerminalApp = .iterm2,
+        passAPIKeyToSession: Bool = true,
+        grokSharesXWeeklyPool: Bool = false,
+        projectRoots: [String] = ["~/Coding"],
+        includeGitHubIssues: Bool = false,
+        underUsedMinElapsed: Double = 20,
+        underUsedMinSurplus: Double = 15,
+        rollingDays: Int = 7,
+        enableOpportunityNotifications: Bool = true,
+        expiryWarningDays: Int = 5,
+        anthropicProfiles: [AnthropicProfileConfig] = AnthropicProfileConfig.defaultProfiles,
+        geminiOpenClaw: OpenClawQuotaConfig = OpenClawQuotaConfig(),
+        geminiMonthly: ManualBudgetConfig = ManualBudgetConfig(unit: "crédits"),
+        geminiAPI: ManualBudgetConfig = ManualBudgetConfig(monthlyLimit: 100, mode: .balance, manualBalance: 100, unit: "USD"),
+        geminiAPITier: String = "paid",
+        xaiAPI: ManualBudgetConfig = ManualBudgetConfig(unit: "USD"),
+        xaiTeamID: String? = nil,
+        customOffers: [CustomOffer] = [],
+        manualAPIKeys: [APIKeyRecord] = [],
+        localKeyAssignments: [String: String] = [:],
+        envDirectory: String = "~/.config/aim"
+    ) {
+        self.appearance = appearance
+        self.demoMode = demoMode
+        self.autoDemoFallback = autoDemoFallback
+        self.showIdentity = showIdentity
+        self.refreshMinutes = refreshMinutes
+        self.terminal = terminal
+        self.passAPIKeyToSession = passAPIKeyToSession
+        self.grokSharesXWeeklyPool = grokSharesXWeeklyPool
+        self.projectRoots = projectRoots
+        self.includeGitHubIssues = includeGitHubIssues
+        self.underUsedMinElapsed = underUsedMinElapsed
+        self.underUsedMinSurplus = underUsedMinSurplus
+        self.rollingDays = rollingDays
+        self.enableOpportunityNotifications = enableOpportunityNotifications
+        self.expiryWarningDays = expiryWarningDays
+        self.anthropicProfiles = anthropicProfiles
+        self.geminiOpenClaw = geminiOpenClaw
+        self.geminiMonthly = geminiMonthly
+        self.geminiAPI = geminiAPI
+        self.geminiAPITier = geminiAPITier
+        self.xaiAPI = xaiAPI
+        self.xaiTeamID = xaiTeamID
+        self.customOffers = customOffers
+        self.manualAPIKeys = manualAPIKeys
+        self.localKeyAssignments = localKeyAssignments
+        self.envDirectory = envDirectory
+    }
+
+    public func expandedEnvDirectory(home: String) -> String {
+        let trimmed = envDirectory.trimmingCharacters(in: .whitespacesAndNewlines)
+        let dir = trimmed.isEmpty ? "~/.config/aim" : trimmed
+        if dir == "~" { return home }
+        if dir.hasPrefix("~/") { return (home as NSString).appendingPathComponent(String(dir.dropFirst(2))) }
+        return dir
+    }
+
+    public func sharedEnvFilePath(home: String) -> String {
+        (expandedEnvDirectory(home: home) as NSString).appendingPathComponent("env")
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case appearance, demoMode, autoDemoFallback, showIdentity, refreshMinutes
+        case terminal, passAPIKeyToSession, grokSharesXWeeklyPool
+        case projectRoots, includeGitHubIssues
+        case underUsedMinElapsed, underUsedMinSurplus, rollingDays
+        case enableOpportunityNotifications, expiryWarningDays
+        case anthropicProfiles, geminiOpenClaw, geminiMonthly, geminiAPI, geminiAPITier
+        case xaiAPI, xaiTeamID, customOffers, manualAPIKeys, localKeyAssignments
+        case envDirectory
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = AppSettings.default
+        appearance = try c.decodeIfPresent(AppearanceMode.self, forKey: .appearance) ?? d.appearance
+        demoMode = try c.decodeIfPresent(Bool.self, forKey: .demoMode) ?? d.demoMode
+        autoDemoFallback = try c.decodeIfPresent(Bool.self, forKey: .autoDemoFallback) ?? d.autoDemoFallback
+        showIdentity = try c.decodeIfPresent(Bool.self, forKey: .showIdentity) ?? d.showIdentity
+        refreshMinutes = try c.decodeIfPresent(Int.self, forKey: .refreshMinutes) ?? d.refreshMinutes
+        terminal = try c.decodeIfPresent(TerminalApp.self, forKey: .terminal) ?? d.terminal
+        passAPIKeyToSession = try c.decodeIfPresent(Bool.self, forKey: .passAPIKeyToSession) ?? d.passAPIKeyToSession
+        grokSharesXWeeklyPool = try c.decodeIfPresent(Bool.self, forKey: .grokSharesXWeeklyPool) ?? d.grokSharesXWeeklyPool
+        projectRoots = try c.decodeIfPresent([String].self, forKey: .projectRoots) ?? d.projectRoots
+        includeGitHubIssues = try c.decodeIfPresent(Bool.self, forKey: .includeGitHubIssues) ?? d.includeGitHubIssues
+        underUsedMinElapsed = try c.decodeIfPresent(Double.self, forKey: .underUsedMinElapsed) ?? d.underUsedMinElapsed
+        underUsedMinSurplus = try c.decodeIfPresent(Double.self, forKey: .underUsedMinSurplus) ?? d.underUsedMinSurplus
+        rollingDays = try c.decodeIfPresent(Int.self, forKey: .rollingDays) ?? d.rollingDays
+        enableOpportunityNotifications = try c.decodeIfPresent(Bool.self, forKey: .enableOpportunityNotifications) ?? d.enableOpportunityNotifications
+        expiryWarningDays = try c.decodeIfPresent(Int.self, forKey: .expiryWarningDays) ?? d.expiryWarningDays
+        anthropicProfiles = try c.decodeIfPresent([AnthropicProfileConfig].self, forKey: .anthropicProfiles) ?? d.anthropicProfiles
+        geminiOpenClaw = try c.decodeIfPresent(OpenClawQuotaConfig.self, forKey: .geminiOpenClaw) ?? d.geminiOpenClaw
+        geminiMonthly = try c.decodeIfPresent(ManualBudgetConfig.self, forKey: .geminiMonthly) ?? d.geminiMonthly
+        geminiAPI = try c.decodeIfPresent(ManualBudgetConfig.self, forKey: .geminiAPI) ?? d.geminiAPI
+        geminiAPITier = try c.decodeIfPresent(String.self, forKey: .geminiAPITier) ?? d.geminiAPITier
+        xaiAPI = try c.decodeIfPresent(ManualBudgetConfig.self, forKey: .xaiAPI) ?? d.xaiAPI
+        xaiTeamID = try c.decodeIfPresent(String.self, forKey: .xaiTeamID)
+        customOffers = try c.decodeIfPresent([CustomOffer].self, forKey: .customOffers) ?? []
+        manualAPIKeys = try c.decodeIfPresent([APIKeyRecord].self, forKey: .manualAPIKeys) ?? []
+        localKeyAssignments = try c.decodeIfPresent([String: String].self, forKey: .localKeyAssignments) ?? [:]
+        envDirectory = try c.decodeIfPresent(String.self, forKey: .envDirectory) ?? d.envDirectory
+    }
+}
+
+// MARK: - Computed Metrics & Reports
+
+public enum QuotaHealth: String, Codable, Comparable, Sendable {
+    case silent
+    case surplus
+    case healthy
+    case moderate
+    case warm
+    case critical
+
+    private var severity: Int {
+        switch self {
+        case .silent: return 0
+        case .surplus: return 1
+        case .healthy: return 2
+        case .moderate: return 3
+        case .warm: return 4
+        case .critical: return 5
+        }
+    }
+
+    public static func < (lhs: QuotaHealth, rhs: QuotaHealth) -> Bool {
+        lhs.severity < rhs.severity
+    }
+
+    public static func evaluate(usedPercent: Double?, underUsed: Bool, hasSignal: Bool) -> QuotaHealth {
+        guard hasSignal, let usedPercent else { return .silent }
+        if usedPercent >= 90 { return .critical }
+        if underUsed { return .surplus }
+        if usedPercent >= 75 { return .warm }
+        if usedPercent >= 50 { return .moderate }
+        return .healthy
+    }
+}
+
+public struct WindowMetrics: Equatable, Sendable, Identifiable {
+    public var id: String { kind.rawValue + "|" + label }
+    public var kind: WindowKind
+    public var label: String
+    public var hasSignal: Bool
+    public var usedPercent: Double?
+    public var remainingPercent: Double?
+    public var elapsedPercent: Double?
+    public var surplusPercent: Double?
+    public var paceRatio: Double?
+    public var isUnderUsed: Bool
+    public var isExpired: Bool
+    public var resetsAt: Date?
+    public var validUntil: Date?
+    public var windowSeconds: TimeInterval?
+    public var balanceText: String?
+    public var detail: String?
+    public var summaryLine: String?
+    public var health: QuotaHealth
+
+    public init(
+        kind: WindowKind,
+        label: String,
+        hasSignal: Bool,
+        usedPercent: Double?,
+        remainingPercent: Double?,
+        elapsedPercent: Double?,
+        surplusPercent: Double?,
+        paceRatio: Double?,
+        isUnderUsed: Bool,
+        isExpired: Bool,
+        resetsAt: Date?,
+        validUntil: Date? = nil,
+        windowSeconds: TimeInterval?,
+        balanceText: String?,
+        detail: String?,
+        summaryLine: String?,
+        health: QuotaHealth
+    ) {
+        self.kind = kind
+        self.label = label
+        self.hasSignal = hasSignal
+        self.usedPercent = usedPercent
+        self.remainingPercent = remainingPercent
+        self.elapsedPercent = elapsedPercent
+        self.surplusPercent = surplusPercent
+        self.paceRatio = paceRatio
+        self.isUnderUsed = isUnderUsed
+        self.isExpired = isExpired
+        self.resetsAt = resetsAt
+        self.validUntil = validUntil
+        self.windowSeconds = windowSeconds
+        self.balanceText = balanceText
+        self.detail = detail
+        self.summaryLine = summaryLine
+        self.health = health
+    }
+}
+
+public struct RollingStats: Equatable, Sendable {
+    public var configuredDays: Int
+    public var observedDays: Double
+    public var sampleCount: Int
+    public var totalConsumedPercent: Double
+    public var averageDailyPercent: Double
+    public var paceRatio: Double?
+    public var summary: String
+
+    public init(
+        configuredDays: Int,
+        observedDays: Double,
+        sampleCount: Int,
+        totalConsumedPercent: Double,
+        averageDailyPercent: Double,
+        paceRatio: Double?,
+        summary: String
+    ) {
+        self.configuredDays = configuredDays
+        self.observedDays = observedDays
+        self.sampleCount = sampleCount
+        self.totalConsumedPercent = totalConsumedPercent
+        self.averageDailyPercent = averageDailyPercent
+        self.paceRatio = paceRatio
+        self.summary = summary
+    }
+}
+
+public struct UsageSample: Equatable, Sendable, Identifiable {
+    public var id: String { "\(accountID)|\(windowKind.rawValue)|\(label)|\(Int(capturedAt.timeIntervalSince1970))" }
+    public var accountID: String
+    public var windowKind: WindowKind
+    public var label: String
+    public var capturedAt: Date
+    public var usedPercent: Double
+    public var usedAmount: Double?
+    public var resetsAt: Date?
+
+    public init(
+        accountID: String,
+        windowKind: WindowKind,
+        label: String,
+        capturedAt: Date,
+        usedPercent: Double,
+        usedAmount: Double? = nil,
+        resetsAt: Date? = nil
+    ) {
+        self.accountID = accountID
+        self.windowKind = windowKind
+        self.label = label
+        self.capturedAt = capturedAt
+        self.usedPercent = usedPercent
+        self.usedAmount = usedAmount
+        self.resetsAt = resetsAt
+    }
+}
+
+public struct AccountReport: Equatable, Sendable, Identifiable {
+    public var id: String { accountID }
+    public var accountID: String
+    public var profileID: String?
+    public var provider: ProviderKind
+    public var displayName: String
+    public var subtitle: String
+    public var sectionTitle: String
+    public var hasSignal: Bool
+    public var isStale: Bool
+    public var capturedAt: Date?
+    public var source: String
+    public var sourceLabel: String
+    public var planLabel: String?
+    public var accountEmail: String?
+    public var note: String?
+    public var sharesPoolID: String?
+    public var windows: [WindowMetrics]
+    public var validities: [ValidityNotice]
+    public var headline: WindowMetrics?
+    public var worstHealth: QuotaHealth
+    public var rolling: RollingStats?
+    public var history: [UsageSample]
+    public var isUnderUsed: Bool
+    public var surplusPercent: Double?
+    public var launchCLI: String?
+    public var launchURL: String?
+    public var launchEnvironmentName: String?
+    public var launchEnvOverrides: [String: String]
+
+    public init(
+        accountID: String,
+        profileID: String? = nil,
+        provider: ProviderKind,
+        displayName: String,
+        subtitle: String,
+        sectionTitle: String,
+        hasSignal: Bool,
+        isStale: Bool,
+        capturedAt: Date?,
+        source: String,
+        sourceLabel: String,
+        planLabel: String?,
+        accountEmail: String?,
+        note: String?,
+        sharesPoolID: String?,
+        windows: [WindowMetrics],
+        validities: [ValidityNotice] = [],
+        headline: WindowMetrics?,
+        worstHealth: QuotaHealth,
+        rolling: RollingStats?,
+        history: [UsageSample],
+        isUnderUsed: Bool,
+        surplusPercent: Double?,
+        launchCLI: String?,
+        launchURL: String?,
+        launchEnvironmentName: String? = nil,
+        launchEnvOverrides: [String: String] = [:]
+    ) {
+        self.accountID = accountID
+        self.profileID = profileID
+        self.provider = provider
+        self.displayName = displayName
+        self.subtitle = subtitle
+        self.sectionTitle = sectionTitle
+        self.hasSignal = hasSignal
+        self.isStale = isStale
+        self.capturedAt = capturedAt
+        self.source = source
+        self.sourceLabel = sourceLabel
+        self.planLabel = planLabel
+        self.accountEmail = accountEmail
+        self.note = note
+        self.sharesPoolID = sharesPoolID
+        self.windows = windows
+        self.validities = validities
+        self.headline = headline
+        self.worstHealth = worstHealth
+        self.rolling = rolling
+        self.history = history
+        self.isUnderUsed = isUnderUsed
+        self.surplusPercent = surplusPercent
+        self.launchCLI = launchCLI
+        self.launchURL = launchURL
+        self.launchEnvironmentName = launchEnvironmentName
+        self.launchEnvOverrides = launchEnvOverrides
+    }
+}
+
+public struct SurplusRank: Equatable, Sendable, Identifiable {
+    public var id: String
+    public var title: String
+    public var accountIDs: [String]
+    public var surplusPercent: Double
+    public var remainingPercent: Double
+    public var windowLabel: String
+    public var resetsAt: Date?
+    public var summaryLine: String
+    public var isUnderUsed: Bool
+
+    public init(
+        id: String,
+        title: String,
+        accountIDs: [String],
+        surplusPercent: Double,
+        remainingPercent: Double,
+        windowLabel: String,
+        resetsAt: Date?,
+        summaryLine: String,
+        isUnderUsed: Bool
+    ) {
+        self.id = id
+        self.title = title
+        self.accountIDs = accountIDs
+        self.surplusPercent = surplusPercent
+        self.remainingPercent = remainingPercent
+        self.windowLabel = windowLabel
+        self.resetsAt = resetsAt
+        self.summaryLine = summaryLine
+        self.isUnderUsed = isUnderUsed
+    }
+}
+
+public struct AccountSection: Equatable, Sendable, Identifiable {
+    public var id: String { title }
+    public var title: String
+    public var accounts: [AccountReport]
+
+    public init(title: String, accounts: [AccountReport]) {
+        self.title = title
+        self.accounts = accounts
+    }
+}
+
+// MARK: - Diagnostics
+
+public enum DiagnosticStatus: String, Codable, Sendable {
+    case ok
+    case empty
+    case unavailable
+    case error
+
+    public var label: String {
+        switch self {
+        case .ok: return "Actif"
+        case .empty: return "Vide"
+        case .unavailable: return "Absent"
+        case .error: return "Erreur"
+        }
+    }
+}
+
+public struct CollectorDiagnostic: Equatable, Sendable, Identifiable {
+    public var id: String
+    public var name: String
+    public var status: DiagnosticStatus
+    public var snapshotCount: Int
+    public var durationMs: Int
+    public var message: String
+    public var checkedAt: Date
+
+    public init(
+        id: String,
+        name: String,
+        status: DiagnosticStatus,
+        snapshotCount: Int,
+        durationMs: Int,
+        message: String,
+        checkedAt: Date
+    ) {
+        self.id = id
+        self.name = name
+        self.status = status
+        self.snapshotCount = snapshotCount
+        self.durationMs = durationMs
+        self.message = message
+        self.checkedAt = checkedAt
+    }
+}
+
+// MARK: - Passive Projects, Tasks & Timely Opportunities
+
+public enum SuggestionCategory: String, Codable, CaseIterable, Sendable {
+    case projects
+    case bugs
+    case research
+    case improvements
+
+    public var title: String {
+        switch self {
+        case .projects: return "Projets en cours"
+        case .bugs: return "Bugs & correctifs"
+        case .research: return "Recherche & planification"
+        case .improvements: return "Améliorations"
+        }
+    }
+
+    public var symbolName: String {
+        switch self {
+        case .projects: return "folder"
+        case .bugs: return "ladybug"
+        case .research: return "magnifyingglass"
+        case .improvements: return "wrench.and.screwdriver"
+        }
+    }
+}
+
+public enum Effort: String, Codable, CaseIterable, Sendable {
+    case small
+    case medium
+    case large
+
+    public var label: String {
+        switch self {
+        case .small: return "S · rapide"
+        case .medium: return "M · 1 session"
+        case .large: return "L · approfondi"
+        }
+    }
+}
+
+public enum TaskPriority: String, Codable, CaseIterable, Sendable {
+    case high
+    case normal
+    case low
+
+    public var label: String {
+        switch self {
+        case .high: return "Haute"
+        case .normal: return "Normale"
+        case .low: return "Basse"
+        }
+    }
+
+    public var rank: Int {
+        switch self {
+        case .high: return 0
+        case .normal: return 1
+        case .low: return 2
+        }
+    }
+}
+
+public enum AccountAffinity: String, Codable, CaseIterable, Sendable {
+    case auto
+    case claude
+    case gemini
+    case codex
+    case grok
+    case api
+
+    public var label: String {
+        switch self {
+        case .auto: return "Automatique"
+        case .claude: return "Claude / Fable"
+        case .gemini: return "Gemini / Antigravity"
+        case .codex: return "ChatGPT / Codex"
+        case .grok: return "Grok"
+        case .api: return "Crédits API"
+        }
+    }
+}
+
+public enum TaskStatus: String, Codable, Sendable {
+    case open
+    case done
+}
+
+public struct ManualTask: Codable, Equatable, Sendable, Identifiable {
+    public var id: String
+    public var title: String
+    public var details: String
+    public var category: SuggestionCategory
+    public var projectPath: String?
+    public var effort: Effort
+    public var isPassive: Bool
+    public var priority: TaskPriority
+    public var affinity: AccountAffinity
+    public var createdAt: Date
+    public var status: TaskStatus
+
+    public init(
+        id: String = UUID().uuidString,
+        title: String,
+        details: String = "",
+        category: SuggestionCategory = .improvements,
+        projectPath: String? = nil,
+        effort: Effort = .medium,
+        isPassive: Bool = true,
+        priority: TaskPriority = .normal,
+        affinity: AccountAffinity = .auto,
+        createdAt: Date = Date(),
+        status: TaskStatus = .open
+    ) {
+        self.id = id
+        self.title = title
+        self.details = details
+        self.category = category
+        self.projectPath = projectPath
+        self.effort = effort
+        self.isPassive = isPassive
+        self.priority = priority
+        self.affinity = affinity
+        self.createdAt = createdAt
+        self.status = status
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, title, details, category, projectPath, effort, isPassive, priority, affinity, createdAt, status
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        title = try c.decode(String.self, forKey: .title)
+        details = try c.decodeIfPresent(String.self, forKey: .details) ?? ""
+        category = try c.decodeIfPresent(SuggestionCategory.self, forKey: .category) ?? .improvements
+        projectPath = try c.decodeIfPresent(String.self, forKey: .projectPath)
+        effort = try c.decodeIfPresent(Effort.self, forKey: .effort) ?? .medium
+        isPassive = try c.decodeIfPresent(Bool.self, forKey: .isPassive) ?? true
+        priority = try c.decodeIfPresent(TaskPriority.self, forKey: .priority) ?? .normal
+        affinity = try c.decodeIfPresent(AccountAffinity.self, forKey: .affinity) ?? .auto
+        createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+        status = try c.decodeIfPresent(TaskStatus.self, forKey: .status) ?? .open
+    }
+}
+
+public struct Suggestion: Equatable, Sendable, Identifiable {
+    public var id: String
+    public var title: String
+    public var detail: String
+    public var category: SuggestionCategory
+    public var effort: Effort
+    public var isPassive: Bool
+    public var priority: TaskPriority
+    public var affinity: AccountAffinity
+    public var projectPath: String?
+    public var projectName: String?
+    public var recommendedAccountID: String?
+    public var recommendedAccountName: String?
+    public var surplusPercent: Double?
+    public var rationale: String
+    public var origin: String
+
+    public init(
+        id: String,
+        title: String,
+        detail: String,
+        category: SuggestionCategory,
+        effort: Effort,
+        isPassive: Bool = true,
+        priority: TaskPriority = .normal,
+        affinity: AccountAffinity = .auto,
+        projectPath: String?,
+        projectName: String?,
+        recommendedAccountID: String?,
+        recommendedAccountName: String?,
+        surplusPercent: Double?,
+        rationale: String,
+        origin: String
+    ) {
+        self.id = id
+        self.title = title
+        self.detail = detail
+        self.category = category
+        self.effort = effort
+        self.isPassive = isPassive
+        self.priority = priority
+        self.affinity = affinity
+        self.projectPath = projectPath
+        self.projectName = projectName
+        self.recommendedAccountID = recommendedAccountID
+        self.recommendedAccountName = recommendedAccountName
+        self.surplusPercent = surplusPercent
+        self.rationale = rationale
+        self.origin = origin
+    }
+}
+
+public enum OpportunityUrgency: String, Codable, Comparable, Sendable {
+    case low
+    case medium
+    case high
+
+    private var rank: Int {
+        switch self {
+        case .low: return 0
+        case .medium: return 1
+        case .high: return 2
+        }
+    }
+
+    public static func < (lhs: OpportunityUrgency, rhs: OpportunityUrgency) -> Bool {
+        lhs.rank < rhs.rank
+    }
+
+    public var label: String {
+        switch self {
+        case .high: return "Expire bientôt"
+        case .medium: return "Bon créneau"
+        case .low: return "Disponible"
+        }
+    }
+}
+
+/// A timely match between a quota/credit that is about to expire or reset with unused headroom
+/// and the best passive task/project ready to consume it right now.
+public struct PassiveOpportunity: Equatable, Sendable, Identifiable {
+    public var id: String
+    public var accountID: String
+    public var accountName: String
+    public var windowLabel: String
+    public var urgency: OpportunityUrgency
+    public var headline: String
+    public var deadline: Date?
+    public var remainingSummary: String
+    public var suggestion: Suggestion?
+    public var notificationKey: String
+
+    public init(
+        id: String,
+        accountID: String,
+        accountName: String,
+        windowLabel: String,
+        urgency: OpportunityUrgency,
+        headline: String,
+        deadline: Date?,
+        remainingSummary: String,
+        suggestion: Suggestion?,
+        notificationKey: String
+    ) {
+        self.id = id
+        self.accountID = accountID
+        self.accountName = accountName
+        self.windowLabel = windowLabel
+        self.urgency = urgency
+        self.headline = headline
+        self.deadline = deadline
+        self.remainingSummary = remainingSummary
+        self.suggestion = suggestion
+        self.notificationKey = notificationKey
+    }
+}
+
+// MARK: - Complete Dashboard State
+
+public struct DashboardState: Equatable, Sendable {
+    public var generatedAt: Date
+    public var usingDemoData: Bool
+    public var demoIsFallback: Bool
+    public var settings: AppSettings
+    public var activeAccounts: [AccountReport]
+    public var silentAccounts: [AccountReport]
+    public var activeSections: [AccountSection]
+    public var ranking: [SurplusRank]
+    public var validities: [ValidityNotice]
+    public var opportunities: [PassiveOpportunity]
+    public var apiPools: [APICreditPoolReport]
+    public var localEnvKeys: [LocalEnvKeyCandidate]
+    public var agentExportPath: String
+    public var discoveredProjects: [ProjectInsight]
+    public var suggestions: [Suggestion]
+    public var diagnostics: [CollectorDiagnostic]
+    public var startupWarning: String?
+
+    public var allAccounts: [AccountReport] {
+        activeAccounts + silentAccounts
+    }
+
+    public var totalPromotionalRemainingUSD: Double {
+        apiPools.reduce(0) { $0 + $1.promotionalRemainingUSD }
+    }
+
+    public var totalPromotionalGrantedUSD: Double {
+        apiPools.reduce(0) { $0 + $1.promotionalGrantedUSD }
+    }
+
+    public var totalPromotionalSpentUSD: Double {
+        apiPools.reduce(0) { $0 + $1.promotionalSpentUSD }
+    }
+
+    public init(
+        generatedAt: Date,
+        usingDemoData: Bool,
+        demoIsFallback: Bool,
+        settings: AppSettings,
+        activeAccounts: [AccountReport],
+        silentAccounts: [AccountReport],
+        activeSections: [AccountSection],
+        ranking: [SurplusRank],
+        validities: [ValidityNotice] = [],
+        opportunities: [PassiveOpportunity] = [],
+        apiPools: [APICreditPoolReport] = [],
+        localEnvKeys: [LocalEnvKeyCandidate] = [],
+        agentExportPath: String = AIMPaths.agentExportPath,
+        discoveredProjects: [ProjectInsight] = [],
+        suggestions: [Suggestion],
+        diagnostics: [CollectorDiagnostic],
+        startupWarning: String?
+    ) {
+        self.generatedAt = generatedAt
+        self.usingDemoData = usingDemoData
+        self.demoIsFallback = demoIsFallback
+        self.settings = settings
+        self.activeAccounts = activeAccounts
+        self.silentAccounts = silentAccounts
+        self.activeSections = activeSections
+        self.ranking = ranking
+        self.validities = validities
+        self.opportunities = opportunities
+        self.apiPools = apiPools
+        self.localEnvKeys = localEnvKeys
+        self.agentExportPath = agentExportPath
+        self.discoveredProjects = discoveredProjects
+        self.suggestions = suggestions
+        self.diagnostics = diagnostics
+        self.startupWarning = startupWarning
+    }
+}
+
+// MARK: - Paths & Errors
+
+public enum AIMPaths {
+    public static func supportDirectory() -> String {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
+        return base.appendingPathComponent("AIM", isDirectory: true).path
+    }
+
+    public static var databasePath: String {
+        supportDirectory() + "/aim.sqlite"
+    }
+
+    public static func agentExportDirectory(home: String = FileManager.default.homeDirectoryForCurrentUser.path) -> String {
+        (home as NSString).appendingPathComponent(".local/share/AIM")
+    }
+
+    public static var agentExportPath: String {
+        agentExportDirectory() + "/quotas.json"
+    }
+}
+
+public enum AIMError: Error, LocalizedError, CustomStringConvertible {
+    case sqlite(String)
+    case message(String)
+
+    public var description: String {
+        switch self {
+        case .sqlite(let text): return text
+        case .message(let text): return text
+        }
+    }
+
+    public var errorDescription: String? { description }
+}
