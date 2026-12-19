@@ -334,4 +334,210 @@ struct APICreditsAndExportTests {
         #expect(abs((loaded["claude-work"]?.promotionalCredit?.remainingUSD ?? 0) - 199.99) < 0.01)
         #expect(abs((loaded["claude-work"]?.purchasedCredit?.remainingUSD ?? 0) - 4.68) < 0.01)
     }
+
+    @Test("Scoped sub-window (Fable) is blocked when parent Weekly quota is exhausted and capped otherwise")
+    func testScopedSubWindowParentGating() {
+        let engine = SurplusEngine(minimumElapsedPercent: 20, minimumSurplusPercent: 15)
+        let resets = fixedNow.addingTimeInterval(2 * 86_400) // ~71% elapsed of 7 days
+
+        // Case 1: Weekly exhausted (100% used), Fable untouched (0% used) -> Fable MUST be blocked!
+        let weeklyFull = engine.metrics(for: QuotaWindow(kind: .weekly, label: "Hebdo", usedPercent: 100, resetsAt: resets), now: fixedNow)
+        let fableFree = engine.metrics(for: QuotaWindow(kind: .scopedWeekly, label: "Fable", usedPercent: 0, resetsAt: resets), now: fixedNow)
+        let gatedExhausted = engine.applyParentGating([weeklyFull, fableFree])
+
+        #expect(gatedExhausted[1].isBlockedByParent == true)
+        #expect(gatedExhausted[1].isUnderUsed == false)
+        #expect(gatedExhausted[1].surplusPercent == nil)
+        #expect(gatedExhausted[1].health == .silent)
+
+        // Ensure blocked Fable is NOT ranked and generates NO passive opportunity
+        let exhaustedReport = AccountReport(
+            accountID: "claude-client",
+            profileID: "claude-client",
+            provider: .claudeProfile,
+            displayName: "claude-client",
+            subtitle: "",
+            sectionTitle: "Anthropic",
+            hasSignal: true,
+            isStale: false,
+            capturedAt: fixedNow,
+            source: AIMSource.codexbarCLI,
+            sourceLabel: "CodexBar CLI",
+            planLabel: "Max 20×",
+            accountEmail: nil,
+            note: nil,
+            sharesPoolID: nil,
+            windows: gatedExhausted,
+            headline: gatedExhausted[0],
+            worstHealth: .critical,
+            rolling: nil,
+            history: [],
+            isUnderUsed: false,
+            surplusPercent: nil,
+            launchCLI: "claude",
+            launchURL: nil
+        )
+        #expect(engine.rank(reports: [exhaustedReport]).isEmpty)
+        let opps = OpportunityEngine.detect(reports: [exhaustedReport], validities: [], suggestions: [], expiryWarningDays: 5, now: fixedNow)
+        #expect(opps.isEmpty)
+
+        // Case 2: Weekly at 77% used (23% remaining), Fable at 37% used (63% remaining) -> Fable surplus capped at 23%
+        let weeklyTight = engine.metrics(for: QuotaWindow(kind: .weekly, label: "Hebdo", usedPercent: 77, resetsAt: resets), now: fixedNow)
+        let fableOpen = engine.metrics(for: QuotaWindow(kind: .scopedWeekly, label: "Fable", usedPercent: 37, resetsAt: resets), now: fixedNow)
+        let gatedTight = engine.applyParentGating([weeklyTight, fableOpen])
+        #expect(gatedTight[1].isBlockedByParent == false)
+        #expect((gatedTight[1].surplusPercent ?? 99) <= 23.01)
+    }
+
+    @Test("Paid prepaid API keys stay separate from promotional totals and recommendations")
+    func testPaidPrepaidKeysSeparatedFromPromotional() {
+        let paidOpenAI = APICreditPoolReport(
+            orgID: "openai-api",
+            billingKind: .paidPrepaid,
+            providerFamily: "openai",
+            displayName: "API OpenAI",
+            organizationName: "OpenAI Platform",
+            purchasedCredit: PurchasedCreditInfo(remainingUSD: 50.0),
+            totalBalanceUSD: 50.0,
+            isLive: true,
+            sourceLabel: "API OpenAI",
+            statusSummary: "Clé active · 80 modèles"
+        )
+        let promoAnthropic = APICreditPoolReport(
+            orgID: "claude",
+            billingKind: .promotional,
+            providerFamily: "anthropic",
+            displayName: "claude",
+            organizationName: "Alex's Org",
+            promotionalCredit: PromotionalCreditInfo(name: "API credit", grantedUSD: 200, remainingUSD: 120, spentUSD: 80, expiresAt: fixedNow.addingTimeInterval(10 * 86_400))
+        )
+
+        let state = DashboardState(
+            generatedAt: fixedNow,
+            usingDemoData: false,
+            demoIsFallback: false,
+            settings: .default,
+            activeAccounts: [],
+            silentAccounts: [],
+            activeSections: [],
+            ranking: [],
+            apiPools: [promoAnthropic, paidOpenAI],
+            suggestions: [],
+            diagnostics: [],
+            startupWarning: nil
+        )
+
+        #expect(abs(state.totalPromotionalRemainingUSD - 120.0) < 0.01)
+        #expect(abs(state.totalPaidBalanceUSD - 50.0) < 0.01)
+
+        let payload = AgentSnapshotExporter.buildPayload(from: state, now: fixedNow)
+        #expect(payload.api_credit_pools.count == 1)
+        #expect(payload.paid_api_keys.count == 1)
+        #expect(payload.paid_api_keys.first?.org_id == "openai-api")
+        #expect(payload.paid_api_keys.first?.billing_kind == "paid_prepaid")
+        #expect(payload.recommended_api_credit?.org_id == "claude")
+    }
+
+    @Test("OpenAI and Mammouth parsers handle models, costs and manual snapshots")
+    func testOpenAIAndMammouthParsers() {
+        let modelsJSON = #"{"data":[{"id":"gpt-5"},{"id":"o4-mini"},{"id":"gpt-4.1"}]}"#
+        #expect(OpenAIAPIParser.modelCount(from: Data(modelsJSON.utf8)) == 3)
+        #expect(MammouthAPIParser.modelCount(from: Data(modelsJSON.utf8)) == 3)
+
+        let costsJSON = #"{"data":[{"results":[{"amount":{"value":1.25}},{"amount":{"value":2.50}}]}],"has_more":false}"#
+        let parsedCosts = OpenAIAPIParser.parseOrganizationCosts(Data(costsJSON.utf8))
+        #expect(abs((parsedCosts?.spendUSD ?? 0) - 3.75) < 0.01)
+
+        var cfg = MammouthConfig(enabled: true, planName: "Expert", usedPercent: 30, resetsAt: fixedNow.addingTimeInterval(12 * 86_400))
+        cfg.apiCredits = ManualBudgetConfig(monthlyLimit: 10, mode: .balance, manualBalance: 8.5, unit: "USD")
+        let snap = ManualSnapshotBuilder.mammouth(config: cfg, apiModelCount: 3, now: fixedNow)
+        #expect(snap != nil)
+        #expect(snap?.provider == .mammouth)
+        #expect(snap?.windows.count == 2)
+        #expect(snap?.validities.count == 1)
+    }
+
+    @Test("ElevenLabs subscription parser extracts remaining credits, plan and renewal date")
+    func testElevenLabsSubscriptionParser() {
+        let resetUnix = Int(fixedNow.addingTimeInterval(20 * 86_400).timeIntervalSince1970)
+        let json = """
+        {
+          "tier": "starter",
+          "status": "active",
+          "character_count": 7500,
+          "character_limit": 30000,
+          "next_character_count_reset_unix": \(resetUnix),
+          "character_refresh_period": "monthly_period",
+          "can_extend_character_limit": false
+        }
+        """
+        let snap = ElevenLabsAPIParser.parseSnapshot(Data(json.utf8), now: fixedNow)
+        #expect(snap != nil)
+        #expect(snap?.provider == .elevenLabs)
+        #expect(snap?.planLabel == "Starter")
+        #expect(snap?.windows.count == 1)
+        #expect(abs((snap?.windows.first?.usedPercent ?? 0) - 25.0) < 0.01)
+        #expect(abs((snap?.windows.first?.balance ?? 0) - 22_500.0) < 0.01)
+        #expect(snap?.validities.count == 1)
+        #expect(snap?.validities.first?.kind == .creditRenewal)
+    }
+
+    @Test("Session (5h) windows are excluded from ranking and opportunities when showSessionWindows is false")
+    func testSessionWindowsHiddenByDefault() {
+        let engine = SurplusEngine()
+        let sessionWin = engine.metrics(
+            for: QuotaWindow(kind: .session, label: "5 h", usedPercent: 0, resetsAt: fixedNow.addingTimeInterval(1.5 * 3600), windowSeconds: 5 * 3600),
+            now: fixedNow
+        )
+        let weeklyWin = engine.metrics(
+            for: QuotaWindow(kind: .weekly, label: "Hebdo", usedPercent: 80, resetsAt: fixedNow.addingTimeInterval(3 * 86_400), windowSeconds: 7 * 86_400),
+            now: fixedNow
+        )
+        let report = AccountReport(
+            accountID: "gemini-web",
+            provider: .geminiWeb,
+            displayName: "Gemini Web",
+            subtitle: "",
+            sectionTitle: "Google & Gemini",
+            hasSignal: true,
+            isStale: false,
+            capturedAt: fixedNow,
+            source: AIMSource.codexbarWeb,
+            sourceLabel: "CodexBar Web",
+            planLabel: nil,
+            accountEmail: nil,
+            note: nil,
+            sharesPoolID: nil,
+            windows: [sessionWin, weeklyWin],
+            validities: [],
+            headline: weeklyWin,
+            worstHealth: .moderate,
+            rolling: nil,
+            history: [],
+            isUnderUsed: false,
+            surplusPercent: nil,
+            launchCLI: nil,
+            launchURL: nil
+        )
+
+        #expect(engine.rank(reports: [report], includeSessionWindows: false).isEmpty)
+        #expect(engine.rank(reports: [report], includeSessionWindows: true).count == 1)
+
+        let oppsHidden = OpportunityEngine.detect(reports: [report], validities: [], suggestions: [], expiryWarningDays: 5, includeSessionWindows: false, now: fixedNow)
+        let oppsShown = OpportunityEngine.detect(reports: [report], validities: [], suggestions: [], expiryWarningDays: 5, includeSessionWindows: true, now: fixedNow)
+        #expect(oppsHidden.isEmpty)
+        #expect(oppsShown.count == 1)
+    }
+
+    @Test("iTerm2 launcher opens a tab inside the Hotkey Window when enabled")
+    func testITermHotkeyWindowAppleScript() {
+        let hotkeyScript = SessionLauncher.appleScript(shell: "exec claude", terminal: .iterm2, itermOpenInHotkeyWindow: true) ?? ""
+        #expect(hotkeyScript.contains("is hotkey window"))
+        #expect(hotkeyScript.contains("create tab with profile"))
+        #expect(hotkeyScript.contains("reveal hotkey window"))
+
+        let windowScript = SessionLauncher.appleScript(shell: "exec claude", terminal: .iterm2, itermOpenInHotkeyWindow: false) ?? ""
+        #expect(!windowScript.contains("is hotkey window"))
+        #expect(windowScript.contains("create window with default profile"))
+    }
 }

@@ -12,9 +12,13 @@ struct SettingsView: View {
     @State private var newProfileID = ""
     @State private var newProfileOrg = ""
     @State private var newProfileDir = ""
+    @State private var openaiDraft = ""
+    @State private var openaiAdminDraft = ""
     @State private var xaiDraft = ""
     @State private var xaiMgmtDraft = ""
     @State private var geminiDraft = ""
+    @State private var elevenLabsDraft = ""
+    @State private var mammouthDraft = ""
 
     @State private var settingsFeedback: String?
     @State private var testingKey: String?
@@ -50,7 +54,7 @@ struct SettingsView: View {
                 apiKeysTab
                     .tabItem { Label("Clés API", systemImage: "key") }
                 budgetsTab
-                    .tabItem { Label("Gemini & Budgets", systemImage: "sparkles") }
+                    .tabItem { Label("Budgets & Outils", systemImage: "sparkles") }
                 projectsTab
                     .tabItem { Label("Projets & Passif", systemImage: "folder") }
             }
@@ -89,6 +93,14 @@ struct SettingsView: View {
                     get: { model.state.settings.showIdentity },
                     set: { v in model.mutate { $0.showIdentity = v } }
                 ))
+
+                Toggle("Afficher les quotas 5 h (sessions courtes)", isOn: Binding(
+                    get: { model.state.settings.showSessionWindows },
+                    set: { v in model.mutate { $0.showSessionWindows = v } }
+                ))
+                Text("Désactivé par défaut pour privilégier les quotas hebdomadaires et mensuels (cartes, barre des menus, Top marges et mode passif).")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
 
                 Stepper(
                     "Actualisation toutes les \(model.state.settings.refreshMinutes) min",
@@ -138,6 +150,16 @@ struct SettingsView: View {
                     ForEach(TerminalApp.allCases, id: \.self) { t in
                         Text(t.title).tag(t)
                     }
+                }
+
+                if model.state.settings.terminal == .iterm2 {
+                    Toggle("Ouvrir dans un onglet de la fenêtre Hotkey iTerm2", isOn: Binding(
+                        get: { model.state.settings.itermOpenInHotkeyWindow },
+                        set: { v in model.mutate { $0.itermOpenInHotkeyWindow = v } }
+                    ))
+                    Text("Si une fenêtre Hotkey iTerm2 est active, ouvre un nouvel onglet dedans et la révèle (sinon un onglet dans la fenêtre courante).")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
                 }
 
                 Toggle("Injecter la clé API depuis le trousseau au lancement", isOn: Binding(
@@ -333,11 +355,29 @@ struct SettingsView: View {
 
                 SurfaceCard(padding: 14) {
                     VStack(alignment: .leading, spacing: 10) {
-                        Text("API xAI & Management")
-                            .font(.system(size: 13.5, weight: .semibold))
+                        HStack {
+                            Text("API OpenAI (crédit payé)")
+                                .font(.system(size: 13.5, weight: .semibold))
+                            Spacer()
+                            PillBadge(text: "Pay-as-you-go", color: .secondary)
+                        }
+                        secretControls(account: .openai, placeholder: "OPENAI_API_KEY", draft: $openaiDraft)
+                        Divider().opacity(0.5)
+                        secretControls(account: .openaiAdmin, placeholder: "OPENAI_ADMIN_KEY (optionnelle, lecture des coûts mensuels)", draft: $openaiAdminDraft)
+                    }
+                }
+
+                SurfaceCard(padding: 14) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Text("API xAI & Management (crédit payé)")
+                                .font(.system(size: 13.5, weight: .semibold))
+                            Spacer()
+                            PillBadge(text: "Pay-as-you-go", color: .secondary)
+                        }
                         secretControls(account: .xai, placeholder: "XAI_API_KEY", draft: $xaiDraft)
                         Divider().opacity(0.5)
-                        secretControls(account: .xaiManagement, placeholder: "XAI_MANAGEMENT_KEY (optionnelle)", draft: $xaiMgmtDraft)
+                        secretControls(account: .xaiManagement, placeholder: "XAI_MANAGEMENT_KEY (optionnelle, solde prépayé auto)", draft: $xaiMgmtDraft)
                         HStack {
                             Text("Team ID xAI")
                                 .font(.system(size: 12))
@@ -369,6 +409,32 @@ struct SettingsView: View {
                             .frame(width: 110)
                         }
                         secretControls(account: .gemini, placeholder: "GEMINI_API_KEY", draft: $geminiDraft)
+                    }
+                }
+
+                SurfaceCard(padding: 14) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Text("API ElevenLabs (crédits mensuels en direct)")
+                                .font(.system(size: 13.5, weight: .semibold))
+                            Spacer()
+                            PillBadge(text: "Live", color: AIMPalette.surplus)
+                        }
+                        Text("Lit automatiquement le plan, les crédits restants et la date de renouvellement via `/v1/user/subscription` (`ELEVENLABS_API_KEY` ou `XI_API_KEY`).")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                        secretControls(account: .elevenLabs, placeholder: "ELEVENLABS_API_KEY", draft: $elevenLabsDraft)
+                    }
+                }
+
+                SurfaceCard(padding: 14) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("API Mammouth AI (optionnel)")
+                            .font(.system(size: 13.5, weight: .semibold))
+                        Text("Vérifie ta clé auprès de `api.mammouth.ai/v1/models` et active la carte Mammouth AI.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                        secretControls(account: .mammouth, placeholder: "MAMMOUTH_API_KEY", draft: $mammouthDraft)
                     }
                 }
             }
@@ -467,6 +533,50 @@ struct SettingsView: View {
                                 set: { v in
                                     let t = v.trimmingCharacters(in: .whitespacesAndNewlines)
                                     model.mutate { $0.geminiOpenClaw.probeCommand = t.isEmpty ? nil : t }
+                                }
+                            ))
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 11.5, design: .monospaced))
+                        }
+                    }
+                }
+
+                SurfaceCard(padding: 14) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Text("Mammouth AI")
+                                .font(.system(size: 13.5, weight: .semibold))
+                            Spacer()
+                            Toggle("Afficher", isOn: Binding(
+                                get: { model.state.settings.mammouth.enabled },
+                                set: { v in model.mutate { $0.mammouth.enabled = v } }
+                            ))
+                            .controlSize(.small)
+                        }
+                        HStack(spacing: 10) {
+                            Picker("Formule", selection: Binding(
+                                get: { model.state.settings.mammouth.planName },
+                                set: { v in model.mutate { $0.mammouth.planName = v } }
+                            )) {
+                                Text("Starter").tag("Starter")
+                                Text("Standard").tag("Standard")
+                                Text("Expert").tag("Expert")
+                                Text("API").tag("API")
+                            }
+                            .labelsHidden()
+                            .frame(width: 110)
+                            OptionalNumberField(
+                                title: "Utilisé (%)",
+                                value: Binding(
+                                    get: { model.state.settings.mammouth.usedPercent },
+                                    set: { v in model.mutate { $0.mammouth.usedPercent = v } }
+                                )
+                            )
+                            TextField("Sonde shell Mammouth (facultatif)", text: Binding(
+                                get: { model.state.settings.mammouth.probeCommand ?? "" },
+                                set: { v in
+                                    let t = v.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    model.mutate { $0.mammouth.probeCommand = t.isEmpty ? nil : t }
                                 }
                             ))
                             .textFieldStyle(.roundedBorder)

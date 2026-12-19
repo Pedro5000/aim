@@ -619,13 +619,14 @@ struct DashboardView: View {
         case .claudeProfile: return .anthropicProfile(account.accountID)
         case .geminiOpenClaw: return .openClaw
         case .geminiAPI: return .geminiAPI
+        case .mammouth: return .mammouth
         default: return nil
         }
     }
 
     private func supportsManualStep(_ provider: ProviderKind) -> Bool {
         switch provider {
-        case .claudeProfile, .geminiMonthlyCredits, .geminiAPI, .geminiOpenClaw, .xaiAPI:
+        case .claudeProfile, .geminiMonthlyCredits, .geminiAPI, .geminiOpenClaw, .mammouth, .xaiAPI:
             return true
         default:
             return false

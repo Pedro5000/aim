@@ -66,6 +66,8 @@ enum AIMPalette {
     static let gemini    = Color(red: 0.36, green: 0.62, blue: 0.99)  // Electric Cobalt
     static let openai    = Color(red: 0.18, green: 0.83, blue: 0.66)  // Crisp Mint
     static let grok      = Color(red: 0.67, green: 0.56, blue: 0.98)  // Silver Violet
+    static let elevenLabs = Color(red: 0.94, green: 0.45, blue: 0.56) // Rose Coral
+    static let mammouth  = Color(red: 0.86, green: 0.42, blue: 0.74)  // Warm Orchid
     static let consoleBlue = Color(red: 0.38, green: 0.58, blue: 0.98)
 
     static func color(for health: QuotaHealth) -> Color {
@@ -94,10 +96,14 @@ enum AIMPalette {
             return anthropic
         case .antigravityGemini, .antigravityClaude, .geminiWeb, .geminiOpenClaw, .geminiCLI, .geminiMonthlyCredits, .geminiAPI:
             return gemini
-        case .chatgptCodex:
+        case .chatgptCodex, .openaiAPI:
             return openai
         case .grok, .grokExternal, .xaiAPI:
             return grok
+        case .elevenLabs:
+            return elevenLabs
+        case .mammouth:
+            return mammouth
         case .cursor, .custom:
             return healthy
         }
@@ -109,6 +115,8 @@ enum AIMPalette {
         case "gemini", "google": return gemini
         case "openai": return openai
         case "xai", "grok": return grok
+        case "elevenlabs": return elevenLabs
+        case "mammouth": return mammouth
         default: return healthy
         }
     }

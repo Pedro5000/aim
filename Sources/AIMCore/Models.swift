@@ -24,6 +24,7 @@ public enum ProviderKind: String, Codable, CaseIterable, Sendable {
 
     // OpenAI
     case chatgptCodex
+    case openaiAPI
 
     // xAI & Grok
     case grok
@@ -31,6 +32,8 @@ public enum ProviderKind: String, Codable, CaseIterable, Sendable {
     case xaiAPI
 
     // Other
+    case elevenLabs
+    case mammouth
     case cursor
     case custom
 
@@ -47,9 +50,12 @@ public enum ProviderKind: String, Codable, CaseIterable, Sendable {
         case .geminiMonthlyCredits: return "gemini-monthly-credits"
         case .geminiAPI: return "gemini-api"
         case .chatgptCodex: return "chatgpt-codex"
+        case .openaiAPI: return "openai-api"
         case .grok: return "grok"
         case .grokExternal: return "grok-external"
         case .xaiAPI: return "xai-api"
+        case .elevenLabs: return "elevenlabs"
+        case .mammouth: return "mammouth"
         case .cursor: return "cursor"
         case .custom: return "custom"
         }
@@ -68,9 +74,12 @@ public enum ProviderKind: String, Codable, CaseIterable, Sendable {
         case .geminiMonthlyCredits: return "Crédits mensuels Gemini"
         case .geminiAPI: return "API Gemini · 100 $/mois"
         case .chatgptCodex: return "ChatGPT / Codex"
+        case .openaiAPI: return "API OpenAI"
         case .grok: return "Grok / Grok Build"
         case .grokExternal: return "Grok · Pay-as-you-go"
         case .xaiAPI: return "API xAI"
+        case .elevenLabs: return "ElevenLabs"
+        case .mammouth: return "Mammouth AI"
         case .cursor: return "Cursor"
         case .custom: return "Offre perso"
         }
@@ -89,9 +98,12 @@ public enum ProviderKind: String, Codable, CaseIterable, Sendable {
         case .geminiMonthlyCredits: return "Crédits mensuels Google AI Pro / Ultra"
         case .geminiAPI: return "Google AI Studio (100 $/mois · GEMINI_API_KEY)"
         case .chatgptCodex: return "Abonnement ChatGPT & Codex CLI"
+        case .openaiAPI: return "Clé API OpenAI (crédit prépayé)"
         case .grok: return "Forfait hebdomadaire Grok / Grok Build"
         case .grokExternal: return "Modèles externes et pay-as-you-go"
-        case .xaiAPI: return "Clé API xAI (hors forfait Grok)"
+        case .xaiAPI: return "Clé API xAI (crédit prépayé)"
+        case .elevenLabs: return "Crédits voix & SFX (API ElevenLabs)"
+        case .mammouth: return "Abonnement multi-modèles & API Mammouth AI"
         case .cursor: return "Abonnement Cursor"
         case .custom: return "Offre configurée manuellement ou par sonde"
         }
@@ -103,11 +115,11 @@ public enum ProviderKind: String, Codable, CaseIterable, Sendable {
             return "Anthropic"
         case .antigravityGemini, .antigravityClaude, .geminiWeb, .geminiOpenClaw, .geminiCLI, .geminiMonthlyCredits, .geminiAPI:
             return "Google & Gemini"
-        case .chatgptCodex:
+        case .chatgptCodex, .openaiAPI:
             return "OpenAI"
         case .grok, .grokExternal, .xaiAPI:
             return "xAI & Grok"
-        case .cursor:
+        case .elevenLabs, .mammouth, .cursor:
             return "Autres outils"
         case .custom:
             return "Offres personnalisées"
@@ -124,10 +136,14 @@ public enum ProviderKind: String, Codable, CaseIterable, Sendable {
             return "cpu.fill"
         case .geminiOpenClaw:
             return "flame"
-        case .chatgptCodex:
+        case .chatgptCodex, .openaiAPI:
             return "terminal"
         case .grok, .grokExternal, .xaiAPI:
             return "bolt.horizontal.circle"
+        case .elevenLabs:
+            return "waveform"
+        case .mammouth:
+            return "bubble.left.and.text.bubble.right"
         case .cursor:
             return "cursorarrow.rays"
         case .custom:
@@ -142,9 +158,9 @@ public enum ProviderKind: String, Codable, CaseIterable, Sendable {
         case .chatgptCodex: return "codex"
         case .grok, .grokExternal: return "grok"
         case .geminiCLI, .geminiAPI: return "gemini"
-        case .xaiAPI: return "zsh"
+        case .xaiAPI, .openaiAPI: return "zsh"
         case .cursor: return "cursor"
-        case .claudeDuet, .anthropicAPI, .geminiWeb, .geminiOpenClaw, .geminiMonthlyCredits, .custom: return nil
+        case .claudeDuet, .anthropicAPI, .geminiWeb, .geminiOpenClaw, .geminiMonthlyCredits, .elevenLabs, .mammouth, .custom: return nil
         }
     }
 
@@ -153,6 +169,9 @@ public enum ProviderKind: String, Codable, CaseIterable, Sendable {
         case .claudeDuet: return "https://claude.ai/new"
         case .anthropicAPI: return "https://console.anthropic.com/settings/billing"
         case .geminiWeb, .geminiMonthlyCredits, .geminiOpenClaw: return "https://gemini.google.com/app"
+        case .openaiAPI: return "https://platform.openai.com/settings/organization/billing/overview"
+        case .elevenLabs: return "https://elevenlabs.io/app/subscription"
+        case .mammouth: return "https://mammouth.ai/app"
         default: return nil
         }
     }
@@ -162,7 +181,7 @@ public enum ProviderKind: String, Codable, CaseIterable, Sendable {
     }
 
     public static var quietCatalogOrder: [ProviderKind] {
-        [.geminiCLI, .geminiMonthlyCredits, .xaiAPI]
+        [.elevenLabs, .mammouth, .geminiCLI, .geminiMonthlyCredits]
     }
 }
 
@@ -591,6 +610,37 @@ public struct OpenClawQuotaConfig: Codable, Equatable, Sendable {
     }
 }
 
+public struct MammouthConfig: Codable, Equatable, Sendable {
+    public var enabled: Bool
+    public var planName: String
+    public var usedPercent: Double?
+    public var resetsAt: Date?
+    public var validUntil: Date?
+    public var apiCredits: ManualBudgetConfig
+    public var note: String?
+    public var probeCommand: String?
+
+    public init(
+        enabled: Bool = false,
+        planName: String = "Standard",
+        usedPercent: Double? = nil,
+        resetsAt: Date? = nil,
+        validUntil: Date? = nil,
+        apiCredits: ManualBudgetConfig = ManualBudgetConfig(unit: "USD"),
+        note: String? = "Compte Mammouth AI (chat multi-modèles + API)",
+        probeCommand: String? = nil
+    ) {
+        self.enabled = enabled
+        self.planName = planName
+        self.usedPercent = usedPercent
+        self.resetsAt = resetsAt
+        self.validUntil = validUntil
+        self.apiCredits = apiCredits
+        self.note = note
+        self.probeCommand = probeCommand
+    }
+}
+
 public struct CustomOffer: Codable, Equatable, Sendable, Identifiable {
     public var id: String
     public var name: String
@@ -633,8 +683,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var demoMode: Bool
     public var autoDemoFallback: Bool
     public var showIdentity: Bool
+    public var showSessionWindows: Bool
     public var refreshMinutes: Int
     public var terminal: TerminalApp
+    public var itermOpenInHotkeyWindow: Bool
     public var passAPIKeyToSession: Bool
     public var grokSharesXWeeklyPool: Bool
     public var projectRoots: [String]
@@ -647,14 +699,17 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var enableOpportunityNotifications: Bool
     public var expiryWarningDays: Int
 
-    // Multi-account Anthropic + Gemini family + xAI
+    // Multi-account Anthropic + Gemini family + OpenAI / xAI paid keys + Mammouth
     public var anthropicProfiles: [AnthropicProfileConfig]
     public var geminiOpenClaw: OpenClawQuotaConfig
     public var geminiMonthly: ManualBudgetConfig
     public var geminiAPI: ManualBudgetConfig
     public var geminiAPITier: String
+    public var geminiPaidAPI: ManualBudgetConfig
+    public var openaiAPI: ManualBudgetConfig
     public var xaiAPI: ManualBudgetConfig
     public var xaiTeamID: String?
+    public var mammouth: MammouthConfig
     public var customOffers: [CustomOffer]
 
     // API key metadata directory (hints only, never raw secrets) & local `.env` org assignments
@@ -670,8 +725,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
             demoMode: false,
             autoDemoFallback: true,
             showIdentity: true,
+            showSessionWindows: false,
             refreshMinutes: 10,
             terminal: .iterm2,
+            itermOpenInHotkeyWindow: true,
             passAPIKeyToSession: true,
             grokSharesXWeeklyPool: false,
             projectRoots: ["~/Coding"],
@@ -686,8 +743,11 @@ public struct AppSettings: Codable, Equatable, Sendable {
             geminiMonthly: ManualBudgetConfig(unit: "crédits"),
             geminiAPI: ManualBudgetConfig(monthlyLimit: 100, mode: .balance, manualBalance: 100, unit: "USD"),
             geminiAPITier: "paid",
+            geminiPaidAPI: ManualBudgetConfig(unit: "USD"),
+            openaiAPI: ManualBudgetConfig(unit: "USD"),
             xaiAPI: ManualBudgetConfig(unit: "USD"),
             xaiTeamID: nil,
+            mammouth: MammouthConfig(),
             customOffers: [],
             manualAPIKeys: [],
             localKeyAssignments: [:],
@@ -700,8 +760,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
         demoMode: Bool = false,
         autoDemoFallback: Bool = true,
         showIdentity: Bool = true,
+        showSessionWindows: Bool = false,
         refreshMinutes: Int = 10,
         terminal: TerminalApp = .iterm2,
+        itermOpenInHotkeyWindow: Bool = true,
         passAPIKeyToSession: Bool = true,
         grokSharesXWeeklyPool: Bool = false,
         projectRoots: [String] = ["~/Coding"],
@@ -716,8 +778,11 @@ public struct AppSettings: Codable, Equatable, Sendable {
         geminiMonthly: ManualBudgetConfig = ManualBudgetConfig(unit: "crédits"),
         geminiAPI: ManualBudgetConfig = ManualBudgetConfig(monthlyLimit: 100, mode: .balance, manualBalance: 100, unit: "USD"),
         geminiAPITier: String = "paid",
+        geminiPaidAPI: ManualBudgetConfig = ManualBudgetConfig(unit: "USD"),
+        openaiAPI: ManualBudgetConfig = ManualBudgetConfig(unit: "USD"),
         xaiAPI: ManualBudgetConfig = ManualBudgetConfig(unit: "USD"),
         xaiTeamID: String? = nil,
+        mammouth: MammouthConfig = MammouthConfig(),
         customOffers: [CustomOffer] = [],
         manualAPIKeys: [APIKeyRecord] = [],
         localKeyAssignments: [String: String] = [:],
@@ -727,8 +792,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.demoMode = demoMode
         self.autoDemoFallback = autoDemoFallback
         self.showIdentity = showIdentity
+        self.showSessionWindows = showSessionWindows
         self.refreshMinutes = refreshMinutes
         self.terminal = terminal
+        self.itermOpenInHotkeyWindow = itermOpenInHotkeyWindow
         self.passAPIKeyToSession = passAPIKeyToSession
         self.grokSharesXWeeklyPool = grokSharesXWeeklyPool
         self.projectRoots = projectRoots
@@ -743,8 +810,11 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.geminiMonthly = geminiMonthly
         self.geminiAPI = geminiAPI
         self.geminiAPITier = geminiAPITier
+        self.geminiPaidAPI = geminiPaidAPI
+        self.openaiAPI = openaiAPI
         self.xaiAPI = xaiAPI
         self.xaiTeamID = xaiTeamID
+        self.mammouth = mammouth
         self.customOffers = customOffers
         self.manualAPIKeys = manualAPIKeys
         self.localKeyAssignments = localKeyAssignments
@@ -764,13 +834,13 @@ public struct AppSettings: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case appearance, demoMode, autoDemoFallback, showIdentity, refreshMinutes
-        case terminal, passAPIKeyToSession, grokSharesXWeeklyPool
+        case appearance, demoMode, autoDemoFallback, showIdentity, showSessionWindows, refreshMinutes
+        case terminal, itermOpenInHotkeyWindow, passAPIKeyToSession, grokSharesXWeeklyPool
         case projectRoots, includeGitHubIssues
         case underUsedMinElapsed, underUsedMinSurplus, rollingDays
         case enableOpportunityNotifications, expiryWarningDays
-        case anthropicProfiles, geminiOpenClaw, geminiMonthly, geminiAPI, geminiAPITier
-        case xaiAPI, xaiTeamID, customOffers, manualAPIKeys, localKeyAssignments
+        case anthropicProfiles, geminiOpenClaw, geminiMonthly, geminiAPI, geminiAPITier, geminiPaidAPI
+        case openaiAPI, xaiAPI, xaiTeamID, mammouth, customOffers, manualAPIKeys, localKeyAssignments
         case envDirectory
     }
 
@@ -781,8 +851,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
         demoMode = try c.decodeIfPresent(Bool.self, forKey: .demoMode) ?? d.demoMode
         autoDemoFallback = try c.decodeIfPresent(Bool.self, forKey: .autoDemoFallback) ?? d.autoDemoFallback
         showIdentity = try c.decodeIfPresent(Bool.self, forKey: .showIdentity) ?? d.showIdentity
+        showSessionWindows = try c.decodeIfPresent(Bool.self, forKey: .showSessionWindows) ?? d.showSessionWindows
         refreshMinutes = try c.decodeIfPresent(Int.self, forKey: .refreshMinutes) ?? d.refreshMinutes
         terminal = try c.decodeIfPresent(TerminalApp.self, forKey: .terminal) ?? d.terminal
+        itermOpenInHotkeyWindow = try c.decodeIfPresent(Bool.self, forKey: .itermOpenInHotkeyWindow) ?? d.itermOpenInHotkeyWindow
         passAPIKeyToSession = try c.decodeIfPresent(Bool.self, forKey: .passAPIKeyToSession) ?? d.passAPIKeyToSession
         grokSharesXWeeklyPool = try c.decodeIfPresent(Bool.self, forKey: .grokSharesXWeeklyPool) ?? d.grokSharesXWeeklyPool
         projectRoots = try c.decodeIfPresent([String].self, forKey: .projectRoots) ?? d.projectRoots
@@ -797,8 +869,11 @@ public struct AppSettings: Codable, Equatable, Sendable {
         geminiMonthly = try c.decodeIfPresent(ManualBudgetConfig.self, forKey: .geminiMonthly) ?? d.geminiMonthly
         geminiAPI = try c.decodeIfPresent(ManualBudgetConfig.self, forKey: .geminiAPI) ?? d.geminiAPI
         geminiAPITier = try c.decodeIfPresent(String.self, forKey: .geminiAPITier) ?? d.geminiAPITier
+        geminiPaidAPI = try c.decodeIfPresent(ManualBudgetConfig.self, forKey: .geminiPaidAPI) ?? d.geminiPaidAPI
+        openaiAPI = try c.decodeIfPresent(ManualBudgetConfig.self, forKey: .openaiAPI) ?? d.openaiAPI
         xaiAPI = try c.decodeIfPresent(ManualBudgetConfig.self, forKey: .xaiAPI) ?? d.xaiAPI
         xaiTeamID = try c.decodeIfPresent(String.self, forKey: .xaiTeamID)
+        mammouth = try c.decodeIfPresent(MammouthConfig.self, forKey: .mammouth) ?? d.mammouth
         customOffers = try c.decodeIfPresent([CustomOffer].self, forKey: .customOffers) ?? []
         manualAPIKeys = try c.decodeIfPresent([APIKeyRecord].self, forKey: .manualAPIKeys) ?? []
         localKeyAssignments = try c.decodeIfPresent([String: String].self, forKey: .localKeyAssignments) ?? [:]
@@ -853,6 +928,8 @@ public struct WindowMetrics: Equatable, Sendable, Identifiable {
     public var paceRatio: Double?
     public var isUnderUsed: Bool
     public var isExpired: Bool
+    public var isBlockedByParent: Bool
+    public var blockedReason: String?
     public var resetsAt: Date?
     public var validUntil: Date?
     public var windowSeconds: TimeInterval?
@@ -872,6 +949,8 @@ public struct WindowMetrics: Equatable, Sendable, Identifiable {
         paceRatio: Double?,
         isUnderUsed: Bool,
         isExpired: Bool,
+        isBlockedByParent: Bool = false,
+        blockedReason: String? = nil,
         resetsAt: Date?,
         validUntil: Date? = nil,
         windowSeconds: TimeInterval?,
@@ -890,6 +969,8 @@ public struct WindowMetrics: Equatable, Sendable, Identifiable {
         self.paceRatio = paceRatio
         self.isUnderUsed = isUnderUsed
         self.isExpired = isExpired
+        self.isBlockedByParent = isBlockedByParent
+        self.blockedReason = blockedReason
         self.resetsAt = resetsAt
         self.validUntil = validUntil
         self.windowSeconds = windowSeconds
@@ -1426,16 +1507,28 @@ public struct DashboardState: Equatable, Sendable {
         activeAccounts + silentAccounts
     }
 
+    public var promotionalPools: [APICreditPoolReport] {
+        apiPools.filter { $0.billingKind == .promotional }
+    }
+
+    public var paidPools: [APICreditPoolReport] {
+        apiPools.filter { $0.billingKind == .paidPrepaid }
+    }
+
     public var totalPromotionalRemainingUSD: Double {
-        apiPools.reduce(0) { $0 + $1.promotionalRemainingUSD }
+        promotionalPools.reduce(0) { $0 + $1.promotionalRemainingUSD }
     }
 
     public var totalPromotionalGrantedUSD: Double {
-        apiPools.reduce(0) { $0 + $1.promotionalGrantedUSD }
+        promotionalPools.reduce(0) { $0 + $1.promotionalGrantedUSD }
     }
 
     public var totalPromotionalSpentUSD: Double {
-        apiPools.reduce(0) { $0 + $1.promotionalSpentUSD }
+        promotionalPools.reduce(0) { $0 + $1.promotionalSpentUSD }
+    }
+
+    public var totalPaidBalanceUSD: Double {
+        paidPools.reduce(0) { $0 + ($1.purchasedCredit?.remainingUSD ?? 0) }
     }
 
     public init(

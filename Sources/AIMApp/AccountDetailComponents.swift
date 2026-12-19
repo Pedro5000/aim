@@ -49,7 +49,7 @@ struct KPISummaryStrip: View {
                                 .monospacedDigit()
                                 .foregroundStyle(.primary)
                                 .lineLimit(1)
-                        Text("Dép. \(AIMFormat.amount(promoSpent, unit: "USD")) · \(state.apiPools.count) pools")
+                        Text("Dép. \(AIMFormat.amount(promoSpent, unit: "USD")) · \(state.promotionalPools.count) pools")
                             .font(.system(size: 10.5))
                             .foregroundStyle(.secondary)
                             .monospacedDigit()

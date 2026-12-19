@@ -83,7 +83,7 @@ final class APIAndSecretTests: XCTestCase {
         XCTAssertNil(SecretAccount.xai.anthropicSuffix)
 
         let accounts = SecretAccount.all(profiles: DemoData.sampleProfiles).map(\.rawValue)
-        XCTAssertEqual(accounts, ["anthropic", "anthropic-work", "anthropic-client", "xai", "xai-management", "gemini"])
+        XCTAssertEqual(accounts, ["anthropic", "anthropic-work", "anthropic-client", "openai", "openai-admin", "xai", "xai-management", "gemini", "elevenlabs", "mammouth"])
     }
 
     func testPerProfileAdminKeysResolveFromKeychainAndEnvironment() {

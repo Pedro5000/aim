@@ -2,11 +2,28 @@ import SwiftUI
 import AppKit
 import AIMCore
 
+private enum APIKeysSectionTab: String, CaseIterable, Identifiable {
+    case promotional
+    case paid
+    case all
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .promotional: return "Crédits offerts"
+        case .paid: return "Clés payées (prépayé)"
+        case .all: return "Tout afficher"
+        }
+    }
+}
+
 struct APIKeysCreditsView: View {
     @Environment(\.colorScheme) private var colorScheme
     var model: AppModel
     var onOpenSettings: () -> Void
 
+    @State private var activeSection: APIKeysSectionTab = .all
     @State private var searchText = ""
     @State private var addingKeyForPool: APICreditPoolReport?
     @State private var editingKey: APIKeyRecord?
@@ -20,20 +37,27 @@ struct APIKeysCreditsView: View {
         model.state.apiPools.reduce(0) { $0 + $1.keys.count }
     }
 
-    private var filteredPools: [APICreditPoolReport] {
+    private func matchesSearch(_ pool: APICreditPoolReport) -> Bool {
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return model.state.apiPools }
-        return model.state.apiPools.filter { pool in
-            pool.organizationName.lowercased().contains(q)
-                || pool.displayName.lowercased().contains(q)
-                || (pool.accountEmail?.lowercased().contains(q) ?? false)
-                || pool.keys.contains {
-                    $0.name.lowercased().contains(q)
-                        || $0.keyHint.lowercased().contains(q)
-                        || $0.scope.lowercased().contains(q)
-                        || ($0.localEnvFile?.lowercased().contains(q) ?? false)
-                }
-        }
+        guard !q.isEmpty else { return true }
+        return pool.organizationName.lowercased().contains(q)
+            || pool.displayName.lowercased().contains(q)
+            || (pool.accountEmail?.lowercased().contains(q) ?? false)
+            || (pool.statusSummary?.lowercased().contains(q) ?? false)
+            || pool.keys.contains {
+                $0.name.lowercased().contains(q)
+                    || $0.keyHint.lowercased().contains(q)
+                    || $0.scope.lowercased().contains(q)
+                    || ($0.localEnvFile?.lowercased().contains(q) ?? false)
+            }
+    }
+
+    private var filteredPromotionalPools: [APICreditPoolReport] {
+        model.state.promotionalPools.filter(matchesSearch)
+    }
+
+    private var filteredPaidPools: [APICreditPoolReport] {
+        model.state.paidPools.filter(matchesSearch)
     }
 
     var body: some View {
@@ -41,10 +65,26 @@ struct APIKeysCreditsView: View {
             VStack(alignment: .leading, spacing: 18) {
                 heroSummaryRow
                 agentExportBanner
-                searchAndLegendBar
+                sectionAndSearchBar
 
-                ForEach(filteredPools) { pool in
-                    orgPoolCard(pool)
+                if (activeSection == .promotional || activeSection == .all) && !filteredPromotionalPools.isEmpty {
+                    SectionTitleRow(
+                        title: "Crédits offerts · à consommer avant expiration",
+                        trailing: "\(filteredPromotionalPools.count) pools"
+                    )
+                    ForEach(filteredPromotionalPools) { pool in
+                        orgPoolCard(pool)
+                    }
+                }
+
+                if (activeSection == .paid || activeSection == .all) && !filteredPaidPools.isEmpty {
+                    SectionTitleRow(
+                        title: "Clés API payées (xAI · OpenAI · Gemini) · crédit prépayé hors quotas à écouler",
+                        trailing: "\(filteredPaidPools.count) fournisseurs"
+                    )
+                    ForEach(filteredPaidPools) { pool in
+                        paidKeyPoolCard(pool)
+                    }
                 }
 
                 if !model.state.localEnvKeys.isEmpty {
@@ -108,7 +148,7 @@ struct APIKeysCreditsView: View {
                                 .foregroundStyle(.secondary)
                                 .monospacedDigit()
                         }
-                        Text("Dépensé : \(AIMFormat.amount(spent, unit: "USD")) sur \(model.state.apiPools.count) pools")
+                        Text("Dépensé : \(AIMFormat.amount(spent, unit: "USD")) sur \(model.state.promotionalPools.count) pools")
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
                             .monospacedDigit()
@@ -117,26 +157,31 @@ struct APIKeysCreditsView: View {
                 }
             }
 
-            SurfaceCard(padding: 14) {
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 6) {
-                        Image(systemName: "creditcard")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(AIMPalette.healthy)
-                        Text("PRÉPAYÉ ACHETÉ")
-                            .font(.system(size: 10, weight: .bold))
+            Button {
+                withAnimation(.easeOut(duration: 0.16)) { activeSection = .paid }
+            } label: {
+                SurfaceCard(padding: 14) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "creditcard")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(AIMPalette.healthy)
+                            Text("CLÉS PAYÉES")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(.secondary)
+                                .tracking(0.8)
+                        }
+                        Text(AIMFormat.amount(totalPurchasedUSD, unit: "USD"))
+                            .font(.system(size: 22, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                        Text("\(model.state.paidPools.filter { $0.isLive || !$0.keys.isEmpty }.count) / \(model.state.paidPools.count) configurées")
+                            .font(.system(size: 11))
                             .foregroundStyle(.secondary)
-                            .tracking(0.8)
+                            .lineLimit(1)
                     }
-                    Text(AIMFormat.amount(totalPurchasedUSD, unit: "USD"))
-                        .font(.system(size: 22, weight: .bold, design: .rounded))
-                        .monospacedDigit()
-                    Text("Hors crédits offerts")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
                 }
             }
+            .buttonStyle(.plain)
             .frame(minWidth: 155, maxWidth: 195)
 
             SurfaceCard(padding: 14) {
@@ -219,11 +264,21 @@ struct APIKeysCreditsView: View {
         }
     }
 
-    // MARK: - Search Bar
+    // MARK: - Section Tabs & Search Bar
 
-    private var searchAndLegendBar: some View {
+    private var sectionAndSearchBar: some View {
         let t = AIMSurfaceTokens.resolve(colorScheme)
         return HStack(spacing: 12) {
+            AIMSegmentedControl(
+                options: APIKeysSectionTab.allCases,
+                selection: $activeSection,
+                title: \.title,
+                compact: true
+            )
+            .frame(width: 390)
+
+            Spacer(minLength: 8)
+
             HStack(spacing: 7) {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 12))
@@ -241,18 +296,167 @@ struct APIKeysCreditsView: View {
                 }
             }
             .padding(.horizontal, 10)
-            .padding(.vertical, 7)
+            .padding(.vertical, 6.5)
             .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(t.inset))
             .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(t.hairline, lineWidth: 1))
-            .frame(minWidth: 220, maxWidth: 340)
+            .frame(minWidth: 180, maxWidth: 280)
+        }
+    }
 
-            Spacer(minLength: 8)
+    // MARK: - Paid / Prepaid API Key Card (OpenAI · xAI · Gemini)
 
-            Text("Change d'org dans Claude Console ou ajoute une clé Admin pour synchroniser automatiquement.")
-                .font(.system(size: 10.5))
-                .foregroundStyle(.tertiary)
-                .lineLimit(2)
-                .multilineTextAlignment(.trailing)
+    private func paidKeyPoolCard(_ pool: APICreditPoolReport) -> some View {
+        let familyColor = AIMPalette.providerFamilyColor(pool.providerFamily)
+        let t = AIMSurfaceTokens.resolve(colorScheme)
+        let symbol: String = switch pool.providerFamily {
+        case "openai": "terminal"
+        case "xai": "bolt.horizontal.circle"
+        case "gemini": "sparkles"
+        default: "key.fill"
+        }
+
+        return SurfaceCard(padding: 0) {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(alignment: .center, spacing: 11) {
+                    ProviderIconBadge(symbol: symbol, color: familyColor, size: 30)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 7) {
+                            Text(pool.displayName)
+                                .font(.system(size: 14, weight: .semibold))
+                            PillBadge(text: "Crédit payé", color: .secondary)
+                            PillBadge(
+                                text: pool.sourceLabel,
+                                color: pool.isLive ? AIMPalette.surplus : (pool.keys.isEmpty ? .secondary : AIMPalette.healthy)
+                            )
+                        }
+                        Text(pool.statusSummary ?? pool.organizationName)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+
+                    Spacer(minLength: 8)
+
+                    // Prepaid balance readout + optional monthly spend
+                    HStack(spacing: 12) {
+                        if let spend = pool.monthlySpendUSD, spend > 0 {
+                            VStack(alignment: .trailing, spacing: 1) {
+                                Text("CE MOIS")
+                                    .font(.system(size: 8.5, weight: .bold))
+                                    .foregroundStyle(.tertiary)
+                                    .tracking(0.6)
+                                Text(AIMFormat.amount(spend, unit: "USD"))
+                                    .font(.system(size: 12, weight: .semibold, design: .rounded))
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+
+                        VStack(alignment: .trailing, spacing: 1) {
+                            Text("SOLDE PRÉPAYÉ")
+                                .font(.system(size: 8.5, weight: .bold))
+                                .foregroundStyle(.tertiary)
+                                .tracking(0.6)
+                            if let purch = pool.purchasedCredit {
+                                Text(AIMFormat.amount(purch.remainingUSD, unit: "USD"))
+                                    .font(.system(size: 14, weight: .bold, design: .rounded))
+                                    .monospacedDigit()
+                            } else {
+                                Button("Saisir ✎") { editingPoolCredits = pool }
+                                    .buttonStyle(.plain)
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundStyle(AIMPalette.healthy)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(t.inset))
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(t.hairline, lineWidth: 1))
+
+                    HStack(spacing: 5) {
+                        Button { addingKeyForPool = pool } label: {
+                            Label("Clé", systemImage: "plus")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+
+                        Button { editingPoolCredits = pool } label: {
+                            Image(systemName: "pencil")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .help("Modifier le solde prépayé")
+
+                        Button { onOpenSettings() } label: {
+                            Image(systemName: "key")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .help("Configurer la clé dans le Trousseau (Réglages)")
+
+                        if let urlStr = pool.consoleURL, let url = URL(string: urlStr) {
+                            Button { NSWorkspace.shared.open(url) } label: {
+                                Image(systemName: "arrow.up.right.square")
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .help("Ouvrir la console Billing")
+                        }
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+
+                if !pool.keys.isEmpty {
+                    Divider().opacity(0.4)
+                    VStack(spacing: 0) {
+                        ForEach(Array(pool.keys.enumerated()), id: \.element.id) { idx, key in
+                            if idx > 0 { Divider().opacity(0.3) }
+                            HStack(spacing: 10) {
+                                Text(key.name)
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .frame(width: 130, alignment: .leading)
+                                Text(key.keyHint)
+                                    .font(.system(size: 10.5, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                    .textSelection(.enabled)
+                                Spacer()
+                                if let envFile = key.localEnvFile {
+                                    Button {
+                                        NSPasteboard.general.clearContents()
+                                        NSPasteboard.general.setString(envFile, forType: .string)
+                                        model.statusMessage = "Chemin copié : \(envFile)"
+                                    } label: {
+                                        Text("\(envFile) · \(key.localEnvVar ?? "API_KEY")")
+                                            .font(.system(size: 10, design: .monospaced))
+                                            .foregroundStyle(AIMPalette.healthy)
+                                            .padding(.horizontal, 7)
+                                            .padding(.vertical, 2.5)
+                                            .background(Capsule().fill(AIMPalette.healthy.opacity(0.12)))
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                                ScopeBadge(scope: key.scope)
+                                    .frame(width: 110, alignment: .leading)
+                                if key.source == "manual" {
+                                    Button { model.deleteAPIKey(id: key.id) } label: {
+                                        Image(systemName: "trash").font(.system(size: 10.5))
+                                    }
+                                    .buttonStyle(.plain)
+                                    .foregroundStyle(AIMPalette.critical.opacity(0.8))
+                                }
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 8)
+                            .background(t.inset.opacity(0.4))
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -918,29 +1122,40 @@ private struct PoolCreditsEditorSheet: View {
         return max(0, g - r)
     }
 
+    private var isPaidOnly: Bool {
+        pool.billingKind == .paidPrepaid
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Crédits API · \(pool.organizationName)")
+            Text(isPaidOnly ? "Solde prépayé · \(pool.displayName)" : "Crédits API · \(pool.organizationName)")
                 .font(.system(size: 16, weight: .semibold))
 
-            HStack(spacing: 10) {
-                OptionalNumberField(title: "Crédits offerts ($)", value: $grantedUSD)
-                OptionalNumberField(title: "Restants ($)", value: $remainingUSD)
-                OptionalNumberField(title: "Prépayé acheté ($)", value: $purchasedUSD)
-            }
-
-            HStack {
-                Text("Dépensé calculé sur les crédits offerts :")
+            if isPaidOnly {
+                Text("Clé financée en crédit payé (pay-as-you-go). Elle n'est pas comptabilisée dans les crédits offerts à écouler.")
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
-                Text(AIMFormat.amount(computedSpent, unit: "USD"))
-                    .font(.system(size: 12.5, weight: .bold, design: .rounded))
-                    .monospacedDigit()
-            }
+                OptionalNumberField(title: "Solde prépayé restant ($)", value: $purchasedUSD)
+            } else {
+                HStack(spacing: 10) {
+                    OptionalNumberField(title: "Crédits offerts ($)", value: $grantedUSD)
+                    OptionalNumberField(title: "Restants ($)", value: $remainingUSD)
+                    OptionalNumberField(title: "Prépayé acheté ($)", value: $purchasedUSD)
+                }
 
-            Toggle("Date d'attribution", isOn: $hasDateGranted)
-            if hasDateGranted {
-                DatePicker("Accordé le", selection: $dateGranted, displayedComponents: .date)
+                HStack {
+                    Text("Dépensé calculé sur les crédits offerts :")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                    Text(AIMFormat.amount(computedSpent, unit: "USD"))
+                        .font(.system(size: 12.5, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                }
+
+                Toggle("Date d'attribution", isOn: $hasDateGranted)
+                if hasDateGranted {
+                    DatePicker("Accordé le", selection: $dateGranted, displayedComponents: .date)
+                }
             }
 
             Toggle("Date d'expiration / renouvellement", isOn: $hasExpiresAt)
@@ -954,10 +1169,10 @@ private struct PoolCreditsEditorSheet: View {
                 Button("Enregistrer") {
                     model.updatePoolCredits(
                         orgID: pool.orgID,
-                        grantedUSD: grantedUSD,
-                        remainingUSD: remainingUSD,
+                        grantedUSD: isPaidOnly ? nil : grantedUSD,
+                        remainingUSD: isPaidOnly ? nil : remainingUSD,
                         purchasedUSD: purchasedUSD,
-                        dateGranted: hasDateGranted ? dateGranted : nil,
+                        dateGranted: (!isPaidOnly && hasDateGranted) ? dateGranted : nil,
                         expiresAt: hasExpiresAt ? expiresAt : nil
                     )
                     dismiss()
@@ -970,11 +1185,19 @@ private struct PoolCreditsEditorSheet: View {
         .frame(width: 470)
         .preferredColorScheme(model.state.settings.appearance.colorScheme)
         .onAppear {
-            grantedUSD = pool.promotionalCredit?.grantedUSD ?? 200
-            remainingUSD = pool.promotionalCredit?.remainingUSD ?? 200
-            purchasedUSD = pool.purchasedCredit?.remainingUSD
-            if let dg = pool.promotionalCredit?.dateGranted { hasDateGranted = true; dateGranted = dg }
-            if let ex = pool.promotionalCredit?.expiresAt { hasExpiresAt = true; expiresAt = ex }
+            if isPaidOnly {
+                grantedUSD = nil
+                remainingUSD = nil
+                purchasedUSD = pool.purchasedCredit?.remainingUSD
+                hasExpiresAt = pool.purchasedCredit?.expiresAt != nil
+                if let ex = pool.purchasedCredit?.expiresAt { expiresAt = ex }
+            } else {
+                grantedUSD = pool.promotionalCredit?.grantedUSD ?? 200
+                remainingUSD = pool.promotionalCredit?.remainingUSD ?? 200
+                purchasedUSD = pool.purchasedCredit?.remainingUSD
+                if let dg = pool.promotionalCredit?.dateGranted { hasDateGranted = true; dateGranted = dg }
+                if let ex = pool.promotionalCredit?.expiresAt { hasExpiresAt = true; expiresAt = ex }
+            }
         }
     }
 }

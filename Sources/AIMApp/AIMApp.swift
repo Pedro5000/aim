@@ -116,6 +116,7 @@ final class AppModel {
     func mutate(_ body: @escaping @Sendable (inout AppSettings) -> Void) {
         Task {
             self.state = await engine.updateSettings(body)
+            self.secretOrigins = await engine.secretOrigins()
         }
     }
 

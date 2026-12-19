@@ -5,12 +5,14 @@ enum QuickEditTarget: Identifiable {
     case anthropicProfile(String)
     case openClaw
     case geminiAPI
+    case mammouth
 
     var id: String {
         switch self {
         case .anthropicProfile(let id): return "anthropic:\(id)"
         case .openClaw: return "openclaw"
         case .geminiAPI: return "gemini-api"
+        case .mammouth: return "mammouth"
         }
     }
 }
@@ -31,6 +33,8 @@ struct QuickEditAccountSheet: View {
                 OpenClawQuickEditor(model: model, onClose: { dismiss() })
             case .geminiAPI:
                 GeminiAPIQuickEditor(model: model, onClose: { dismiss() })
+            case .mammouth:
+                MammouthQuickEditor(model: model, onClose: { dismiss() })
             }
         }
         .padding(20)
@@ -316,6 +320,100 @@ private struct GeminiAPIQuickEditor: View {
             balance = c.manualBalance
             spend = c.manualSpend
             if let v = c.validUntil { hasValidUntil = true; validUntil = v }
+        }
+    }
+}
+
+private struct MammouthQuickEditor: View {
+    var model: AppModel
+    var onClose: () -> Void
+
+    @State private var planName = "Standard"
+    @State private var usedPercent: Double?
+    @State private var hasReset = false
+    @State private var resetsAt = ResetCalendar.startOfNextMonth(after: Date())
+    @State private var apiLimit: Double?
+    @State private var apiRemaining: Double?
+    @State private var probeCommand = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Mammouth AI")
+                .font(.system(size: 16, weight: .semibold))
+
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Formule")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                    Picker("Formule", selection: $planName) {
+                        Text("Starter").tag("Starter")
+                        Text("Standard").tag("Standard")
+                        Text("Expert").tag("Expert")
+                        Text("API seul").tag("API")
+                    }
+                    .labelsHidden()
+                }
+                OptionalNumberField(title: "Quota utilisé (%)", value: $usedPercent)
+            }
+
+            HStack(spacing: 8) {
+                Button("0 %") { usedPercent = 0 }
+                Button("25 %") { usedPercent = 25 }
+                Button("50 %") { usedPercent = 50 }
+                Button("100 %") { usedPercent = 100 }
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+
+            Toggle("Date de renouvellement / reset", isOn: $hasReset)
+            if hasReset {
+                DatePicker("Renouvellement", selection: $resetsAt, displayedComponents: .date)
+            }
+
+            HStack(spacing: 10) {
+                OptionalNumberField(title: "Crédits API inclus ($)", value: $apiLimit)
+                OptionalNumberField(title: "API restant ($)", value: $apiRemaining)
+            }
+
+            TextField("Sonde shell facultative (JSON { usedPercent, resetsAt })", text: $probeCommand)
+                .textFieldStyle(.roundedBorder)
+                .font(.system(size: 11.5, design: .monospaced))
+
+            HStack {
+                Button("Annuler") { onClose() }.keyboardShortcut(.cancelAction)
+                Spacer()
+                Button("Enregistrer") {
+                    let plan = planName
+                    let u = usedPercent
+                    let r: Date? = hasReset ? resetsAt : nil
+                    let al = apiLimit, ar = apiRemaining
+                    let p = probeCommand.trimmingCharacters(in: .whitespacesAndNewlines)
+                    model.mutate { settings in
+                        settings.mammouth.enabled = true
+                        settings.mammouth.planName = plan
+                        settings.mammouth.usedPercent = u
+                        settings.mammouth.resetsAt = r
+                        settings.mammouth.validUntil = r
+                        settings.mammouth.apiCredits.monthlyLimit = al
+                        settings.mammouth.apiCredits.mode = .balance
+                        settings.mammouth.apiCredits.manualBalance = ar
+                        settings.mammouth.probeCommand = p.isEmpty ? nil : p
+                    }
+                    onClose()
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .onAppear {
+            let m = model.state.settings.mammouth
+            planName = m.planName
+            usedPercent = m.usedPercent
+            if let r = m.resetsAt ?? m.validUntil { hasReset = true; resetsAt = r }
+            apiLimit = m.apiCredits.monthlyLimit
+            apiRemaining = m.apiCredits.manualBalance
+            probeCommand = m.probeCommand ?? ""
         }
     }
 }

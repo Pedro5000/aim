@@ -13,12 +13,16 @@ public struct SecretAccount: Hashable, Sendable, Identifiable {
     public var id: String { rawValue }
 
     public static let anthropic = SecretAccount(rawValue: "anthropic")
+    public static let openai = SecretAccount(rawValue: "openai")
+    public static let openaiAdmin = SecretAccount(rawValue: "openai-admin")
     public static let xai = SecretAccount(rawValue: "xai")
     public static let xaiManagement = SecretAccount(rawValue: "xai-management")
     public static let gemini = SecretAccount(rawValue: "gemini")
+    public static let elevenLabs = SecretAccount(rawValue: "elevenlabs")
+    public static let mammouth = SecretAccount(rawValue: "mammouth")
 
     /// Slots that exist whatever the profile list.
-    public static let fixed: [SecretAccount] = [.anthropic, .xai, .xaiManagement, .gemini]
+    public static let fixed: [SecretAccount] = [.anthropic, .openai, .openaiAdmin, .xai, .xaiManagement, .gemini, .elevenLabs, .mammouth]
 
     public static func anthropicAdmin(profileID: String) -> SecretAccount {
         let suffix = profileSuffix(profileID)
@@ -32,7 +36,7 @@ public struct SecretAccount: Hashable, Sendable, Identifiable {
             let account = anthropicAdmin(profileID: profile.id)
             if !out.contains(account) { out.append(account) }
         }
-        out.append(contentsOf: [.xai, .xaiManagement, .gemini])
+        out.append(contentsOf: [.openai, .openaiAdmin, .xai, .xaiManagement, .gemini, .elevenLabs, .mammouth])
         return out
     }
 
@@ -60,9 +64,13 @@ public struct SecretAccount: Hashable, Sendable, Identifiable {
             return ["ANTHROPIC_ADMIN_KEY_\(envSuffix)"]
         }
         switch rawValue {
+        case "openai": return ["OPENAI_API_KEY"]
+        case "openai-admin": return ["OPENAI_ADMIN_KEY"]
         case "xai": return ["XAI_API_KEY"]
         case "xai-management": return ["XAI_MANAGEMENT_KEY"]
         case "gemini": return ["GEMINI_API_KEY", "GOOGLE_API_KEY"]
+        case "elevenlabs": return ["ELEVENLABS_API_KEY", "XI_API_KEY"]
+        case "mammouth": return ["MAMMOUTH_API_KEY"]
         default: return []
         }
     }
@@ -70,9 +78,13 @@ public struct SecretAccount: Hashable, Sendable, Identifiable {
     public var primaryEnvironmentName: String {
         if isAnthropicAdmin { return "ANTHROPIC_API_KEY" }
         switch rawValue {
+        case "openai": return "OPENAI_API_KEY"
+        case "openai-admin": return "OPENAI_ADMIN_KEY"
         case "xai": return "XAI_API_KEY"
         case "xai-management": return "XAI_MANAGEMENT_KEY"
         case "gemini": return "GEMINI_API_KEY"
+        case "elevenlabs": return "ELEVENLABS_API_KEY"
+        case "mammouth": return "MAMMOUTH_API_KEY"
         default: return rawValue.uppercased()
         }
     }
@@ -82,9 +94,13 @@ public struct SecretAccount: Hashable, Sendable, Identifiable {
             return suffix.isEmpty ? "Clé Admin Anthropic (claude)" : "Clé Admin Anthropic (claude-\(suffix))"
         }
         switch rawValue {
+        case "openai": return "Clé API OpenAI"
+        case "openai-admin": return "Clé Admin OpenAI"
         case "xai": return "Clé API xAI"
         case "xai-management": return "Clé Management xAI"
         case "gemini": return "Clé API Gemini"
+        case "elevenlabs": return "Clé API ElevenLabs"
+        case "mammouth": return "Clé API Mammouth AI"
         default: return rawValue
         }
     }
@@ -93,32 +109,48 @@ public struct SecretAccount: Hashable, Sendable, Identifiable {
 public struct ResolvedSecrets: Equatable, Sendable {
     /// Anthropic Admin keys keyed by slot (`anthropic`, `anthropic-work`, …).
     public var anthropicAdmin: [String: String]
+    public var openai: String?
+    public var openaiAdmin: String?
     public var xai: String?
     public var xaiManagement: String?
     public var gemini: String?
+    public var elevenLabs: String?
+    public var mammouth: String?
 
     public init(
         anthropic: String? = nil,
         anthropicAdmin: [String: String] = [:],
+        openai: String? = nil,
+        openaiAdmin: String? = nil,
         xai: String? = nil,
         xaiManagement: String? = nil,
-        gemini: String? = nil
+        gemini: String? = nil,
+        elevenLabs: String? = nil,
+        mammouth: String? = nil
     ) {
         var admin = anthropicAdmin
         if let anthropic { admin[SecretAccount.anthropic.rawValue] = anthropic }
         self.anthropicAdmin = admin
+        self.openai = openai
+        self.openaiAdmin = openaiAdmin
         self.xai = xai
         self.xaiManagement = xaiManagement
         self.gemini = gemini
+        self.elevenLabs = elevenLabs
+        self.mammouth = mammouth
     }
 
     public var anthropic: String? { anthropicAdmin[SecretAccount.anthropic.rawValue] }
 
     public func value(for account: SecretAccount) -> String? {
         switch account {
+        case .openai: return openai
+        case .openaiAdmin: return openaiAdmin
         case .xai: return xai
         case .xaiManagement: return xaiManagement
         case .gemini: return gemini
+        case .elevenLabs: return elevenLabs
+        case .mammouth: return mammouth
         default: return anthropicAdmin[account.rawValue]
         }
     }
@@ -250,9 +282,13 @@ public enum SecretResolver {
         }
         return ResolvedSecrets(
             anthropicAdmin: admin,
+            openai: lookup(.openai, store: store, environment: environment, envFile: envFile).value,
+            openaiAdmin: lookup(.openaiAdmin, store: store, environment: environment, envFile: envFile).value,
             xai: lookup(.xai, store: store, environment: environment, envFile: envFile).value,
             xaiManagement: lookup(.xaiManagement, store: store, environment: environment, envFile: envFile).value,
-            gemini: lookup(.gemini, store: store, environment: environment, envFile: envFile).value
+            gemini: lookup(.gemini, store: store, environment: environment, envFile: envFile).value,
+            elevenLabs: lookup(.elevenLabs, store: store, environment: environment, envFile: envFile).value,
+            mammouth: lookup(.mammouth, store: store, environment: environment, envFile: envFile).value
         )
     }
 

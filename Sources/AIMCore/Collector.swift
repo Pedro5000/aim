@@ -98,15 +98,33 @@ public final class QuotaCoordinator: Sendable {
                 return Part(snapshots: snaps, diagnostics: [diag], billings: [])
             }
 
+            // 6b. OpenAI API paid key validation (/v1/models) & optional org costs
+            group.addTask {
+                let (billings, diags) = await self.collectOpenAIAPI(settings: settings, secrets: secrets, now: now)
+                return Part(snapshots: [], diagnostics: diags, billings: billings)
+            }
+
             // 7. xAI API & Management prepaid balance
             group.addTask {
-                let (snaps, diags) = await self.collectXAI(settings: settings, secrets: secrets, home: home, now: now)
-                return Part(snapshots: snaps, diagnostics: diags, billings: [])
+                let (snaps, billings, diags) = await self.collectXAI(settings: settings, secrets: secrets, home: home, now: now)
+                return Part(snapshots: snaps, diagnostics: diags, billings: billings)
             }
 
             // 8. Gemini API key validation (/v1beta/models)
             group.addTask {
-                let (snaps, diags) = await self.collectGeminiAPI(settings: settings, secrets: secrets, home: home, now: now)
+                let (snaps, billings, diags) = await self.collectGeminiAPI(settings: settings, secrets: secrets, home: home, now: now)
+                return Part(snapshots: snaps, diagnostics: diags, billings: billings)
+            }
+
+            // 8b. ElevenLabs subscription credits (/v1/user/subscription)
+            group.addTask {
+                let (snaps, diags) = await self.collectElevenLabs(secrets: secrets, now: now)
+                return Part(snapshots: snaps, diagnostics: diags, billings: [])
+            }
+
+            // 8c. Mammouth AI (optional API key / probe)
+            group.addTask {
+                let (snaps, diags) = await self.collectMammouth(settings: settings, secrets: secrets, home: home, now: now)
                 return Part(snapshots: snaps, diagnostics: diags, billings: [])
             }
 
@@ -126,8 +144,8 @@ public final class QuotaCoordinator: Sendable {
         let profileIDs = settings.anthropicProfiles.map(\.id)
         let order = profileIDs + ["claudeplatform"] + profileIDs.map { "anthropic-admin-\($0)" } + [
             "agy", "gemini-web", "googledeveloper", "gemini-api", "probe-openclaw",
-            "codexbar-codex", "local-codex",
-            "grok", "xai-api"
+            "codexbar-codex", "local-codex", "openai-api",
+            "grok", "xai-api", "elevenlabs", "mammouth"
         ]
         allDiagnostics.sort { a, b in
             let ia = order.firstIndex(of: a.id) ?? 99
@@ -150,12 +168,21 @@ public final class QuotaCoordinator: Sendable {
             return diag?.message ?? "Aucune réponse."
         }
         switch account {
+        case .openai, .openaiAdmin:
+            let (_, diags) = await collectOpenAIAPI(settings: settings, secrets: secrets, now: now)
+            return diags.first?.message ?? "Aucune clé OpenAI configurée."
         case .xai, .xaiManagement:
-            let (_, diags) = await collectXAI(settings: settings, secrets: secrets, home: FileManager.default.homeDirectoryForCurrentUser.path, now: now)
+            let (_, _, diags) = await collectXAI(settings: settings, secrets: secrets, home: FileManager.default.homeDirectoryForCurrentUser.path, now: now)
             return diags.first?.message ?? "Aucune clé xAI configurée."
         case .gemini:
-            let (_, diags) = await collectGeminiAPI(settings: settings, secrets: secrets, home: FileManager.default.homeDirectoryForCurrentUser.path, now: now)
+            let (_, _, diags) = await collectGeminiAPI(settings: settings, secrets: secrets, home: FileManager.default.homeDirectoryForCurrentUser.path, now: now)
             return diags.first?.message ?? "Aucune clé Gemini configurée."
+        case .elevenLabs:
+            let (_, diags) = await collectElevenLabs(secrets: secrets, now: now)
+            return diags.first?.message ?? "Aucune clé ElevenLabs configurée."
+        case .mammouth:
+            let (_, diags) = await collectMammouth(settings: settings, secrets: secrets, home: FileManager.default.homeDirectoryForCurrentUser.path, now: now)
+            return diags.first?.message ?? "Aucune clé Mammouth configurée."
         default:
             return "Aucun test disponible pour « \(account.title) »."
         }
@@ -572,14 +599,86 @@ public final class QuotaCoordinator: Sendable {
         )
     }
 
-    private func collectXAI(settings: AppSettings, secrets: ResolvedSecrets, home: String, now: Date) async -> ([AccountSnapshot], [CollectorDiagnostic]) {
+    private func collectOpenAIAPI(settings: AppSettings, secrets: ResolvedSecrets, now: Date) async -> ([CachedPlatformBilling], [CollectorDiagnostic]) {
+        let key = secrets.openai?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let adminKey = secrets.openaiAdmin?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (key?.isEmpty == false) || (adminKey?.isEmpty == false) else { return ([], []) }
+
+        let start = Date()
+        var modelCount: Int?
+        var monthlySpend: Double?
+        var hadError = false
+        var messages: [String] = []
+
+        if let key, !key.isEmpty, let url = URL(string: "https://api.openai.com/v1/models") {
+            let resp = await http.get(url: url, headers: ["Authorization": "Bearer \(key)", "accept": "application/json"], timeout: 12)
+            if let err = resp.error {
+                hadError = true; messages.append("API OpenAI injoignable : \(err)")
+            } else if resp.status == 401 || resp.status == 403 {
+                hadError = true; messages.append("Clé API OpenAI refusée (HTTP \(resp.status)).")
+            } else if (200..<300).contains(resp.status) {
+                modelCount = OpenAIAPIParser.modelCount(from: resp.body)
+                messages.append(modelCount.map { "Clé active · \($0) modèles" } ?? "Clé active")
+            }
+        }
+
+        if let adminKey, !adminKey.isEmpty {
+            let monthStart = Int(ResetCalendar.startOfMonth(containing: now).timeIntervalSince1970)
+            var components = URLComponents(string: "https://api.openai.com/v1/organization/costs")
+            components?.queryItems = [
+                URLQueryItem(name: "start_time", value: "\(monthStart)"),
+                URLQueryItem(name: "bucket_width", value: "1d"),
+                URLQueryItem(name: "limit", value: "31")
+            ]
+            if let url = components?.url {
+                let resp = await http.get(url: url, headers: ["Authorization": "Bearer \(adminKey)", "accept": "application/json"], timeout: 12)
+                if resp.error == nil, (200..<300).contains(resp.status),
+                   let parsed = OpenAIAPIParser.parseOrganizationCosts(resp.body) {
+                    monthlySpend = parsed.spendUSD
+                    messages.append("Dépense ce mois : \(AIMFormat.amount(parsed.spendUSD, unit: "USD"))")
+                }
+            }
+        }
+
+        var billings: [CachedPlatformBilling] = []
+        if modelCount != nil || monthlySpend != nil {
+            let statusNote = modelCount.map { "Clé active · \($0) modèles" } ?? "Clé OpenAI active"
+            let purch = settings.openaiAPI.manualBalance.map { PurchasedCreditInfo(remainingUSD: $0) }
+                ?? settings.openaiAPI.purchasedBalanceUSD.map { PurchasedCreditInfo(remainingUSD: $0) }
+            billings.append(CachedPlatformBilling(
+                orgID: ProviderKind.openaiAPI.accountID,
+                organizationName: "OpenAI API",
+                accountEmail: statusNote,
+                capturedAt: now,
+                source: AIMSource.openaiAPI,
+                promotionalCredit: nil,
+                purchasedCredit: purch,
+                totalBalanceUSD: purch?.remainingUSD,
+                monthlySpendUSD: monthlySpend
+            ))
+        }
+
+        let diag = CollectorDiagnostic(
+            id: "openai-api",
+            name: "API OpenAI (payée)",
+            status: hadError ? .error : (billings.isEmpty ? .empty : .ok),
+            snapshotCount: billings.count,
+            durationMs: elapsedMs(since: start),
+            message: messages.isEmpty ? "Clé OpenAI vérifiée." : messages.joined(separator: " · "),
+            checkedAt: now
+        )
+        return (billings, [diag])
+    }
+
+    private func collectXAI(settings: AppSettings, secrets: ResolvedSecrets, home: String, now: Date) async -> ([AccountSnapshot], [CachedPlatformBilling], [CollectorDiagnostic]) {
         let key = secrets.xai?.trimmingCharacters(in: .whitespacesAndNewlines)
         let mgmt = secrets.xaiManagement?.trimmingCharacters(in: .whitespacesAndNewlines)
         let probe = settings.xaiAPI.probeCommand?.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard (key?.isEmpty == false) || (mgmt?.isEmpty == false) || (probe?.isEmpty == false) else { return ([], []) }
+        guard (key?.isEmpty == false) || (mgmt?.isEmpty == false) || (probe?.isEmpty == false) else { return ([], [], []) }
 
         let start = Date()
         var snapshots: [AccountSnapshot] = []
+        var billings: [CachedPlatformBilling] = []
         var keyInfo: XAIAPIParser.KeyInfo?
         var headers: [String: String] = [:]
         var prepaid: XAIAPIParser.PrepaidBalance?
@@ -627,57 +726,45 @@ public final class QuotaCoordinator: Sendable {
         }
 
         if keyInfo != nil || prepaid != nil {
-            var windows: [QuotaWindow] = []
-            let limit = keyInfo?.grantedUSD ?? settings.xaiAPI.monthlyLimit
-            let startOfMonth = ResetCalendar.startOfMonth(containing: now)
-            let resets = settings.xaiAPI.validUntil ?? settings.xaiAPI.resetsAt ?? ResetCalendar.startOfNextMonth(after: now)
-            let duration = max(24 * 3600, resets.timeIntervalSince(startOfMonth))
-
-            if let prepaid {
-                var w = QuotaWindow(kind: .monthly, label: "Prépayé", unit: "USD", resetsAt: resets, validUntil: resets, windowSeconds: duration)
-                w.balance = prepaid.remainingUSD
-                if let limit, limit > 0 { w.limitAmount = limit }
-                if prepaid.owedUSD > 0 {
-                    w.detail = "Dû : \(AIMFormat.amount(prepaid.owedUSD, unit: "USD"))"
-                    w.usedPercent = 100; w.remainingPercent = 0
-                }
-                windows.append(QuotaMath.normalize(w))
-            }
-            if let rpm = RateLimitHeaderParser.requestWindow(headers: headers, now: now) { windows.append(rpm) }
-            if let tpm = RateLimitHeaderParser.tokenWindow(headers: headers, now: now) { windows.append(tpm) }
-
-            snapshots.append(AccountSnapshot(
-                accountID: ProviderKind.xaiAPI.accountID,
-                provider: .xaiAPI,
-                displayName: ProviderKind.xaiAPI.displayName,
+            let paidRem = prepaid?.remainingUSD ?? keyInfo?.remainingUSD ?? settings.xaiAPI.purchasedBalanceUSD ?? settings.xaiAPI.manualBalance
+            let statusNote: String = {
+                if let prepaid, prepaid.owedUSD > 0 { return "Dû : \(AIMFormat.amount(prepaid.owedUSD, unit: "USD"))" }
+                if let name = keyInfo?.name, !name.isEmpty { return "Clé active · \(name)" }
+                return prepaid != nil ? "Solde lu via API Management xAI" : "Clé xAI active"
+            }()
+            billings.append(CachedPlatformBilling(
+                orgID: ProviderKind.xaiAPI.accountID,
+                organizationName: "xAI API",
+                accountEmail: statusNote,
                 capturedAt: now,
                 source: AIMSource.xaiAPI,
-                windows: windows,
-                planLabel: keyInfo?.name,
-                note: prepaid != nil ? "Solde prépayé lu via l'API Management xAI." : "Clé xAI active.",
-                launchCLI: "zsh"
+                promotionalCredit: nil,
+                purchasedCredit: paidRem.map { PurchasedCreditInfo(remainingUSD: $0) },
+                totalBalanceUSD: paidRem,
+                monthlySpendUSD: keyInfo?.spentUSD
             ))
         }
 
         let diag = CollectorDiagnostic(
             id: "xai-api",
-            name: "API xAI",
-            status: hadError ? .error : (snapshots.isEmpty ? .empty : .ok),
-            snapshotCount: snapshots.count,
+            name: "API xAI (payée)",
+            status: hadError ? .error : (billings.isEmpty && snapshots.isEmpty ? .empty : .ok),
+            snapshotCount: billings.count + snapshots.count,
             durationMs: elapsedMs(since: start),
             message: messages.isEmpty ? "Clé xAI valide." : messages.joined(separator: " "),
             checkedAt: now
         )
-        return (snapshots, [diag])
+        return (snapshots, billings, [diag])
     }
 
-    private func collectGeminiAPI(settings: AppSettings, secrets: ResolvedSecrets, home: String, now: Date) async -> ([AccountSnapshot], [CollectorDiagnostic]) {
+    private func collectGeminiAPI(settings: AppSettings, secrets: ResolvedSecrets, home: String, now: Date) async -> ([AccountSnapshot], [CachedPlatformBilling], [CollectorDiagnostic]) {
         let key = secrets.gemini?.trimmingCharacters(in: .whitespacesAndNewlines)
         let probe = settings.geminiAPI.probeCommand?.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard (key?.isEmpty == false) || (probe?.isEmpty == false) else { return ([], []) }
+        guard (key?.isEmpty == false) || (probe?.isEmpty == false) else { return ([], [], []) }
 
         let start = Date()
         var snapshots: [AccountSnapshot] = []
+        var billings: [CachedPlatformBilling] = []
         var message = ""
         var status: DiagnosticStatus = .empty
 
@@ -711,14 +798,98 @@ public final class QuotaCoordinator: Sendable {
                     source: AIMSource.geminiAPI,
                     windows: windows,
                     planLabel: tier,
-                    note: "Clé valide · \(countText). Google AI Studio n'expose pas la conso en API (suivi sur plafond 100 $/mois).",
+                    note: "Clé valide · \(countText). Google AI Studio n'expose pas la conso en API.",
                     launchCLI: "gemini"
+                ))
+                let paidBal = settings.geminiPaidAPI.purchasedBalanceUSD ?? settings.geminiPaidAPI.manualBalance
+                billings.append(CachedPlatformBilling(
+                    orgID: "gemini-paid",
+                    organizationName: "Google Gemini API",
+                    accountEmail: "Clé active · \(countText) (\(tier))",
+                    capturedAt: now,
+                    source: AIMSource.geminiAPI,
+                    promotionalCredit: nil,
+                    purchasedCredit: paidBal.map { PurchasedCreditInfo(remainingUSD: $0) },
+                    totalBalanceUSD: paidBal,
+                    monthlySpendUSD: settings.geminiPaidAPI.manualSpend
                 ))
                 status = .ok; message = "Clé valide · \(countText) (\(tier))."
             }
         }
 
-        return (snapshots, [CollectorDiagnostic(id: "gemini-api", name: "API Gemini · 100 $/mois", status: status, snapshotCount: snapshots.count, durationMs: elapsedMs(since: start), message: message.isEmpty ? "Vérifiée." : message, checkedAt: now)])
+        return (snapshots, billings, [CollectorDiagnostic(id: "gemini-api", name: "API Gemini", status: status, snapshotCount: max(snapshots.count, billings.count), durationMs: elapsedMs(since: start), message: message.isEmpty ? "Vérifiée." : message, checkedAt: now)])
+    }
+
+    private func collectElevenLabs(secrets: ResolvedSecrets, now: Date) async -> ([AccountSnapshot], [CollectorDiagnostic]) {
+        guard let key = secrets.elevenLabs?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty else {
+            return ([], [])
+        }
+        let start = Date()
+        guard let url = URL(string: "https://api.elevenlabs.io/v1/user/subscription") else { return ([], []) }
+        let resp = await http.get(url: url, headers: ["xi-api-key": key, "accept": "application/json"], timeout: 12)
+        let ms = elapsedMs(since: start)
+
+        if let err = resp.error {
+            return ([], [CollectorDiagnostic(id: "elevenlabs", name: "API ElevenLabs", status: .error, snapshotCount: 0, durationMs: ms, message: "API ElevenLabs injoignable : \(err)", checkedAt: now)])
+        }
+        if resp.status == 401 || resp.status == 403 {
+            return ([], [CollectorDiagnostic(id: "elevenlabs", name: "API ElevenLabs", status: .error, snapshotCount: 0, durationMs: ms, message: "Clé API ElevenLabs refusée (HTTP \(resp.status)).", checkedAt: now)])
+        }
+        guard (200..<300).contains(resp.status),
+              let snap = ElevenLabsAPIParser.parseSnapshot(resp.body, now: now),
+              let sub = ElevenLabsAPIParser.parseSubscription(resp.body) else {
+            return ([], [CollectorDiagnostic(id: "elevenlabs", name: "API ElevenLabs", status: .empty, snapshotCount: 0, durationMs: ms, message: "Réponse /v1/user/subscription illisible (HTTP \(resp.status)).", checkedAt: now)])
+        }
+        let plan = AIMFormat.planDisplayName(sub.tier) ?? sub.tier?.capitalized ?? "Actif"
+        let rem = AIMFormat.amount(sub.remainingCharacters, unit: nil)
+        let lim = AIMFormat.amount(sub.characterLimit, unit: "crédits")
+        let resetText = sub.resetsAt.map { " · reset le \(AIMFormat.shortDate($0))" } ?? ""
+        return (
+            [snap],
+            [CollectorDiagnostic(id: "elevenlabs", name: "API ElevenLabs", status: .ok, snapshotCount: 1, durationMs: ms, message: "Plan \(plan) · \(rem) / \(lim) restants\(resetText).", checkedAt: now)]
+        )
+    }
+
+    private func collectMammouth(settings: AppSettings, secrets: ResolvedSecrets, home: String, now: Date) async -> ([AccountSnapshot], [CollectorDiagnostic]) {
+        let key = secrets.mammouth?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let probe = settings.mammouth.probeCommand?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (key?.isEmpty == false) || (probe?.isEmpty == false) else { return ([], []) }
+
+        let start = Date()
+        var snapshots: [AccountSnapshot] = []
+        var modelCount: Int?
+        var status: DiagnosticStatus = .empty
+        var message = ""
+
+        if let probe, !probe.isEmpty {
+            let res = await runner.runShell(probe, timeout: 8, currentDirectory: home)
+            if var snap = CustomProbeParser.parse(data: Data(res.stdout.utf8), accountID: ProviderKind.mammouth.accountID, provider: .mammouth, displayName: ProviderKind.mammouth.displayName, now: now, defaultKind: .monthly) {
+                snap.planLabel = settings.mammouth.planName
+                snap.launchURL = "https://mammouth.ai/app"
+                snapshots.append(snap)
+                status = .ok; message = "Sonde Mammouth lue."
+            } else {
+                status = .error; message = "Sonde Mammouth illisible."
+            }
+        }
+
+        if let key, !key.isEmpty, let url = URL(string: "https://api.mammouth.ai/v1/models") {
+            let resp = await http.get(url: url, headers: ["Authorization": "Bearer \(key)", "accept": "application/json"], timeout: 12)
+            if let err = resp.error {
+                status = .error; message = "API Mammouth injoignable : \(err)"
+            } else if resp.status == 401 || resp.status == 403 {
+                status = .error; message = "Clé API Mammouth refusée (HTTP \(resp.status))."
+            } else if (200..<300).contains(resp.status) {
+                modelCount = MammouthAPIParser.modelCount(from: resp.body)
+                status = .ok
+                message = modelCount.map { "Clé Mammouth active · \($0) modèles." } ?? "Clé Mammouth active."
+                if snapshots.isEmpty, let snap = ManualSnapshotBuilder.mammouth(config: settings.mammouth, apiModelCount: modelCount, now: now) {
+                    snapshots.append(snap)
+                }
+            }
+        }
+
+        return (snapshots, [CollectorDiagnostic(id: "mammouth", name: "Mammouth AI", status: status, snapshotCount: snapshots.count, durationMs: elapsedMs(since: start), message: message.isEmpty ? "Vérifié." : message, checkedAt: now)])
     }
 
     private func collectProbes(settings: AppSettings, home: String, now: Date) async -> ([AccountSnapshot], [CollectorDiagnostic]) {
@@ -864,16 +1035,10 @@ public enum ManualSnapshots {
             out.append(monthly)
         }
 
-        // API xAI (only if configured)
-        if !hasBudgetSignal(existing, accountID: ProviderKind.xaiAPI.accountID),
-           let xai = ManualSnapshotBuilder.monthlyBudget(
-            provider: .xaiAPI,
-            label: "Mensuel",
-            config: settings.xaiAPI,
-            now: now,
-            note: "Budget API xAI."
-           ) {
-            out.append(xai)
+        // Mammouth AI (visible when enabled in Settings or when API key / probe responded)
+        if !existing.contains(where: { $0.accountID == ProviderKind.mammouth.accountID }),
+           let mam = ManualSnapshotBuilder.mammouth(config: settings.mammouth, now: now) {
+            out.append(mam)
         }
 
         for offer in settings.customOffers {

@@ -287,6 +287,55 @@ public enum DemoData {
                     APIKeyRecord(id: "demo-g1", orgID: "gemini-api", name: "gemini-default", keyHint: "AIzaSyD-demo0…q9Wz", linkedAccount: "Google AI Studio", scope: "Palier payant", createdAt: now.addingTimeInterval(-40 * 86_400), localEnvFile: "~/.config/aim/env", localEnvVar: "GEMINI_API_KEY", source: "local-env")
                 ],
                 consoleURL: "https://aistudio.google.com/apikey"
+            ),
+            APICreditPoolReport(
+                orgID: "openai-api",
+                billingKind: .paidPrepaid,
+                providerFamily: "openai",
+                displayName: "API OpenAI",
+                organizationName: "OpenAI Platform",
+                purchasedCredit: PurchasedCreditInfo(remainingUSD: 24.50),
+                totalBalanceUSD: 24.50,
+                monthlySpendUSD: 3.10,
+                syncedAt: now,
+                isLive: true,
+                sourceLabel: "API OpenAI",
+                statusSummary: "Clé active · 82 modèles",
+                keys: [
+                    APIKeyRecord(id: "demo-o1", orgID: "openai-api", name: "openai-default", keyHint: "sk-proj-demo1…ab12", linkedAccount: "OpenAI Platform", scope: "Pay-as-you-go", createdAt: now.addingTimeInterval(-50 * 86_400), localEnvFile: "~/.config/aim/env", localEnvVar: "OPENAI_API_KEY", source: "local-env")
+                ],
+                consoleURL: "https://platform.openai.com/settings/organization/billing/overview"
+            ),
+            APICreditPoolReport(
+                orgID: "xai-api",
+                billingKind: .paidPrepaid,
+                providerFamily: "xai",
+                displayName: "API xAI",
+                organizationName: "xAI Console",
+                purchasedCredit: PurchasedCreditInfo(remainingUSD: 15.00),
+                totalBalanceUSD: 15.00,
+                syncedAt: now,
+                isLive: true,
+                sourceLabel: "API xAI",
+                statusSummary: "Clé active · solde prépayé",
+                consoleURL: "https://console.x.ai/"
+            ),
+            APICreditPoolReport(
+                orgID: "gemini-paid",
+                billingKind: .paidPrepaid,
+                providerFamily: "gemini",
+                displayName: "API Gemini (payée)",
+                organizationName: "Google AI Studio · Pay-as-you-go",
+                purchasedCredit: PurchasedCreditInfo(remainingUSD: 40.00),
+                totalBalanceUSD: 40.00,
+                syncedAt: now,
+                isLive: true,
+                sourceLabel: "API Gemini",
+                statusSummary: "Clé active · 50 modèles génératifs",
+                keys: [
+                    APIKeyRecord(id: "demo-gp1", orgID: "gemini-paid", name: "gemini-default", keyHint: "AIzaSyD-demo0…q9Wz", linkedAccount: "Google AI Studio", scope: "Palier payant", createdAt: now.addingTimeInterval(-40 * 86_400), localEnvFile: "~/.config/aim/env", localEnvVar: "GEMINI_API_KEY", source: "local-env")
+                ],
+                consoleURL: "https://aistudio.google.com/apikey"
             )
         ]
     }

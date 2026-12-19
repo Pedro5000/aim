@@ -10,8 +10,11 @@ public enum AIMSource {
     public static let grok = "grok"
     public static let localCodex = "local-codex"
     public static let anthropicAPI = "anthropic-api"
+    public static let openaiAPI = "openai-api"
     public static let xaiAPI = "xai-api"
     public static let geminiAPI = "gemini-api"
+    public static let elevenLabsAPI = "elevenlabs-api"
+    public static let mammouth = "mammouth"
     public static let probe = "probe"
     public static let manual = "manual"
     public static let demo = "demo"
@@ -22,7 +25,7 @@ public enum SourcePriority {
         switch source {
         case AIMSource.probe: return 95
         case AIMSource.codexbarWeb, AIMSource.codexbarCLI, AIMSource.codexbar, AIMSource.codexbarPlatform, AIMSource.codexbarGoogleDev: return 90
-        case AIMSource.anthropicAPI, AIMSource.xaiAPI, AIMSource.geminiAPI: return 85
+        case AIMSource.anthropicAPI, AIMSource.openaiAPI, AIMSource.xaiAPI, AIMSource.geminiAPI, AIMSource.elevenLabsAPI, AIMSource.mammouth: return 85
         case AIMSource.agy, AIMSource.grok: return 80
         case AIMSource.localCodex: return 60
         case AIMSource.manual: return 40
@@ -1194,6 +1197,124 @@ public enum GeminiAPIParser {
     }
 }
 
+public enum OpenAIAPIParser {
+    public static func modelCount(from data: Data) -> Int? {
+        guard let root = JSON.parse(data), let items = root["data"]?.array else { return nil }
+        return items.count
+    }
+
+    public static func parseOrganizationCosts(_ data: Data) -> (spendUSD: Double, hasEntries: Bool, nextPage: String?)? {
+        guard let root = JSON.parse(data), let buckets = root["data"]?.array else { return nil }
+        var total = 0.0
+        var hasEntries = false
+        for bucket in buckets {
+            for item in bucket["results"]?.array ?? [] {
+                if let amount = item["amount"]?["value"]?.double ?? item["amount"]?.double {
+                    total += amount
+                    hasEntries = true
+                }
+            }
+        }
+        let hasMore = root["has_more"]?.bool ?? false
+        let nextPage = hasMore ? root["next_page"]?.string : nil
+        return (total, hasEntries, nextPage)
+    }
+}
+
+public enum MammouthAPIParser {
+    public static func modelCount(from data: Data) -> Int? {
+        guard let root = JSON.parse(data), let items = root["data"]?.array else { return nil }
+        return items.count
+    }
+}
+
+public enum ElevenLabsAPIParser {
+    public struct SubscriptionInfo: Equatable, Sendable {
+        public var tier: String?
+        public var status: String?
+        public var characterCount: Double
+        public var characterLimit: Double
+        public var remainingCharacters: Double
+        public var resetsAt: Date?
+        public var durationSeconds: TimeInterval
+        public var canExtend: Bool
+    }
+
+    public static func parseSubscription(_ data: Data) -> SubscriptionInfo? {
+        guard let root = JSON.parse(data), root.object != nil else { return nil }
+        guard let limit = root["character_limit"]?.double, limit > 0 else { return nil }
+        let used = max(0, root["character_count"]?.double ?? 0)
+        let remaining = max(0, limit - used)
+        let resetsAt: Date? = root["next_character_count_reset_unix"]?.double.flatMap { ts in
+            ts > 1_000_000_000 ? Date(timeIntervalSince1970: ts) : nil
+        }
+        let refreshPeriod = (root["character_refresh_period"]?.string ?? root["billing_period"]?.string ?? "").lowercased()
+        let duration: TimeInterval = refreshPeriod.contains("annual") || refreshPeriod.contains("year")
+            ? 365 * 86_400
+            : 30 * 86_400
+        return SubscriptionInfo(
+            tier: root["tier"]?.string,
+            status: root["status"]?.string,
+            characterCount: used,
+            characterLimit: limit,
+            remainingCharacters: remaining,
+            resetsAt: resetsAt,
+            durationSeconds: duration,
+            canExtend: root["can_extend_character_limit"]?.bool ?? false
+        )
+    }
+
+    public static func parseSnapshot(_ data: Data, now: Date) -> AccountSnapshot? {
+        guard let sub = parseSubscription(data) else { return nil }
+        let usedPct = QuotaMath.clampPercent((sub.characterCount / sub.characterLimit) * 100.0)
+        let planLabel = AIMFormat.planDisplayName(sub.tier) ?? sub.tier?.capitalized
+        let remText = "\(AIMFormat.amount(sub.remainingCharacters, unit: nil)) / \(AIMFormat.amount(sub.characterLimit, unit: "crédits")) restants"
+
+        let window = QuotaMath.normalize(QuotaWindow(
+            kind: .monthly,
+            label: "Crédits mensuels",
+            usedPercent: usedPct,
+            usedAmount: sub.characterCount,
+            limitAmount: sub.characterLimit,
+            unit: "crédits",
+            resetsAt: sub.resetsAt,
+            validUntil: sub.resetsAt,
+            windowSeconds: sub.durationSeconds,
+            balance: sub.remainingCharacters,
+            detail: remText
+        ))
+
+        var validities: [ValidityNotice] = []
+        if let resetsAt = sub.resetsAt {
+            validities.append(ValidityNotice(
+                id: "elevenlabs|reset",
+                accountID: ProviderKind.elevenLabs.accountID,
+                accountName: ProviderKind.elevenLabs.displayName,
+                title: "Renouvellement crédits ElevenLabs",
+                kind: .creditRenewal,
+                date: resetsAt,
+                remainingSummary: remText,
+                isEstimated: false
+            ))
+        }
+
+        let statusNote = sub.status.map { "Statut : \($0)" }
+        let noteParts = [remText, statusNote].compactMap { $0 }
+        return AccountSnapshot(
+            accountID: ProviderKind.elevenLabs.accountID,
+            provider: .elevenLabs,
+            displayName: ProviderKind.elevenLabs.displayName,
+            capturedAt: now,
+            source: AIMSource.elevenLabsAPI,
+            windows: [window],
+            validities: validities,
+            planLabel: planLabel,
+            note: noteParts.joined(separator: " · "),
+            launchURL: ProviderKind.elevenLabs.defaultLaunchURL
+        )
+    }
+}
+
 // MARK: - Manual & Profile Sub-Quota Builders
 
 public enum ManualSnapshotBuilder {
@@ -1430,6 +1551,77 @@ public enum ManualSnapshotBuilder {
             planLabel: "OpenClaw",
             note: config.note,
             launchURL: "https://gemini.google.com/app"
+        )
+    }
+
+    public static func mammouth(
+        config: MammouthConfig,
+        apiModelCount: Int? = nil,
+        now: Date
+    ) -> AccountSnapshot? {
+        guard config.enabled || apiModelCount != nil else { return nil }
+        var windows: [QuotaWindow] = []
+        var validities: [ValidityNotice] = []
+        let resets = config.resetsAt ?? config.validUntil ?? ResetCalendar.startOfNextMonth(after: now)
+        let monthStart = ResetCalendar.startOfMonth(containing: now)
+        let duration = max(24 * 3600, resets.timeIntervalSince(monthStart))
+
+        if let used = config.usedPercent {
+            windows.append(QuotaMath.normalize(QuotaWindow(
+                kind: .monthly,
+                label: "Forfait \(config.planName)",
+                usedPercent: used,
+                resetsAt: resets,
+                validUntil: config.validUntil ?? resets,
+                windowSeconds: duration,
+                detail: config.resetsAt.map { "Reset prévu le \(AIMFormat.shortDate($0))" }
+            )))
+        } else {
+            windows.append(QuotaWindow(
+                kind: .monthly,
+                label: "Forfait \(config.planName)",
+                resetsAt: config.resetsAt,
+                validUntil: config.validUntil,
+                windowSeconds: duration,
+                detail: apiModelCount.map { "Clé API active · \($0) modèles · saisis ton % via le crayon" }
+                    ?? "Suivi manuel ou sonde shell (clique le crayon pour saisir % / reset)"
+            ))
+        }
+
+        if let apiWin = monthlyBudgetWindow(config: config.apiCredits, label: "Crédits API", now: now) {
+            windows.append(apiWin)
+        }
+
+        if let exp = config.validUntil ?? config.resetsAt {
+            validities.append(ValidityNotice(
+                id: "mammouth|renew",
+                accountID: ProviderKind.mammouth.accountID,
+                accountName: ProviderKind.mammouth.displayName,
+                title: "Renouvellement Mammouth (\(config.planName))",
+                kind: .subscriptionRenewal,
+                date: exp,
+                remainingSummary: config.usedPercent.map { "\(AIMFormat.percent(100 - $0)) restant" }
+            ))
+        }
+
+        let noteText: String? = {
+            if let count = apiModelCount {
+                return "API Mammouth active (\(count) modèles) · \(config.note ?? "chat multi-modèles")"
+            }
+            return config.note
+        }()
+
+        return AccountSnapshot(
+            accountID: ProviderKind.mammouth.accountID,
+            provider: .mammouth,
+            displayName: ProviderKind.mammouth.displayName,
+            capturedAt: now,
+            source: apiModelCount != nil ? AIMSource.mammouth : AIMSource.manual,
+            windows: windows,
+            validities: validities,
+            planLabel: config.planName,
+            note: noteText,
+            launchURL: "https://mammouth.ai/app"
         )
     }
 

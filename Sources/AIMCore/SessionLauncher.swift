@@ -104,6 +104,7 @@ public enum SessionLauncher {
         projectPath: String?,
         account: AccountReport,
         terminal: TerminalApp,
+        itermOpenInHotkeyWindow: Bool = true,
         category: SuggestionCategory? = nil,
         isPassive: Bool = false,
         promptOverride: String? = nil,
@@ -179,9 +180,12 @@ public enum SessionLauncher {
             environmentName: envName,
             envOverrides: account.launchEnvOverrides
         )
-        let script = appleScript(shell: shell, terminal: terminal)
+        let script = appleScript(shell: shell, terminal: terminal, itermOpenInHotkeyWindow: itermOpenInHotkeyWindow)
         let profileNote = account.launchEnvOverrides["CLAUDE_CONFIG_DIR"].map { " (profil \((($0 as NSString).lastPathComponent)))" } ?? ""
         let envNote = envName.map { " (\($0) lu depuis le trousseau)" } ?? ""
+        let targetDesc = (terminal == .iterm2 && itermOpenInHotkeyWindow)
+            ? "un onglet \(terminal.title) (Hotkey)"
+            : terminal.title
         return LaunchPlan(
             accountID: account.accountID,
             accountName: account.displayName,
@@ -193,7 +197,7 @@ public enum SessionLauncher {
             appleScript: script,
             openURL: nil,
             copiesPrompt: true,
-            summary: "Ouvre \(terminal.title) avec `\(executable)`\(profileNote)\(envNote). Brief copié dans le presse-papiers.",
+            summary: "Ouvre \(targetDesc) avec `\(executable)`\(profileNote)\(envNote). Brief copié dans le presse-papiers.",
             environmentName: envName
         )
     }
@@ -236,7 +240,11 @@ public enum SessionLauncher {
         return "if [ -z \"${\(environmentName):-}\" ]; then \(environmentName)=\"$(/usr/bin/security find-generic-password -s \(service) -a \(acct) -w 2>/dev/null || true)\"; fi; export \(environmentName)"
     }
 
-    public static func appleScript(shell: String, terminal: TerminalApp) -> String? {
+    public static func appleScript(
+        shell: String,
+        terminal: TerminalApp,
+        itermOpenInHotkeyWindow: Bool = true
+    ) -> String? {
         let escaped = LaunchSafety.appleScriptEscape(shell)
         switch terminal {
         case .terminal:
@@ -247,6 +255,53 @@ public enum SessionLauncher {
             end tell
             """
         case .iterm2:
+            if itermOpenInHotkeyWindow {
+                return """
+                tell application "iTerm"
+                    set targetWindow to missing value
+                    repeat with w in windows
+                        try
+                            if (is hotkey window of w) then
+                                set targetWindow to w
+                                exit repeat
+                            end if
+                        end try
+                    end repeat
+                    if targetWindow is not missing value then
+                        tell targetWindow
+                            set profName to ""
+                            try
+                                set profName to hotkey window profile
+                            end try
+                            if profName is not "" then
+                                set newTab to (create tab with profile profName)
+                            else
+                                set newTab to (create tab with default profile)
+                            end if
+                            tell current session of newTab
+                                write text "\(escaped)"
+                            end tell
+                            reveal hotkey window
+                        end tell
+                        activate
+                    else if (count of windows) > 0 then
+                        tell current window
+                            set newTab to (create tab with default profile)
+                            tell current session of newTab
+                                write text "\(escaped)"
+                            end tell
+                        end tell
+                        activate
+                    else
+                        activate
+                        create window with default profile
+                        tell current session of current window
+                            write text "\(escaped)"
+                        end tell
+                    end if
+                end tell
+                """
+            }
             return """
             tell application "iTerm"
                 activate

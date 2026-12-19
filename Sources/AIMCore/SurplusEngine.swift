@@ -63,6 +63,8 @@ public struct SurplusEngine: Sendable {
             paceRatio: paceRatio,
             isUnderUsed: underUsed,
             isExpired: isExpired,
+            isBlockedByParent: false,
+            blockedReason: nil,
             resetsAt: normalized.resetsAt,
             validUntil: normalized.validUntil,
             windowSeconds: normalized.windowSeconds ?? normalized.kind.defaultDuration,
@@ -71,6 +73,48 @@ public struct SurplusEngine: Sendable {
             summaryLine: summaryLine,
             health: health
         )
+    }
+
+    /// Gates scoped sub-windows (such as Claude's `Fable` quota) against their parent `.weekly` window.
+    /// When the parent weekly quota is exhausted, the scoped sub-quota cannot be consumed at all;
+    /// when the parent has less remaining headroom than the scoped window, usable surplus is capped by the parent.
+    public func applyParentGating(_ windows: [WindowMetrics]) -> [WindowMetrics] {
+        guard let parentWeekly = windows.first(where: { $0.kind == .weekly && $0.hasSignal && !$0.isExpired }) else {
+            return windows
+        }
+        let parentUsed = parentWeekly.usedPercent ?? 0
+        let parentRemaining = parentWeekly.remainingPercent ?? max(0, 100 - parentUsed)
+        let parentExhausted = parentUsed >= 99.5 || parentRemaining <= 0.5
+
+        return windows.map { win in
+            guard win.kind == .scopedWeekly && win.hasSignal else { return win }
+            var copy = win
+            if parentExhausted {
+                copy.isBlockedByParent = true
+                copy.blockedReason = "Bloqué par \(parentWeekly.label)"
+                copy.isUnderUsed = false
+                copy.surplusPercent = nil
+                copy.health = .silent
+                copy.summaryLine = "Inutilisable tant que \(parentWeekly.label) est épuisé"
+                return copy
+            }
+            if let scopedRem = copy.remainingPercent, parentRemaining < scopedRem {
+                if let rawSurplus = copy.surplusPercent {
+                    let capped = min(rawSurplus, parentRemaining)
+                    copy.surplusPercent = capped
+                    let elapsed = copy.elapsedPercent ?? 0
+                    copy.isUnderUsed = !copy.isExpired && elapsed >= minimumElapsedPercent && capped >= minimumSurplusPercent
+                    copy.health = QuotaHealth.evaluate(usedPercent: copy.usedPercent, underUsed: copy.isUnderUsed, hasSignal: copy.hasSignal)
+                }
+                let capNote = "plafonné à \(AIMFormat.percent(parentRemaining)) par \(parentWeekly.label)"
+                if let existing = copy.summaryLine, !existing.isEmpty {
+                    copy.summaryLine = "\(existing) · \(capNote)"
+                } else {
+                    copy.summaryLine = capNote
+                }
+            }
+            return copy
+        }
     }
 
     public func rollingStats(samples: [UsageSample], now: Date, paceUsed: Double?, paceElapsed: Double?) -> RollingStats? {
@@ -117,15 +161,23 @@ public struct SurplusEngine: Sendable {
         )
     }
 
-    public func rank(reports: [AccountReport]) -> [SurplusRank] {
+    public func rank(reports: [AccountReport], includeSessionWindows: Bool = true) -> [SurplusRank] {
         var ranks: [SurplusRank] = []
         var seenPools = Set<String>()
 
-        // Rank per best exploitable window on each account (including Fable even if general weekly is at 100%!).
+        // Rank per best usable window on each account (excluding parent-blocked sub-windows and paid API keys).
         for report in reports where report.hasSignal {
-            let bestWindow = report.windows
-                .filter { $0.hasSignal && !$0.isExpired && ($0.surplusPercent ?? 0) >= 1 && $0.kind != .rateLimit }
-                .max { ($0.surplusPercent ?? 0) < ($1.surplusPercent ?? 0) }
+            if report.provider == .xaiAPI || report.provider == .openaiAPI { continue }
+            let eligible = report.windows.filter { win in
+                guard win.hasSignal && !win.isExpired && !win.isBlockedByParent else { return false }
+                if !includeSessionWindows && win.kind == .session { return false }
+                guard (win.surplusPercent ?? 0) >= 1 && win.kind != .rateLimit else { return false }
+                if report.provider == .claudeProfile && (win.kind == .monthly || win.kind == .trial) {
+                    return false
+                }
+                return true
+            }
+            let bestWindow = eligible.max { ($0.surplusPercent ?? 0) < ($1.surplusPercent ?? 0) }
             guard let best = bestWindow, let surplus = best.surplusPercent, surplus >= 1 else { continue }
 
             if let pool = report.sharesPoolID {
@@ -177,6 +229,7 @@ public enum OpportunityEngine {
         validities: [ValidityNotice],
         suggestions: [Suggestion],
         expiryWarningDays: Int,
+        includeSessionWindows: Bool = true,
         now: Date
     ) -> [PassiveOpportunity] {
         var opportunities: [PassiveOpportunity] = []
@@ -216,7 +269,10 @@ public enum OpportunityEngine {
 
         // 2. Active quota windows with significant unused headroom before reset.
         for report in reports where report.hasSignal {
-            for win in report.windows where win.hasSignal && !win.isExpired && win.kind != .rateLimit && win.kind != .balance {
+            if report.provider == .xaiAPI || report.provider == .openaiAPI { continue }
+            for win in report.windows where win.hasSignal && !win.isExpired && !win.isBlockedByParent && win.kind != .rateLimit && win.kind != .balance {
+                if !includeSessionWindows && win.kind == .session { continue }
+                if report.provider == .claudeProfile && win.kind == .monthly { continue }
                 guard let rem = win.remainingPercent, rem >= 25 else { continue }
                 let timeLeft = win.resetsAt.map { $0.timeIntervalSince(now) }
                 let surplus = win.surplusPercent ?? 0

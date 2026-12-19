@@ -168,6 +168,9 @@ public struct LocalEnvKeyCandidate: Equatable, Sendable, Identifiable {
             case "anthropic": return "anthropic-default"
             case "gemini": return "gemini-default"
             case "openai": return "openai-default"
+            case "xai": return "xai-default"
+            case "elevenlabs": return "elevenlabs-default"
+            case "mammouth": return "mammouth-default"
             default: return "default"
             }
         }
@@ -217,15 +220,23 @@ public struct CachedPlatformBilling: Codable, Equatable, Sendable {
     }
 }
 
+public enum APICreditKind: String, Codable, Equatable, Sendable {
+    /// Included / promotional monthly credits that expire if unused (priority to spend).
+    case promotional
+    /// Paid prepaid / pay-as-you-go API keys funded out of pocket (keep track, do not rush to burn).
+    case paidPrepaid = "paid_prepaid"
+}
+
 // MARK: - Unified API Credit Pool Report (UI + Agent Export)
 
 public struct APICreditPoolReport: Equatable, Sendable, Identifiable {
     public var id: String { orgID }
-    public var orgID: String                // "claude", "claude-work", "gemini-api", "google-cloud", "xai-api"
+    public var orgID: String                // "claude", "claude-work", "gemini-api", "openai-api", "xai-api", "gemini-paid"
     public var profileID: String?
-    public var providerFamily: String       // "anthropic", "gemini", "xai"
-    public var displayName: String          // "claude-work"
-    public var organizationName: String     // Console organization name
+    public var billingKind: APICreditKind
+    public var providerFamily: String       // "anthropic", "gemini", "openai", "xai", "mammouth"
+    public var displayName: String          // "claude-work", "API OpenAI", …
+    public var organizationName: String     // Console organization / provider name
     public var accountEmail: String?
     public var promotionalCredit: PromotionalCreditInfo?
     public var purchasedCredit: PurchasedCreditInfo?
@@ -234,6 +245,7 @@ public struct APICreditPoolReport: Equatable, Sendable, Identifiable {
     public var syncedAt: Date?
     public var isLive: Bool
     public var sourceLabel: String
+    public var statusSummary: String?
     public var hasAdminKey: Bool
     public var keys: [APIKeyRecord]
     public var consoleURL: String?
@@ -241,6 +253,7 @@ public struct APICreditPoolReport: Equatable, Sendable, Identifiable {
     public init(
         orgID: String,
         profileID: String? = nil,
+        billingKind: APICreditKind = .promotional,
         providerFamily: String,
         displayName: String,
         organizationName: String,
@@ -252,12 +265,14 @@ public struct APICreditPoolReport: Equatable, Sendable, Identifiable {
         syncedAt: Date? = nil,
         isLive: Bool = false,
         sourceLabel: String = "Suivi manuel",
+        statusSummary: String? = nil,
         hasAdminKey: Bool = false,
         keys: [APIKeyRecord] = [],
         consoleURL: String? = nil
     ) {
         self.orgID = orgID
         self.profileID = profileID
+        self.billingKind = billingKind
         self.providerFamily = providerFamily
         self.displayName = displayName
         self.organizationName = organizationName
@@ -269,6 +284,7 @@ public struct APICreditPoolReport: Equatable, Sendable, Identifiable {
         self.syncedAt = syncedAt
         self.isLive = isLive
         self.sourceLabel = sourceLabel
+        self.statusSummary = statusSummary
         self.hasAdminKey = hasAdminKey
         self.keys = keys
         self.consoleURL = consoleURL

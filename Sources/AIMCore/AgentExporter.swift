@@ -65,6 +65,12 @@ public enum LocalEnvKeyScanner {
         if upper.contains("OPENAI") {
             return "openai"
         }
+        if upper.contains("ELEVENLABS") || upper == "XI_API_KEY" {
+            return "elevenlabs"
+        }
+        if upper.contains("MAMMOUTH") {
+            return "mammouth"
+        }
         return nil
     }
 
@@ -72,8 +78,14 @@ public enum LocalEnvKeyScanner {
         switch family {
         case "gemini":
             return ProviderKind.geminiAPI.accountID
+        case "openai":
+            return ProviderKind.openaiAPI.accountID
         case "xai":
             return ProviderKind.xaiAPI.accountID
+        case "elevenlabs":
+            return ProviderKind.elevenLabs.accountID
+        case "mammouth":
+            return ProviderKind.mammouth.accountID
         default:
             return nil
         }
@@ -125,11 +137,13 @@ public struct AgentQuotaExport: Codable, Sendable {
 
     public struct ExportPool: Codable, Sendable {
         public var org_id: String
+        public var billing_kind: String
         public var display_name: String
         public var org_name: String
         public var provider: String
         public var account_email: String?
         public var source: String
+        public var status_summary: String?
         public var is_live: Bool
         public var synced_at: Date?
         public var promotional_credit: ExportPromo?
@@ -168,6 +182,7 @@ public struct AgentQuotaExport: Codable, Sendable {
         public var resets_at: Date?
         public var valid_until: Date?
         public var balance: String?
+        public var is_blocked_by_parent: Bool
     }
 
     public var schema_version: Int
@@ -176,13 +191,14 @@ public struct AgentQuotaExport: Codable, Sendable {
     public var note: String
     public var recommended_api_credit: RecommendedCredit?
     public var api_credit_pools: [ExportPool]
+    public var paid_api_keys: [ExportPool]
     public var local_env_keys: [ExportLocalKey]
     public var subscription_quotas: [ExportSubscription]
 }
 
 public enum AgentSnapshotExporter {
     public static func buildPayload(from state: DashboardState, now: Date = Date()) -> AgentQuotaExport {
-        let pools: [AgentQuotaExport.ExportPool] = state.apiPools.map { pool in
+        func mapPool(_ pool: APICreditPoolReport) -> AgentQuotaExport.ExportPool {
             let promo: AgentQuotaExport.ExportPromo? = pool.promotionalCredit.map { p in
                 let days = p.expiresAt.map { max(0, Int(ceil($0.timeIntervalSince(now) / 86_400))) }
                 return AgentQuotaExport.ExportPromo(
@@ -215,11 +231,13 @@ public enum AgentSnapshotExporter {
             }
             return AgentQuotaExport.ExportPool(
                 org_id: pool.orgID,
+                billing_kind: pool.billingKind.rawValue,
                 display_name: pool.displayName,
                 org_name: pool.organizationName,
                 provider: pool.providerFamily,
                 account_email: pool.accountEmail,
                 source: pool.sourceLabel,
+                status_summary: pool.statusSummary,
                 is_live: pool.isLive,
                 synced_at: pool.syncedAt,
                 promotional_credit: promo,
@@ -232,8 +250,11 @@ public enum AgentSnapshotExporter {
             )
         }
 
-        // Best pool for an agent to spend: promotional credit > $1, sorted by soonest expiry then highest remaining.
-        let bestPool = state.apiPools
+        let promoPools = state.promotionalPools.map(mapPool)
+        let paidPools = state.paidPools.map(mapPool)
+
+        // Best pool for an agent to spend: strictly promotional credit > $1 (never paid prepaid keys!).
+        let bestPool = state.promotionalPools
             .filter { $0.promotionalRemainingUSD >= 1.0 }
             .sorted { a, b in
                 let expA = a.promotionalCredit?.expiresAt ?? Date.distantFuture
@@ -304,19 +325,21 @@ public enum AgentSnapshotExporter {
                         used_percent: w.usedPercent.map(round2),
                         resets_at: w.resetsAt,
                         valid_until: w.validUntil,
-                        balance: w.balanceText
+                        balance: w.balanceText,
+                        is_blocked_by_parent: w.isBlockedByParent
                     )
                 }
             )
         }
 
         return AgentQuotaExport(
-            schema_version: 1,
+            schema_version: 2,
             generated_at: state.generatedAt,
             using_demo_data: state.usingDemoData,
-            note: "Metadata only — no raw API keys are ever written here. Use local_env_file or Keychain to load the selected key.",
+            note: "Metadata only — no raw API keys are ever written here. Prefer api_credit_pools (expiring promotional credits) over paid_api_keys (out-of-pocket prepaid).",
             recommended_api_credit: recommended,
-            api_credit_pools: pools,
+            api_credit_pools: promoPools,
+            paid_api_keys: paidPools,
             local_env_keys: locals,
             subscription_quotas: subs
         )
@@ -347,7 +370,8 @@ public enum AgentSnapshotExporter {
         lines.append("# AIM · Crédits API & Clés disponibles")
         lines.append("Source live JSON : `\(state.agentExportPath)`")
         lines.append("")
-        for pool in state.apiPools {
+        lines.append("## Crédits API offerts (à consommer en priorité)")
+        for pool in state.promotionalPools {
             let promoStr: String
             if let p = pool.promotionalCredit {
                 let exp = p.expiresAt.map { " · expire \(AIMFormat.shortDate($0)) (\(AIMFormat.validityCountdown(to: $0, now: now)))" } ?? ""
@@ -360,6 +384,19 @@ public enum AgentSnapshotExporter {
             for key in pool.keys {
                 let envPart = key.localEnvFile.map { " → `\($0)` (`\(key.localEnvVar ?? "API_KEY")`)" } ?? ""
                 lines.append("  - Clé `\(key.name)` (`\(key.keyHint)`) · Scope `\(key.scope)`\(envPart)")
+            }
+        }
+        if !state.paidPools.isEmpty {
+            lines.append("")
+            lines.append("## Clés API payées (crédit prépayé — hors quotas à écouler)")
+            for pool in state.paidPools {
+                let bal = pool.purchasedCredit.map { AIMFormat.amount($0.remainingUSD, unit: "USD") } ?? "solde non saisi"
+                let status = pool.statusSummary.map { " · \($0)" } ?? ""
+                lines.append("- **\(pool.displayName)** (`\(pool.orgID)`) — Prépayé : \(bal)\(status)")
+                for key in pool.keys {
+                    let envPart = key.localEnvFile.map { " → `\($0)` (`\(key.localEnvVar ?? "API_KEY")`)" } ?? ""
+                    lines.append("  - Clé `\(key.name)` (`\(key.keyHint)`)\(envPart)")
+                }
             }
         }
         return lines.joined(separator: "\n")

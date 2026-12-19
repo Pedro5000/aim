@@ -179,6 +179,9 @@ public actor AIMEngine {
             let cur = settings.geminiOpenClaw.usedPercent ?? 0
             // delta > 0 means +10% remaining -> usedPercent decreases by delta
             settings.geminiOpenClaw.usedPercent = QuotaMath.clampPercent(cur - delta)
+        case .mammouth:
+            let cur = settings.mammouth.usedPercent ?? 0
+            settings.mammouth.usedPercent = QuotaMath.clampPercent(cur - delta)
         default:
             break
         }
@@ -213,10 +216,20 @@ public actor AIMEngine {
             settings.geminiAPI.dateGranted = dateGranted
             settings.geminiAPI.validUntil = expiresAt
             settings.geminiAPI.purchasedBalanceUSD = purchasedUSD
+        } else if orgID == "gemini-paid" {
+            settings.geminiPaidAPI.mode = .balance
+            settings.geminiPaidAPI.manualBalance = purchasedUSD
+            settings.geminiPaidAPI.purchasedBalanceUSD = purchasedUSD
+            settings.geminiPaidAPI.validUntil = expiresAt
+        } else if orgID == ProviderKind.openaiAPI.accountID {
+            settings.openaiAPI.mode = .balance
+            settings.openaiAPI.manualBalance = purchasedUSD
+            settings.openaiAPI.purchasedBalanceUSD = purchasedUSD
+            settings.openaiAPI.validUntil = expiresAt
         } else if orgID == ProviderKind.xaiAPI.accountID {
             settings.xaiAPI.monthlyLimit = grantedUSD
             settings.xaiAPI.mode = .balance
-            settings.xaiAPI.manualBalance = remainingUSD
+            settings.xaiAPI.manualBalance = purchasedUSD ?? remainingUSD
             settings.xaiAPI.dateGranted = dateGranted
             settings.xaiAPI.validUntil = expiresAt
             settings.xaiAPI.purchasedBalanceUSD = purchasedUSD
@@ -346,6 +359,7 @@ public actor AIMEngine {
             projectPath: suggestion?.projectPath ?? projectPath,
             account: account,
             terminal: state.settings.terminal,
+            itermOpenInHotkeyWindow: state.settings.itermOpenInHotkeyWindow,
             category: suggestion?.category,
             isPassive: suggestion?.isPassive ?? false,
             promptOverride: promptOverride,
@@ -402,7 +416,7 @@ public actor AIMEngine {
             .sorted { a, b in sortReports(a, b, settings: settings) }
 
         let silentReports = usingDemo ? [] : buildSilentCatalog(active: activeReports, settings: settings)
-        let ranking = surplusEngine.rank(reports: activeReports)
+        let ranking = surplusEngine.rank(reports: activeReports, includeSessionWindows: settings.showSessionWindows)
         let tasks = (try? store.loadTasks()) ?? []
         let suggestions = SuggestionEngine.make(
             scan: scan,
@@ -429,6 +443,7 @@ public actor AIMEngine {
             validities: allValidities,
             suggestions: suggestions,
             expiryWarningDays: settings.expiryWarningDays,
+            includeSessionWindows: settings.showSessionWindows,
             now: now
         )
 
@@ -481,6 +496,14 @@ public actor AIMEngine {
                         existing.capturedAt = item.capturedAt
                         existing.source = item.source
                     }
+                } else if item.source == AIMSource.openaiAPI || item.source == AIMSource.xaiAPI || item.source == AIMSource.geminiAPI {
+                    existing.organizationName = item.organizationName
+                    if let note = item.accountEmail { existing.accountEmail = note }
+                    existing.capturedAt = item.capturedAt
+                    existing.source = item.source
+                    if let purch = item.purchasedCredit { existing.purchasedCredit = purch }
+                    if let tot = item.totalBalanceUSD { existing.totalBalanceUSD = tot }
+                    if let ms = item.monthlySpendUSD { existing.monthlySpendUSD = ms }
                 }
                 platformCache[item.orgID] = existing
             } else {
@@ -728,37 +751,154 @@ public actor AIMEngine {
             ))
         }
 
-        // 4. xAI API (if configured or has keys)
-        let xaiKeys = settings.manualAPIKeys.filter { $0.orgID == ProviderKind.xaiAPI.accountID }
-        if settings.xaiAPI.hasManualNumbers || resolvedSecrets.xai != nil || !xaiKeys.isEmpty {
+        // 4. Paid / Prepaid API Keys (OpenAI, xAI, Gemini) — kept strictly separate from expiring promotional credits!
+        // OpenAI API (paid prepaid)
+        do {
+            let cached = platformCache[ProviderKind.openaiAPI.accountID]
+            let cfg = settings.openaiAPI
+            let paidBalance = cfg.purchasedBalanceUSD ?? cfg.manualBalance ?? cached?.purchasedCredit?.remainingUSD
+            let purch = paidBalance.map { PurchasedCreditInfo(remainingUSD: $0, expiresAt: cfg.validUntil) }
+            var openaiKeys: [APIKeyRecord] = settings.manualAPIKeys.filter { $0.orgID == ProviderKind.openaiAPI.accountID }
+            var seen = Set(openaiKeys.map { $0.keyHint.lowercased() })
+            for cand in updatedLocals where cand.providerFamily == "openai" && (cand.assignedOrgID == nil || cand.assignedOrgID == ProviderKind.openaiAPI.accountID) {
+                if seen.insert(cand.keyHint.lowercased()).inserted {
+                    openaiKeys.append(APIKeyRecord(
+                        id: "local:\(cand.id)",
+                        orgID: ProviderKind.openaiAPI.accountID,
+                        name: cand.suggestedKeyName,
+                        keyHint: cand.keyHint,
+                        linkedAccount: "OpenAI Platform",
+                        scope: "Pay-as-you-go",
+                        status: "active",
+                        createdAt: cand.modifiedAt,
+                        localEnvFile: cand.filePath,
+                        localEnvVar: cand.envVar,
+                        source: "local-env"
+                    ))
+                }
+            }
+            let hasKey = resolvedSecrets.openai != nil || !openaiKeys.isEmpty
+            let statusText: String = {
+                if let s = cached?.accountEmail, !s.isEmpty { return s }
+                return hasKey ? "Clé détectée · en attente de vérification" : "Ajoute OPENAI_API_KEY dans Réglages ou dans ton dossier .env"
+            }()
+            pools.append(APICreditPoolReport(
+                orgID: ProviderKind.openaiAPI.accountID,
+                billingKind: .paidPrepaid,
+                providerFamily: "openai",
+                displayName: "API OpenAI",
+                organizationName: "OpenAI Platform",
+                promotionalCredit: nil,
+                purchasedCredit: purch,
+                totalBalanceUSD: paidBalance,
+                monthlySpendUSD: cached?.monthlySpendUSD ?? cfg.manualSpend,
+                syncedAt: cached?.capturedAt,
+                isLive: cached != nil,
+                sourceLabel: cached != nil ? "API OpenAI" : (hasKey ? "Clé locale" : "Non configurée"),
+                statusSummary: statusText,
+                hasAdminKey: resolvedSecrets.openaiAdmin != nil,
+                keys: openaiKeys,
+                consoleURL: "https://platform.openai.com/settings/organization/billing/overview"
+            ))
+        }
+
+        // xAI API (paid prepaid)
+        do {
+            let cached = platformCache[ProviderKind.xaiAPI.accountID]
             let cfg = settings.xaiAPI
-            let cap = cfg.monthlyLimit ?? 0
-            let rem = cfg.mode == .balance ? (cfg.manualBalance ?? cap) : max(0, cap - (cfg.manualSpend ?? 0))
-            let promo: PromotionalCreditInfo? = cap > 0 ? PromotionalCreditInfo(
-                name: "Crédits API xAI",
-                grantedUSD: cap,
-                remainingUSD: rem,
-                spentUSD: max(0, cap - rem),
-                dateGranted: cfg.dateGranted,
-                expiresAt: cfg.validUntil ?? cfg.resetsAt,
-                appliesTo: "xAI API",
-                isEstimated: cfg.validUntil == nil
-            ) : nil
+            let paidBalance = cached?.purchasedCredit?.remainingUSD ?? cfg.purchasedBalanceUSD ?? cfg.manualBalance
+            let purch = paidBalance.map { PurchasedCreditInfo(remainingUSD: $0, expiresAt: cfg.validUntil) }
+            var xaiKeys: [APIKeyRecord] = settings.manualAPIKeys.filter { $0.orgID == ProviderKind.xaiAPI.accountID }
+            var seen = Set(xaiKeys.map { $0.keyHint.lowercased() })
+            for cand in updatedLocals where cand.providerFamily == "xai" && (cand.assignedOrgID == nil || cand.assignedOrgID == ProviderKind.xaiAPI.accountID) {
+                if seen.insert(cand.keyHint.lowercased()).inserted {
+                    xaiKeys.append(APIKeyRecord(
+                        id: "local:\(cand.id)",
+                        orgID: ProviderKind.xaiAPI.accountID,
+                        name: cand.suggestedKeyName,
+                        keyHint: cand.keyHint,
+                        linkedAccount: "xAI Console",
+                        scope: "Pay-as-you-go",
+                        status: "active",
+                        createdAt: cand.modifiedAt,
+                        localEnvFile: cand.filePath,
+                        localEnvVar: cand.envVar,
+                        source: "local-env"
+                    ))
+                }
+            }
+            let hasKey = resolvedSecrets.xai != nil || resolvedSecrets.xaiManagement != nil || !xaiKeys.isEmpty
+            let statusText: String = {
+                if let s = cached?.accountEmail, !s.isEmpty { return s }
+                return hasKey ? "Clé détectée · en attente de vérification" : "Ajoute XAI_API_KEY (+ XAI_MANAGEMENT_KEY pour le solde auto)"
+            }()
             pools.append(APICreditPoolReport(
                 orgID: ProviderKind.xaiAPI.accountID,
+                billingKind: .paidPrepaid,
                 providerFamily: "xai",
                 displayName: "API xAI",
                 organizationName: "xAI Console",
-                promotionalCredit: promo,
-                purchasedCredit: cfg.purchasedBalanceUSD.map { PurchasedCreditInfo(remainingUSD: $0) },
-                totalBalanceUSD: rem,
-                monthlySpendUSD: promo?.spentUSD,
-                syncedAt: now,
-                isLive: resolvedSecrets.xai != nil,
-                sourceLabel: resolvedSecrets.xai != nil ? "API xAI" : "Suivi manuel",
-                hasAdminKey: false,
+                promotionalCredit: nil,
+                purchasedCredit: purch,
+                totalBalanceUSD: paidBalance,
+                monthlySpendUSD: cached?.monthlySpendUSD ?? cfg.manualSpend,
+                syncedAt: cached?.capturedAt,
+                isLive: cached != nil,
+                sourceLabel: cached != nil ? "API xAI" : (hasKey ? "Clé locale" : "Non configurée"),
+                statusSummary: statusText,
+                hasAdminKey: resolvedSecrets.xaiManagement != nil,
                 keys: xaiKeys,
                 consoleURL: "https://console.x.ai/"
+            ))
+        }
+
+        // Google Gemini API (paid prepaid key view)
+        do {
+            let cached = platformCache["gemini-paid"]
+            let cfg = settings.geminiPaidAPI
+            let paidBalance = cfg.purchasedBalanceUSD ?? cfg.manualBalance ?? cached?.purchasedCredit?.remainingUSD
+            let purch = paidBalance.map { PurchasedCreditInfo(remainingUSD: $0, expiresAt: cfg.validUntil) }
+            var paidGeminiKeys: [APIKeyRecord] = settings.manualAPIKeys.filter { $0.orgID == "gemini-paid" }
+            var seen = Set(paidGeminiKeys.map { $0.keyHint.lowercased() })
+            for cand in updatedLocals where cand.providerFamily == "gemini" {
+                if seen.insert(cand.keyHint.lowercased()).inserted {
+                    paidGeminiKeys.append(APIKeyRecord(
+                        id: "local-paid:\(cand.id)",
+                        orgID: "gemini-paid",
+                        name: cand.suggestedKeyName,
+                        keyHint: cand.keyHint,
+                        linkedAccount: "Google AI Studio",
+                        scope: GeminiAPIParser.tierLabel(settings.geminiAPITier),
+                        status: "active",
+                        createdAt: cand.modifiedAt,
+                        localEnvFile: cand.filePath,
+                        localEnvVar: cand.envVar,
+                        source: "local-env"
+                    ))
+                }
+            }
+            let hasKey = resolvedSecrets.gemini != nil || !paidGeminiKeys.isEmpty
+            let statusText: String = {
+                if let s = cached?.accountEmail, !s.isEmpty { return s }
+                return hasKey ? "Clé détectée · \(GeminiAPIParser.tierLabel(settings.geminiAPITier))" : "Ajoute GEMINI_API_KEY dans Réglages ou dans ton dossier .env"
+            }()
+            pools.append(APICreditPoolReport(
+                orgID: "gemini-paid",
+                billingKind: .paidPrepaid,
+                providerFamily: "gemini",
+                displayName: "API Gemini (payée)",
+                organizationName: "Google AI Studio · Pay-as-you-go",
+                promotionalCredit: nil,
+                purchasedCredit: purch,
+                totalBalanceUSD: paidBalance,
+                monthlySpendUSD: cached?.monthlySpendUSD ?? cfg.manualSpend,
+                syncedAt: cached?.capturedAt,
+                isLive: cached != nil || resolvedSecrets.gemini != nil,
+                sourceLabel: cached != nil ? "API Gemini" : (hasKey ? "Clé locale" : "Non configurée"),
+                statusSummary: statusText,
+                hasAdminKey: false,
+                keys: paidGeminiKeys,
+                consoleURL: "https://aistudio.google.com/apikey"
             ))
         }
 
@@ -773,19 +913,56 @@ public actor AIMEngine {
         now: Date
     ) -> AccountReport {
         let provider = snapshot.provider
-        let metricsList = snapshot.windows
+        let rawMetrics = snapshot.windows
             .sorted { $0.kind.sortRank < $1.kind.sortRank }
             .map { surplusEngine.metrics(for: $0, now: now) }
+        let gatedMetrics = surplusEngine.applyParentGating(rawMetrics)
+        let nonSessionMetrics = gatedMetrics.filter { $0.kind != .session }
+        let metricsList: [WindowMetrics] = (settings.showSessionWindows || nonSessionMetrics.isEmpty)
+            ? gatedMetrics
+            : nonSessionMetrics
 
         let activeWindows = metricsList.filter(\.hasSignal)
-        let headline = activeWindows
+        let evaluableWindows = settings.showSessionWindows
+            ? activeWindows
+            : activeWindows.filter { $0.kind != .session }
+        let primaryQuotaWindows = evaluableWindows.filter {
+            ($0.kind == .session && settings.showSessionWindows)
+                || $0.kind == .daily
+                || $0.kind == .weekly
+                || $0.kind == .scopedWeekly
+        }
+        let usableWindows: [WindowMetrics] = {
+            if provider == .claudeProfile {
+                return primaryQuotaWindows.filter { !$0.isBlockedByParent }
+            }
+            return evaluableWindows.filter { !$0.isBlockedByParent }
+        }()
+
+        let hiddenSessionResets: [Date] = settings.showSessionWindows
+            ? []
+            : gatedMetrics.filter { $0.kind == .session }.compactMap(\.resetsAt)
+        let filteredValidities = snapshot.validities.filter { notice in
+            if settings.showSessionWindows { return true }
+            if notice.kind == .quotaReset {
+                let low = notice.title.lowercased()
+                if low.contains("5 h") || low.contains("5h") { return false }
+                if hiddenSessionResets.contains(where: { abs($0.timeIntervalSince(notice.date)) < 90 }) {
+                    return false
+                }
+            }
+            return true
+        }
+
+        let headline = usableWindows
             .filter { $0.surplusPercent != nil && !$0.isExpired && $0.kind != .rateLimit }
             .max { ($0.surplusPercent ?? 0) < ($1.surplusPercent ?? 0) }
+            ?? primaryQuotaWindows.first
             ?? activeWindows.first
 
-        let primaryQuotaWindows = activeWindows.filter { $0.kind == .session || $0.kind == .daily || $0.kind == .weekly || $0.kind == .scopedWeekly }
-        let worstHealth = (primaryQuotaWindows.isEmpty ? activeWindows : primaryQuotaWindows).map(\.health).max() ?? .silent
-        let underUsed = activeWindows.contains(where: \.isUnderUsed)
+        let healthPool = primaryQuotaWindows.filter { !$0.isBlockedByParent }
+        let worstHealth = (healthPool.isEmpty ? activeWindows : healthPool).map(\.health).max() ?? .silent
+        let underUsed = usableWindows.contains(where: \.isUnderUsed)
         let surplus = headline?.surplusPercent
         let isStale = now.timeIntervalSince(snapshot.capturedAt) > 6 * 3600
 
@@ -834,7 +1011,7 @@ public actor AIMEngine {
             note: snapshot.note,
             sharesPoolID: pool,
             windows: metricsList,
-            validities: snapshot.validities.sorted { $0.date < $1.date },
+            validities: filteredValidities.sorted { $0.date < $1.date },
             headline: headline,
             worstHealth: worstHealth,
             rolling: rolling,
@@ -914,6 +1091,8 @@ public actor AIMEngine {
 
     private func silentHint(for provider: ProviderKind) -> String {
         switch provider {
+        case .elevenLabs: return "Ajoute ta clé ELEVENLABS_API_KEY (Réglages › Clés API ou dossier .env) pour suivre tes crédits voix & SFX en direct."
+        case .mammouth: return "Active ton compte Mammouth AI dans Réglages › Budgets & Outils ou ajoute une clé MAMMOUTH_API_KEY."
         case .geminiCLI: return "Alimenté si Gemini CLI est authentifié OAuth."
         case .geminiMonthlyCredits: return "Saisis ton plafond mensuel AI Pro / Ultra dans Réglages."
         case .xaiAPI: return "Ajoute ta clé API xAI ou un budget mensuel dans Réglages."
@@ -931,6 +1110,12 @@ public actor AIMEngine {
         // Keep Google & Gemini family in logical order: Antigravity -> Gemini Web -> OpenClaw -> API 100$
         if a.sectionTitle == "Google & Gemini" && b.sectionTitle == "Google & Gemini" {
             let order: [ProviderKind] = [.antigravityGemini, .antigravityClaude, .geminiWeb, .geminiOpenClaw, .geminiAPI, .geminiCLI, .geminiMonthlyCredits]
+            let ia = order.firstIndex(of: a.provider) ?? 99
+            let ib = order.firstIndex(of: b.provider) ?? 99
+            return ia < ib
+        }
+        if a.sectionTitle == "Autres outils" && b.sectionTitle == "Autres outils" {
+            let order: [ProviderKind] = [.elevenLabs, .mammouth, .cursor]
             let ia = order.firstIndex(of: a.provider) ?? 99
             let ib = order.firstIndex(of: b.provider) ?? 99
             return ia < ib

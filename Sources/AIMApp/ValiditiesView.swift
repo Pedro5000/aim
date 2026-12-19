@@ -128,7 +128,7 @@ struct ValiditiesView: View {
             }
 
             if let acc = matchingAccount,
-               acc.provider == .claudeProfile || acc.provider == .geminiOpenClaw || acc.provider == .geminiAPI {
+               acc.provider == .claudeProfile || acc.provider == .geminiOpenClaw || acc.provider == .geminiAPI || acc.provider == .mammouth {
                 Button("Modifier") { onEditAccount(acc) }
                     .buttonStyle(.bordered)
                     .controlSize(.small)

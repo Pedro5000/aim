@@ -73,17 +73,21 @@ struct QuotaWindowRow: View {
     var window: WindowMetrics
     var compact: Bool = false
 
-    private var tint: Color { AIMPalette.color(for: window.health) }
+    private var tint: Color {
+        window.isBlockedByParent ? Color.secondary.opacity(0.45) : AIMPalette.color(for: window.health)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: compact ? 3 : 4) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(window.label)
                     .font(.system(size: compact ? 11 : 12, weight: .semibold))
-                    .foregroundStyle(.primary.opacity(0.92))
+                    .foregroundStyle(window.isBlockedByParent ? Color.secondary : Color.primary.opacity(0.92))
                     .lineLimit(1)
 
-                if !compact, window.isUnderUsed, let surplus = window.surplusPercent {
+                if window.isBlockedByParent {
+                    PillBadge(text: window.blockedReason ?? "Bloqué", color: .secondary)
+                } else if !compact, window.isUnderUsed, let surplus = window.surplusPercent {
                     PillBadge(text: "+\(Int(surplus.rounded())) %", color: AIMPalette.surplus)
                 } else if !compact, window.health == .critical {
                     PillBadge(text: "Saturé", color: AIMPalette.critical)
@@ -99,10 +103,11 @@ struct QuotaWindowRow: View {
             if let used = window.usedPercent {
                 PrecisionQuotaBar(
                     usedFraction: used / 100.0,
-                    elapsedFraction: (window.isExpired || window.kind == .trial) ? nil : window.elapsedPercent.map { $0 / 100.0 },
+                    elapsedFraction: (window.isExpired || window.isBlockedByParent || window.kind == .trial) ? nil : window.elapsedPercent.map { $0 / 100.0 },
                     tint: tint,
                     barHeight: compact ? 4.5 : 6
                 )
+                .opacity(window.isBlockedByParent ? 0.55 : 1)
             }
 
             if !compact {
@@ -139,10 +144,11 @@ struct QuotaWindowRow: View {
                 Text(AIMFormat.percent(rem))
                     .font(.system(size: compact ? 11.5 : 13, weight: .bold, design: .rounded))
                     .monospacedDigit()
-                    .foregroundStyle(window.health == .critical ? AIMPalette.critical : .primary)
-                Text("restant")
+                    .foregroundStyle(window.isBlockedByParent ? Color.secondary.opacity(0.65) : (window.health == .critical ? AIMPalette.critical : Color.primary))
+                    .strikethrough(window.isBlockedByParent)
+                Text(window.isBlockedByParent ? "bloqué" : "restant")
                     .font(.system(size: compact ? 9.5 : 10.5))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.tertiary)
             }
             .fixedSize()
         } else if let balance = window.balanceText {

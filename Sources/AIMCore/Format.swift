@@ -137,8 +137,11 @@ public enum AIMFormat {
         case AIMSource.codexbarGoogleDev: return "Google Cloud Console"
         case AIMSource.localCodex: return "Session Codex locale"
         case AIMSource.anthropicAPI: return "API Anthropic"
+        case AIMSource.openaiAPI: return "API OpenAI"
         case AIMSource.xaiAPI: return "API xAI"
         case AIMSource.geminiAPI: return "API Gemini"
+        case AIMSource.elevenLabsAPI: return "API ElevenLabs"
+        case AIMSource.mammouth: return "Mammouth AI"
         case AIMSource.probe: return "Sonde shell"
         case AIMSource.manual: return "Suivi manuel"
         case AIMSource.demo: return "Données démo"
@@ -156,6 +159,11 @@ public enum AIMFormat {
         case "max_20x", "claude max 20x": return "Max 20×"
         case "ultra": return "Max 20×"
         case "premium": return "Premium"
+        case "free": return "Free"
+        case "starter": return "Starter"
+        case "creator": return "Creator"
+        case "scale": return "Scale"
+        case "business": return "Business"
         case "console session": return "Console"
         default: return raw
         }

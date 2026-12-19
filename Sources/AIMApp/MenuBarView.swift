@@ -48,6 +48,7 @@ struct MenuBarPopoverView: View {
     @Environment(\.colorScheme) private var colorScheme
     var model: AppModel
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.dismiss) private var dismiss
     @State private var selectedTab: PopoverTab
     @State private var quickNote = ""
     @State private var savedFlash = false
@@ -355,13 +356,21 @@ struct MenuBarPopoverView: View {
     }
 
     private func hudWindowStrip(_ win: WindowMetrics) -> some View {
-        let tint = AIMPalette.color(for: win.health)
+        let tint = win.isBlockedByParent ? Color.secondary.opacity(0.4) : AIMPalette.color(for: win.health)
         return VStack(spacing: 2.5) {
             HStack(spacing: 6) {
                 Text(win.label)
                     .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(win.isBlockedByParent ? .tertiary : .secondary)
                     .lineLimit(1)
+                if win.isBlockedByParent {
+                    Text("bloqué")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                        .padding(.horizontal, 4.5)
+                        .padding(.vertical, 1)
+                        .background(Capsule().fill(Color.primary.opacity(0.06)))
+                }
                 Spacer(minLength: 4)
                 if let resetsAt = win.resetsAt {
                     LiveCountdownText(resetsAt: resetsAt)
@@ -372,7 +381,8 @@ struct MenuBarPopoverView: View {
                     Text(AIMFormat.percent(rem))
                         .font(.system(size: 10.5, weight: .semibold, design: .rounded))
                         .monospacedDigit()
-                        .foregroundStyle(win.health == .critical ? AIMPalette.critical : .primary)
+                        .foregroundStyle(win.isBlockedByParent ? Color.secondary.opacity(0.65) : (win.health == .critical ? AIMPalette.critical : Color.primary))
+                        .strikethrough(win.isBlockedByParent)
                         .frame(minWidth: 36, alignment: .trailing)
                 } else if let bal = win.balanceText {
                     Text(bal)
@@ -384,10 +394,11 @@ struct MenuBarPopoverView: View {
             if let used = win.usedPercent {
                 PrecisionQuotaBar(
                     usedFraction: used / 100.0,
-                    elapsedFraction: (win.isExpired || win.kind == .trial) ? nil : win.elapsedPercent.map { $0 / 100.0 },
+                    elapsedFraction: (win.isExpired || win.isBlockedByParent || win.kind == .trial) ? nil : win.elapsedPercent.map { $0 / 100.0 },
                     tint: tint,
                     barHeight: 4
                 )
+                .opacity(win.isBlockedByParent ? 0.45 : 1)
             }
         }
     }
@@ -425,12 +436,65 @@ struct MenuBarPopoverView: View {
                 .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(AIMPalette.surplus.opacity(0.10)))
                 .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(AIMPalette.surplus.opacity(0.28), lineWidth: 1))
 
-                ForEach(model.state.apiPools) { pool in
+                ForEach(model.state.promotionalPools) { pool in
                     popoverPoolCard(pool, tokens: t)
+                }
+
+                if !model.state.paidPools.isEmpty {
+                    Text("CLÉS PAYÉES (PRÉPAYÉ)")
+                        .font(.system(size: 9.5, weight: .bold))
+                        .foregroundStyle(.tertiary)
+                        .tracking(0.85)
+                        .padding(.top, 4)
+                        .padding(.horizontal, 2)
+
+                    ForEach(model.state.paidPools) { pool in
+                        popoverPaidPoolRow(pool, tokens: t)
+                    }
                 }
             }
             .padding(12)
         }
+    }
+
+    private func popoverPaidPoolRow(_ pool: APICreditPoolReport, tokens t: AIMSurfaceTokens) -> some View {
+        let color = AIMPalette.providerFamilyColor(pool.providerFamily)
+        return HStack(spacing: 9) {
+            Circle()
+                .fill(pool.isLive ? color : (pool.keys.isEmpty ? Color.secondary.opacity(0.35) : AIMPalette.healthy))
+                .frame(width: 7, height: 7)
+            VStack(alignment: .leading, spacing: 1.5) {
+                HStack(spacing: 5) {
+                    Text(pool.displayName)
+                        .font(.system(size: 11.5, weight: .semibold))
+                    if !pool.keys.isEmpty {
+                        Text("\(pool.keys.count) clé\(pool.keys.count > 1 ? "s" : "")")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+                Text(pool.statusSummary ?? pool.sourceLabel)
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 4)
+            if let purch = pool.purchasedCredit {
+                Text(AIMFormat.amount(purch.remainingUSD, unit: "USD"))
+                    .font(.system(size: 11.5, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+            } else {
+                Text(pool.isLive ? "Active" : "—")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(pool.isLive ? AIMPalette.surplus : Color.secondary.opacity(0.6))
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(t.card))
+        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(t.hairline, lineWidth: 1))
+        .contentShape(Rectangle())
+        .onTapGesture { openDashboard() }
     }
 
     private func popoverPoolCard(_ pool: APICreditPoolReport, tokens t: AIMSurfaceTokens) -> some View {
@@ -711,13 +775,30 @@ struct MenuBarPopoverView: View {
         }
     }
 
+    private func closePopover() {
+        dismiss()
+        for window in NSApp.windows where window.isVisible {
+            let className = NSStringFromClass(type(of: window))
+            if className.contains("MenuBarExtra") || className.contains("Popover") {
+                window.orderOut(nil)
+                window.close()
+            }
+        }
+    }
+
     private func openDashboard() {
-        openWindow(id: "dashboard")
-        NSApp.activate(ignoringOtherApps: true)
+        closePopover()
+        DispatchQueue.main.async {
+            openWindow(id: "dashboard")
+            NSApp.activate(ignoringOtherApps: true)
+        }
     }
 
     private func openSettings() {
-        openWindow(id: "settings")
-        NSApp.activate(ignoringOtherApps: true)
+        closePopover()
+        DispatchQueue.main.async {
+            openWindow(id: "settings")
+            NSApp.activate(ignoringOtherApps: true)
+        }
     }
 }
