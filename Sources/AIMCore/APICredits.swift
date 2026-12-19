@@ -54,6 +54,40 @@ public struct PurchasedCreditInfo: Codable, Equatable, Sendable {
     }
 }
 
+/// Weekly promotional Claude Duet allowance reported by Claude Web (`maple_sundial` via CodexBar).
+public struct DuetCreditInfo: Codable, Equatable, Sendable {
+    public var limitUSD: Double
+    public var remainingUSD: Double
+    public var spentUSD: Double
+    public var resetsAt: Date?
+    public var isExpiry: Bool
+
+    public var usedPercent: Double {
+        guard limitUSD > 0 else { return 0 }
+        return QuotaMath.clampPercent((spentUSD / limitUSD) * 100.0)
+    }
+
+    public var remainingPercent: Double {
+        QuotaMath.clampPercent(100.0 - usedPercent)
+    }
+
+    public init(
+        limitUSD: Double,
+        remainingUSD: Double,
+        spentUSD: Double? = nil,
+        resetsAt: Date? = nil,
+        isExpiry: Bool = false
+    ) {
+        let clampedLimit = max(0, limitUSD)
+        let clampedRemaining = min(clampedLimit, max(0, remainingUSD))
+        self.limitUSD = clampedLimit
+        self.remainingUSD = clampedRemaining
+        self.spentUSD = max(0, spentUSD ?? max(0, clampedLimit - clampedRemaining))
+        self.resetsAt = resetsAt
+        self.isExpiry = isExpiry
+    }
+}
+
 // MARK: - API Key Directory & Local Env Discovery
 
 /// Safe metadata record for an API key. Never stores raw secret key values — only redacted hints
@@ -188,6 +222,7 @@ public struct CachedPlatformBilling: Codable, Equatable, Sendable {
     public var source: String
     public var promotionalCredit: PromotionalCreditInfo?
     public var purchasedCredit: PurchasedCreditInfo?
+    public var duetCredit: DuetCreditInfo?
     public var totalBalanceUSD: Double?
     public var monthlySpendUSD: Double?
     public var adminKeys: [APIKeyRecord]
@@ -201,6 +236,7 @@ public struct CachedPlatformBilling: Codable, Equatable, Sendable {
         source: String,
         promotionalCredit: PromotionalCreditInfo? = nil,
         purchasedCredit: PurchasedCreditInfo? = nil,
+        duetCredit: DuetCreditInfo? = nil,
         totalBalanceUSD: Double? = nil,
         monthlySpendUSD: Double? = nil,
         adminKeys: [APIKeyRecord] = [],
@@ -213,6 +249,7 @@ public struct CachedPlatformBilling: Codable, Equatable, Sendable {
         self.source = source
         self.promotionalCredit = promotionalCredit
         self.purchasedCredit = purchasedCredit
+        self.duetCredit = duetCredit
         self.totalBalanceUSD = totalBalanceUSD
         self.monthlySpendUSD = monthlySpendUSD
         self.adminKeys = adminKeys

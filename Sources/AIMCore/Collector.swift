@@ -48,8 +48,8 @@ public final class QuotaCoordinator: Sendable {
             // 1. All configured Anthropic profiles in parallel
             for profile in settings.anthropicProfiles {
                 group.addTask {
-                    let (snaps, diags) = await self.collectAnthropicProfile(profile, home: home, now: now)
-                    return Part(snapshots: snaps, diagnostics: diags, billings: [])
+                    let (snaps, billings, diags) = await self.collectAnthropicProfile(profile, allProfiles: settings.anthropicProfiles, home: home, now: now)
+                    return Part(snapshots: snaps, diagnostics: diags, billings: billings)
                 }
             }
 
@@ -207,9 +207,15 @@ public final class QuotaCoordinator: Sendable {
 
     // MARK: - Anthropic Multi-Profile Collector
 
-    private func collectAnthropicProfile(_ profile: AnthropicProfileConfig, home: String, now: Date) async -> ([AccountSnapshot], [CollectorDiagnostic]) {
+    private func collectAnthropicProfile(
+        _ profile: AnthropicProfileConfig,
+        allProfiles: [AnthropicProfileConfig],
+        home: String,
+        now: Date
+    ) async -> ([AccountSnapshot], [CachedPlatformBilling], [CollectorDiagnostic]) {
         let start = Date()
         var diagnostics: [CollectorDiagnostic] = []
+        var billings: [CachedPlatformBilling] = []
         let expandedDir = (profile.configDir as NSString).expandingTildeInPath
         let env: [String: String] = profile.configDir == "~/.claude" ? [:] : ["CLAUDE_CONFIG_DIR": expandedDir]
 
@@ -231,6 +237,10 @@ public final class QuotaCoordinator: Sendable {
             now: now
         ) {
             profileSnapshot = parsed
+            if source == "web",
+               let duetBilling = CodexBarParser.parseClaudeWebDuetBilling(data: Data(result.stdout.utf8), profiles: allProfiles, now: now) {
+                billings.append(duetBilling)
+            }
             let windowsDesc = parsed.windows.prefix(2).compactMap { w -> String? in
                 w.remainingPercent.map { "\(w.label) \(AIMFormat.percent($0)) restant" }
             }.joined(separator: " · ")
@@ -270,7 +280,7 @@ public final class QuotaCoordinator: Sendable {
             }
         }
 
-        return (profileSnapshot.map { [$0] } ?? [], diagnostics)
+        return (profileSnapshot.map { [$0] } ?? [], billings, diagnostics)
     }
 
     /// Reads the currently active Claude Console org (`platform.claude.com/spending/billing`) via CodexBar

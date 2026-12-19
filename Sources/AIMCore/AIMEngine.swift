@@ -496,6 +496,9 @@ public actor AIMEngine {
                         existing.capturedAt = item.capturedAt
                         existing.source = item.source
                     }
+                } else if item.source == AIMSource.codexbarWeb {
+                    if let duet = item.duetCredit { existing.duetCredit = duet }
+                    if let email = item.accountEmail { existing.accountEmail = email }
                 } else if item.source == AIMSource.openaiAPI || item.source == AIMSource.xaiAPI || item.source == AIMSource.geminiAPI {
                     existing.organizationName = item.organizationName
                     if let note = item.accountEmail { existing.accountEmail = note }

@@ -457,47 +457,101 @@ struct AccountCardView: View {
     private var anthropicDuetMiniTile: some View {
         let duet = duetWindow
         let remPct = duet?.remainingPercent
-        let validUntil = duet?.validUntil
+        let validUntil = duet?.validUntil ?? duet?.resetsAt
+        let hasLiveUSD = duet?.balanceText != nil
 
         return Button {
-            onEdit?()
+            if hasLiveUSD, let onOpenDuet {
+                onOpenDuet()
+            } else {
+                onEdit?()
+            }
         } label: {
-            InsetTile(padding: 9, cornerRadius: 10) {
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 4) {
-                        Image(systemName: "hourglass")
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundStyle(validUntil != nil ? AIMPalette.warm : .secondary)
-                        Text("Essai Duet")
-                            .font(.system(size: 9.5, weight: .bold))
-                            .foregroundStyle(.secondary)
-                            .textCase(.uppercase)
-                        Spacer(minLength: 0)
-                        if let validUntil {
-                            Text(AIMFormat.validityCountdown(to: validUntil, now: Date()))
-                                .font(.system(size: 9.5, weight: .bold, design: .rounded))
-                                .foregroundStyle(validityTint(validUntil))
+            if let duet, let balanceText = duet.balanceText {
+                let frac = (duet.remainingPercent ?? 0) / 100.0
+                let ringTint: Color = frac <= 0.02 ? AIMPalette.critical : (frac < 0.25 ? AIMPalette.warm : AIMPalette.anthropic)
+                let parts = balanceText.components(separatedBy: " / ")
+                let leftAmount = parts.first ?? balanceText
+                let rightLimit = parts.count > 1 ? "/ \(parts[1])" : nil
+
+                InsetTile(accent: frac >= 0.25 ? AIMPalette.anthropic : nil, padding: 9, cornerRadius: 10) {
+                    HStack(spacing: 8) {
+                        CircularCreditRing(remainingFraction: frac, tint: ringTint, size: 26, lineWidth: 3)
+                        VStack(alignment: .leading, spacing: 1.5) {
+                            HStack(spacing: 4) {
+                                Text("Claude Duet")
+                                    .font(.system(size: 9.5, weight: .bold))
+                                    .foregroundStyle(.secondary)
+                                    .textCase(.uppercase)
+                                if let validUntil {
+                                    Text(AIMFormat.validityCountdown(to: validUntil, now: Date()))
+                                        .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                                        .foregroundStyle(validityTint(validUntil))
+                                }
+                            }
+                            HStack(alignment: .firstTextBaseline, spacing: 3) {
+                                Text(rightLimit != nil ? "\(leftAmount) $" : leftAmount)
+                                    .font(.system(size: 12.5, weight: .bold, design: .rounded))
+                                    .monospacedDigit()
+                                    .foregroundStyle(frac <= 0.02 ? AIMPalette.critical : .primary)
+                                if let rightLimit {
+                                    Text(rightLimit)
+                                        .font(.system(size: 10))
+                                        .foregroundStyle(.tertiary)
+                                        .monospacedDigit()
+                                }
+                            }
+                            let sub = [
+                                duet.detail,
+                                validUntil.map { "Reset \(AIMFormat.shortDate($0))" }
+                            ].compactMap { $0 }.joined(separator: " · ")
+                            Text(sub.isEmpty ? "Crédits hebdo Duet" : sub)
+                                .font(.system(size: 9.5))
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                                .lineLimit(1)
                         }
+                        Spacer(minLength: 0)
                     }
-                    if let remPct {
-                        Text("\(AIMFormat.percent(remPct)) dispo")
-                            .font(.system(size: 12.5, weight: .bold, design: .rounded))
-                            .monospacedDigit()
-                            .foregroundStyle(.primary)
-                    } else {
-                        Text("Inactif")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(.tertiary)
+                }
+            } else {
+                InsetTile(padding: 9, cornerRadius: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "hourglass")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(validUntil != nil ? AIMPalette.warm : .secondary)
+                            Text("Essai Duet")
+                                .font(.system(size: 9.5, weight: .bold))
+                                .foregroundStyle(.secondary)
+                                .textCase(.uppercase)
+                            Spacer(minLength: 0)
+                            if let validUntil {
+                                Text(AIMFormat.validityCountdown(to: validUntil, now: Date()))
+                                    .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                                    .foregroundStyle(validityTint(validUntil))
+                            }
+                        }
+                        if let remPct {
+                            Text("\(AIMFormat.percent(remPct)) dispo")
+                                .font(.system(size: 12.5, weight: .bold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundStyle(.primary)
+                        } else {
+                            Text("Inactif")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(.tertiary)
+                        }
+                        Text(validUntil.map { "Fin : \(AIMFormat.shortDate($0))" } ?? "Définir date ✎")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(validUntil != nil ? .secondary : AIMPalette.healthy)
+                            .lineLimit(1)
                     }
-                    Text(validUntil.map { "Fin : \(AIMFormat.shortDate($0))" } ?? "Définir date ✎")
-                        .font(.system(size: 9.5))
-                        .foregroundStyle(validUntil != nil ? .secondary : AIMPalette.healthy)
-                        .lineLimit(1)
                 }
             }
         }
         .buttonStyle(.plain)
-        .help("Cliquer pour renseigner la date de fin d'essai Claude Duet")
+        .help(hasLiveUSD ? "Ouvrir Claude Duet" : "Cliquer pour renseigner la date de fin d'essai Claude Duet")
     }
 
     // MARK: - Helpers

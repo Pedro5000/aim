@@ -540,4 +540,78 @@ struct APICreditsAndExportTests {
         #expect(!windowScript.contains("is hotkey window"))
         #expect(windowScript.contains("create window with default profile"))
     }
+
+    @Test("CodexBar Claude Web Duet credit parses weekly balance, caches per matched profile, and skips manual placeholder")
+    func testCodexBarClaudeDuetCreditLiveAndCached() throws {
+        let profiles = [
+            AnthropicProfileConfig(id: "claude", displayName: "claude", organizationName: "Personal Org", configDir: "~/.claude", emailHint: "alex@example.com"),
+            AnthropicProfileConfig(id: "claude-work", displayName: "claude-work", organizationName: "Acme Studio", configDir: "~/.claude-work", emailHint: "work@acme.example")
+        ]
+        let webJSON = """
+        [
+          {
+            "provider": "claude",
+            "source": "web",
+            "usage": {
+              "accountEmail": "work@acme.example",
+              "accountOrganization": "Acme Studio",
+              "secondary": {
+                "usedPercent": 100,
+                "windowMinutes": 10080,
+                "resetsAt": "2026-12-21T09:00:00Z"
+              },
+              "details": [
+                {
+                  "title": "Claude Duet credit",
+                  "rows": [
+                    {
+                      "id": "claude-duet-credit",
+                      "label": "Claude Duet credit",
+                      "value": "$375.25 of $500.00 remaining",
+                      "secondaryValue": "Resets 2026-12-21T09:00:00Z",
+                      "usageValue": 375.25,
+                      "progress": {
+                        "used": 124.75,
+                        "total": 500
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+        """
+        let data = Data(webJSON.utf8)
+        let billing = CodexBarParser.parseClaudeWebDuetBilling(data: data, profiles: profiles, now: fixedNow)
+        #expect(billing != nil)
+        #expect(billing?.orgID == "claude-work")
+        #expect(abs((billing?.duetCredit?.limitUSD ?? 0) - 500.0) < 0.01)
+        #expect(abs((billing?.duetCredit?.remainingUSD ?? 0) - 375.25) < 0.01)
+        #expect(abs((billing?.duetCredit?.spentUSD ?? 0) - 124.75) < 0.01)
+        #expect(billing?.duetCredit?.isExpiry == false)
+
+        // When parsed against a different profile (`claude`), Duet credit is NOT misattached
+        let primarySnap = CodexBarParser.parseClaudeProfile(data: data, profile: profiles[0], sourceTag: AIMSource.codexbarWeb, home: "/tmp", now: fixedNow)
+        #expect(primarySnap?.windows.contains(where: { $0.kind == .trial }) == false)
+
+        // Built overlay for `claude-work` emits live `.trial` window & validity notice, and suppresses synthetic placeholder
+        let built = CodexBarParser.buildWindowsAndValidities(from: billing!, profile: profiles[1], now: fixedNow)
+        #expect(built.windows.count == 1)
+        #expect(built.windows.first?.kind == .trial)
+        #expect(abs((built.windows.first?.balance ?? 0) - 375.25) < 0.01)
+        #expect(built.validities.count == 1)
+
+        let extras = ManualSnapshotBuilder.anthropicProfileExtras(profile: profiles[1], existingWindows: built.windows, now: fixedNow, home: "/tmp")
+        #expect(extras.windows.contains(where: { $0.kind == .trial }) == false)
+
+        // Raw `maple_sundial` parsing also works and ignores expired entries
+        let rawMaple = JSON.parse(Data(#"{"maple_sundial":{"started":true,"limit_dollars":500,"remaining_dollars":350,"resets_at":"2026-12-22T14:00:00Z","ends_at":"2027-01-09T07:59:59Z"}}"#.utf8))!
+        let parsedRaw = CodexBarParser.parseDuetCredit(from: rawMaple, now: fixedNow)
+        #expect(abs((parsedRaw?.remainingUSD ?? 0) - 350.0) < 0.01)
+        #expect(parsedRaw?.isExpiry == false)
+
+        let expiredMaple = JSON.parse(Data(#"{"maple_sundial":{"started":true,"limit_dollars":500,"remaining_dollars":350,"resets_at":"2026-12-01T14:00:00Z","ends_at":"2026-12-05T07:59:59Z"}}"#.utf8))!
+        #expect(CodexBarParser.parseDuetCredit(from: expiredMaple, now: fixedNow) == nil)
+    }
 }

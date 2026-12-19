@@ -332,6 +332,35 @@ struct MenuBarPopoverView: View {
                 }
                 .padding(.top, 2)
             }
+
+            if account.provider == .claudeProfile,
+               let duet = account.windows.first(where: { $0.kind == .trial && $0.balanceText != nil }),
+               let bal = duet.balanceText {
+                let frac = (duet.remainingPercent ?? 0) / 100.0
+                HStack(spacing: 6) {
+                    CircularCreditRing(
+                        remainingFraction: frac,
+                        tint: frac <= 0.02 ? AIMPalette.critical : AIMPalette.anthropic,
+                        size: 14,
+                        lineWidth: 2
+                    )
+                    Text("Claude Duet")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    Text(bal)
+                        .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(frac <= 0.02 ? AIMPalette.critical : .primary)
+                    Spacer()
+                    if let exp = duet.validUntil ?? duet.resetsAt {
+                        Text(AIMFormat.validityCountdown(to: exp, now: Date()))
+                            .font(.system(size: 10, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.top, 1)
+            }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8.5)

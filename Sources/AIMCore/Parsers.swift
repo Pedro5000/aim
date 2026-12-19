@@ -425,6 +425,26 @@ public enum CodexBarParser {
             }
         }
 
+        // Live weekly Claude Duet promotional credit (`Claude Duet credit` detail row or `maple_sundial`).
+        // Only attach directly when the response matches this profile (otherwise `parseClaudeWebDuetBilling`
+        // routes it to the matching profile's cache).
+        let matchesThisProfile: Bool = {
+            if let hint = profile.emailHint?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+               !hint.isEmpty,
+               let actual = email?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+               !actual.isEmpty {
+                return actual == hint
+            }
+            return true
+        }()
+        if matchesThisProfile, let duet = parseDuetCredit(from: usage, now: now) {
+            let builtDuet = buildDuetWindowAndValidity(from: duet, profile: profile, now: now)
+            windows.append(builtDuet.window)
+            if let notice = builtDuet.validity {
+                validities.append(notice)
+            }
+        }
+
         guard !windows.isEmpty else { return nil }
         windows.sort { $0.kind.sortRank < $1.kind.sortRank }
 
@@ -686,7 +706,197 @@ public enum CodexBarParser {
             }
         }
 
+        if let duet = billing.duetCredit, (duet.resetsAt.map { $0 > now } ?? true) {
+            let builtDuet = buildDuetWindowAndValidity(from: duet, profile: profile, now: now)
+            windows.append(builtDuet.window)
+            if let notice = builtDuet.validity {
+                validities.append(notice)
+            }
+        }
+
         return (windows, validities, notes.isEmpty ? nil : notes.joined(separator: " · "))
+    }
+
+    /// Parses weekly Claude Duet promotional credits from CodexBar Claude Web JSON
+    /// (`usage.details` `"Claude Duet credit"` row or raw `maple_sundial` block).
+    public static func parseDuetCredit(from usage: JSONValue, now: Date) -> DuetCreditInfo? {
+        // 1. CodexBar structured detail row (`usage.details[].rows[]`)
+        if let details = usage["details"]?.array {
+            for section in details {
+                let sectionTitle = (section["title"]?.string ?? "").lowercased()
+                for row in section["rows"]?.array ?? [] {
+                    let rowID = (row["id"]?.string ?? "").lowercased()
+                    let label = (row["label"]?.string ?? "").lowercased()
+                    guard rowID == "claude-duet-credit" || sectionTitle.contains("duet") || label.contains("duet") else {
+                        continue
+                    }
+                    let valueText = row["value"]?.string ?? ""
+                    let secondary = row["secondaryValue"]?.string ?? ""
+                    let parsedText = parseDuetValueText(valueText)
+
+                    let limit = row["progress"]?["total"]?.double ?? parsedText?.limitUSD
+                    guard let limit, limit.isFinite, limit > 0 else { continue }
+
+                    let usedFromProgress = row["progress"]?["used"]?.double
+                    let remaining: Double? = row["usageValue"]?.double
+                        ?? parsedText?.remainingUSD
+                        ?? usedFromProgress.map { max(0, limit - $0) }
+                    guard let remaining, remaining.isFinite, remaining >= 0, remaining <= limit + 0.01 else { continue }
+
+                    let used = usedFromProgress ?? max(0, limit - remaining)
+                    let timing = parseDuetSecondaryTiming(secondary, relativeTo: now)
+                    if let deadline = timing.date, deadline <= now {
+                        continue
+                    }
+                    return DuetCreditInfo(
+                        limitUSD: limit,
+                        remainingUSD: min(limit, remaining),
+                        spentUSD: max(0, used),
+                        resetsAt: timing.date,
+                        isExpiry: timing.isExpiry
+                    )
+                }
+            }
+        }
+
+        // 2. Raw Claude Web `maple_sundial` object if directly present
+        if let block = usage["maple_sundial"], block.object != nil {
+            let started = block["started"]?.bool ?? false
+            guard started,
+                  let limit = block["limit_dollars"]?.double, limit.isFinite, limit > 0,
+                  let remaining = block["remaining_dollars"]?.double, remaining.isFinite,
+                  remaining >= 0, remaining <= limit else {
+                return nil
+            }
+            let resetsAt = AIMDateParser.parse(block["resets_at"])
+            let endsAt = AIMDateParser.parse(block["ends_at"])
+            let deadline: Date?
+            let isExpiry: Bool
+            switch (resetsAt, endsAt) {
+            case let (r?, e?):
+                if e <= r {
+                    deadline = e; isExpiry = true
+                } else {
+                    deadline = r; isExpiry = false
+                }
+            case let (r?, nil):
+                deadline = r; isExpiry = false
+            case let (nil, e?):
+                deadline = e; isExpiry = true
+            case (nil, nil):
+                deadline = nil; isExpiry = false
+            }
+            if let deadline, deadline <= now { return nil }
+            return DuetCreditInfo(
+                limitUSD: limit,
+                remainingUSD: remaining,
+                spentUSD: max(0, limit - remaining),
+                resetsAt: deadline,
+                isExpiry: isExpiry
+            )
+        }
+        return nil
+    }
+
+    /// Extracts a per-profile cached Duet balance from `codexbar --provider claude --source web --json-only`
+    /// matched by `accountEmail` or `accountOrganization`, so switching browser accounts caches each profile independently.
+    public static func parseClaudeWebDuetBilling(
+        data: Data,
+        profiles: [AnthropicProfileConfig],
+        now: Date
+    ) -> CachedPlatformBilling? {
+        guard let root = JSON.parse(data), let obj = firstValidProviderObject(root) else { return nil }
+        let usage = obj["usage"] ?? obj
+        let identity = usage["identity"] ?? obj["identity"] ?? obj
+        guard let duet = parseDuetCredit(from: usage, now: now) else { return nil }
+
+        let rawOrg = JSONWalk.firstString(usage, keys: ["accountOrganization"])
+            ?? JSONWalk.firstString(identity, keys: ["accountOrganization"])
+        let rawEmail = JSONWalk.firstString(usage, keys: ["accountEmail"])
+            ?? JSONWalk.firstString(identity, keys: ["accountEmail"])
+        guard let profile = matchAnthropicProfile(organizationName: rawOrg, email: rawEmail, profiles: profiles) else {
+            return nil
+        }
+
+        let captured = AIMDateParser.parse(usage["updatedAt"]) ?? now
+        return CachedPlatformBilling(
+            orgID: profile.id,
+            organizationName: rawOrg?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+                ? rawOrg!.trimmingCharacters(in: .whitespacesAndNewlines)
+                : profile.resolvedOrganizationName,
+            accountEmail: rawEmail ?? profile.emailHint,
+            capturedAt: captured,
+            source: AIMSource.codexbarWeb,
+            duetCredit: duet
+        )
+    }
+
+    private static func buildDuetWindowAndValidity(
+        from duet: DuetCreditInfo,
+        profile: AnthropicProfileConfig,
+        now: Date
+    ) -> (window: QuotaWindow, validity: ValidityNotice?) {
+        let win = QuotaMath.normalize(QuotaWindow(
+            kind: .trial,
+            label: "Claude Duet",
+            usedPercent: duet.usedPercent,
+            usedAmount: duet.spentUSD,
+            limitAmount: duet.limitUSD,
+            unit: "USD",
+            resetsAt: duet.resetsAt,
+            validUntil: duet.resetsAt,
+            windowSeconds: 7 * 86_400,
+            balance: duet.remainingUSD,
+            detail: "Dép. \(AIMFormat.amount(duet.spentUSD, unit: "USD"))"
+        ))
+        let notice: ValidityNotice? = duet.resetsAt.map { date in
+            ValidityNotice(
+                id: "\(profile.id)|duet-credit",
+                accountID: profile.id,
+                accountName: "\(profile.displayName) · Duet",
+                title: duet.isExpiry ? "Fin crédits Claude Duet" : "Reset crédits Claude Duet",
+                kind: duet.isExpiry ? .trialExpiry : .creditRenewal,
+                date: date,
+                remainingSummary: "\(AIMFormat.amount(duet.remainingUSD, unit: "USD")) / \(AIMFormat.amount(duet.limitUSD, unit: "USD"))"
+            )
+        }
+        return (win, notice)
+    }
+
+    private static func parseDuetValueText(_ text: String) -> (remainingUSD: Double, limitUSD: Double)? {
+        let normalized = text
+            .replacingOccurrences(of: ",", with: "")
+            .replacingOccurrences(of: "\u{202F}", with: " ")
+        guard let regex = try? NSRegularExpression(
+            pattern: #"\$?([0-9]+(?:\.[0-9]+)?)\s+of\s+\$?([0-9]+(?:\.[0-9]+)?)\s+(?:remaining|left)"#,
+            options: .caseInsensitive
+        ),
+              let match = regex.firstMatch(in: normalized, range: NSRange(normalized.startIndex..<normalized.endIndex, in: normalized)),
+              let r1 = Range(match.range(at: 1), in: normalized),
+              let r2 = Range(match.range(at: 2), in: normalized),
+              let rem = Double(normalized[r1]),
+              let lim = Double(normalized[r2]),
+              lim > 0 else {
+            return nil
+        }
+        return (rem, lim)
+    }
+
+    private static func parseDuetSecondaryTiming(_ text: String, relativeTo now: Date) -> (date: Date?, isExpiry: Bool) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return (nil, false) }
+        let lower = trimmed.lowercased()
+        let isExpiry = lower.hasPrefix("expires") || lower.hasPrefix("expire")
+        if let space = trimmed.firstIndex(of: " ") {
+            let tail = String(trimmed[trimmed.index(after: space)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if let iso = AIMDateParser.parseISO(tail) {
+                return (iso, isExpiry)
+            }
+        }
+        if let eng = AIMFormat.parseEnglishExpiryDate(from: trimmed, relativeTo: now) {
+            return (eng, isExpiry)
+        }
+        return (nil, isExpiry)
     }
 
     /// Compatibility wrapper used by callers/tests passing a single profile.
@@ -1449,8 +1659,9 @@ public enum ManualSnapshotBuilder {
             }
         }
 
-        // 2. Essai Claude Duet
-        if profile.duetTrial.enabled {
+        // 2. Essai Claude Duet (skip synthetic placeholder when live Duet credits already populated `.trial`)
+        let hasLiveTrial = existingWindows.contains { $0.kind == .trial }
+        if !hasLiveTrial && profile.duetTrial.enabled {
             let used = profile.duetTrial.usedPercent ?? 0
             let duetWin = QuotaMath.normalize(QuotaWindow(
                 kind: .trial,
