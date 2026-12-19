@@ -910,30 +910,54 @@ public final class QuotaCoordinator: Sendable {
            let cmd = settings.geminiOpenClaw.probeCommand?.trimmingCharacters(in: .whitespacesAndNewlines), !cmd.isEmpty {
             let start = Date()
             let res = await runner.runShell(cmd, timeout: 12, currentDirectory: home)
-            if var snap = CustomProbeParser.parse(
-                data: Data(res.stdout.utf8),
+            let rawData = Data(res.stdout.utf8)
+            var parsedSnaps = OpenClawUsageParser.parseAll(
+                data: rawData,
+                now: now,
+                defaultGoogleKind: settings.geminiOpenClaw.windowKind,
+                googleValidUntil: settings.geminiOpenClaw.validUntil
+            )
+            if parsedSnaps.isEmpty,
+               let fallback = CustomProbeParser.parse(
+                data: rawData,
                 accountID: ProviderKind.geminiOpenClaw.accountID,
                 provider: .geminiOpenClaw,
                 displayName: ProviderKind.geminiOpenClaw.displayName,
                 now: now,
                 defaultKind: settings.geminiOpenClaw.windowKind,
                 validUntil: settings.geminiOpenClaw.validUntil
-            ) {
-                if let customNote = settings.geminiOpenClaw.note?.trimmingCharacters(in: .whitespacesAndNewlines), !customNote.isEmpty {
-                    if let liveNote = snap.note, !liveNote.isEmpty {
-                        snap.note = "\(liveNote) · \(customNote)"
-                    } else {
-                        snap.note = customNote
+               ) {
+                parsedSnaps = [fallback]
+            }
+
+            if !parsedSnaps.isEmpty {
+                let customNote = settings.geminiOpenClaw.note?.trimmingCharacters(in: .whitespacesAndNewlines)
+                for idx in parsedSnaps.indices {
+                    if parsedSnaps[idx].provider == .geminiOpenClaw, let customNote, !customNote.isEmpty {
+                        if let liveNote = parsedSnaps[idx].note, !liveNote.isEmpty {
+                            parsedSnaps[idx].note = "\(liveNote) · \(customNote)"
+                        } else {
+                            parsedSnaps[idx].note = customNote
+                        }
                     }
                 }
-                let diagMsg = snap.windows.first.flatMap { w -> String? in
-                    w.remainingPercent.map { "\(w.label) \(AIMFormat.percent($0)) restant" }
-                } ?? "Quota OpenClaw lu."
-                snapshots.append(snap)
-                diagnostics.append(CollectorDiagnostic(id: "probe-openclaw", name: "Gemini · OpenClaw", status: .ok, snapshotCount: 1, durationMs: elapsedMs(since: start), message: diagMsg, checkedAt: now))
+                let summaryParts = parsedSnaps.compactMap { snap -> String? in
+                    guard let rem = snap.windows.first?.remainingPercent else { return snap.displayName }
+                    return "\(snap.displayName) \(AIMFormat.percent(rem))"
+                }
+                snapshots.append(contentsOf: parsedSnaps)
+                diagnostics.append(CollectorDiagnostic(
+                    id: "probe-openclaw",
+                    name: "OpenClaw",
+                    status: .ok,
+                    snapshotCount: parsedSnaps.count,
+                    durationMs: elapsedMs(since: start),
+                    message: summaryParts.isEmpty ? "Quotas OpenClaw lus." : summaryParts.joined(separator: " · "),
+                    checkedAt: now
+                ))
             } else {
                 let errDetail = res.timedOut ? "Délai dépassé (12 s)." : "Sonde OpenClaw illisible."
-                diagnostics.append(CollectorDiagnostic(id: "probe-openclaw", name: "Gemini · OpenClaw", status: .error, snapshotCount: 0, durationMs: elapsedMs(since: start), message: errDetail, checkedAt: now))
+                diagnostics.append(CollectorDiagnostic(id: "probe-openclaw", name: "OpenClaw", status: .error, snapshotCount: 0, durationMs: elapsedMs(since: start), message: errDetail, checkedAt: now))
             }
         }
 

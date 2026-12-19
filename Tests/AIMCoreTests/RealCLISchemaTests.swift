@@ -237,6 +237,14 @@ final class RealCLISchemaTests: XCTestCase {
                 "provider": "google",
                 "displayName": "Google AI Studio",
                 "windows": [{"label": "Monthly allowance", "usedPercent": 12.0, "resetAt": 1798790400000}]
+              },
+              {
+                "provider": "openai",
+                "displayName": "OpenAI",
+                "windows": [{"label": "168h", "usedPercent": 38, "resetAt": 1798189699000}],
+                "plan": "prolite",
+                "billing": [{"type": "balance", "amount": 46614.47, "unit": "credits"}],
+                "accountEmail": "second@example.com"
               }
             ]
           }
@@ -245,5 +253,16 @@ final class RealCLISchemaTests: XCTestCase {
         let snap = OpenClawUsageParser.parse(data: Data(json.utf8), now: now)
         XCTAssertEqual(snap?.source, AIMSource.openClaw)
         XCTAssertEqual(snap?.windows.first?.remainingPercent ?? -1, 88.0, accuracy: 0.01)
+
+        let all = OpenClawUsageParser.parseAll(data: Data(json.utf8), now: now)
+        XCTAssertEqual(all.count, 2)
+        let openAI = all.first { $0.provider == .chatgptCodex }
+        XCTAssertEqual(openAI?.accountID, "chatgpt-openclaw")
+        XCTAssertEqual(openAI?.planLabel, "Pro Lite")
+        XCTAssertEqual(openAI?.accountEmail, "second@example.com")
+        XCTAssertEqual(openAI?.windows.first?.kind, .weekly)
+        XCTAssertEqual(openAI?.windows.first?.remainingPercent ?? -1, 62.0, accuracy: 0.01)
+        XCTAssertEqual(openAI?.windows.last?.kind, .balance)
+        XCTAssertEqual(openAI?.windows.last?.balance ?? 0, 46614.47, accuracy: 0.01)
     }
 }

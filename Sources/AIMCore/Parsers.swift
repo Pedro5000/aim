@@ -1110,6 +1110,60 @@ public enum CodexBarParser {
 // MARK: - Custom Shell Probes
 
 public enum OpenClawUsageParser {
+    /// Parses all supported provider entries (Google Gemini + OpenAI ChatGPT/Codex) from
+    /// `openclaw gateway call usage.status --json` or `openclaw status --usage --json`.
+    public static func parseAll(
+        data: Data,
+        now: Date,
+        defaultGoogleKind: WindowKind = .monthly,
+        googleValidUntil: Date? = nil
+    ) -> [AccountSnapshot] {
+        guard let root = parseJSONSkippingNoise(data), root.object != nil else { return [] }
+        let container = root["usage"]?.object != nil ? root["usage"]! : root
+        guard let providers = container["providers"]?.array, !providers.isEmpty else { return [] }
+        let capturedAt = AIMDateParser.parse(container["updatedAt"]) ?? now
+
+        var snapshots: [AccountSnapshot] = []
+        var openAIIndex = 0
+
+        for entry in providers {
+            let pKey = (entry["provider"]?.string ?? "").lowercased()
+            let dName = (entry["displayName"]?.string ?? "").lowercased()
+            if pKey == "google" || pKey.contains("gemini") || dName.contains("gemini") || dName.contains("google") {
+                if let snap = buildSnapshot(
+                    from: entry,
+                    capturedAt: capturedAt,
+                    accountID: ProviderKind.geminiOpenClaw.accountID,
+                    provider: .geminiOpenClaw,
+                    displayName: ProviderKind.geminiOpenClaw.displayName,
+                    now: now,
+                    defaultKind: defaultGoogleKind,
+                    validUntil: googleValidUntil,
+                    launchCLI: nil
+                ) {
+                    snapshots.append(snap)
+                }
+            } else if pKey == "openai" || pKey.contains("codex") || pKey.contains("chatgpt") {
+                openAIIndex += 1
+                let accID = openAIIndex == 1 ? "chatgpt-openclaw" : "chatgpt-openclaw-\(openAIIndex)"
+                if let snap = buildSnapshot(
+                    from: entry,
+                    capturedAt: capturedAt,
+                    accountID: accID,
+                    provider: .chatgptCodex,
+                    displayName: "ChatGPT · OpenClaw",
+                    now: now,
+                    defaultKind: .weekly,
+                    validUntil: nil,
+                    launchCLI: "codex"
+                ) {
+                    snapshots.append(snap)
+                }
+            }
+        }
+        return snapshots
+    }
+
     /// Parses live quota output from `openclaw gateway call usage.status --json`
     /// or `openclaw status --usage --json`, tolerating leading non-JSON CLI warning lines.
     public static func parse(
@@ -1137,8 +1191,33 @@ public enum OpenClawUsageParser {
         } else {
             entry = providers.first { !($0["windows"]?.array ?? []).isEmpty }
         }
-        guard let entry, let rawWindows = entry["windows"]?.array, !rawWindows.isEmpty else { return nil }
+        guard let entry else { return nil }
+        let capturedAt = AIMDateParser.parse(container["updatedAt"]) ?? now
+        return buildSnapshot(
+            from: entry,
+            capturedAt: capturedAt,
+            accountID: accountID,
+            provider: provider,
+            displayName: displayName,
+            now: now,
+            defaultKind: defaultKind,
+            validUntil: validUntil,
+            launchCLI: provider.defaultLaunchCLI
+        )
+    }
 
+    private static func buildSnapshot(
+        from entry: JSONValue,
+        capturedAt: Date,
+        accountID: String,
+        provider: ProviderKind,
+        displayName: String,
+        now: Date,
+        defaultKind: WindowKind,
+        validUntil: Date?,
+        launchCLI: String?
+    ) -> AccountSnapshot? {
+        let rawWindows = entry["windows"]?.array ?? []
         let rawSummary = entry["summary"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines)
         let formattedSummary = formatSummary(rawSummary)
 
@@ -1173,18 +1252,39 @@ public enum OpenClawUsageParser {
             windows.append(window)
 
             if let resetsAt {
+                let noticeTitle = provider == .geminiOpenClaw
+                    ? "Renouvellement quota OpenClaw"
+                    : "Reset \(label) · \(displayName)"
                 validities.append(ValidityNotice(
                     id: "\(accountID)|openclaw-reset|\(inferredKind.rawValue)",
                     accountID: accountID,
                     accountName: displayName,
-                    title: "Renouvellement quota OpenClaw",
-                    kind: .creditRenewal,
+                    title: noticeTitle,
+                    kind: provider == .geminiOpenClaw ? .creditRenewal : .quotaReset,
                     date: resetsAt,
                     remainingSummary: window.remainingPercent.map { "\(AIMFormat.percent($0)) restant" },
                     isEstimated: false
                 ))
             }
         }
+
+        // Optional billing balance entries (e.g. OpenAI credits balance in OpenClaw usage.status)
+        if let billingItems = entry["billing"]?.array {
+            for item in billingItems {
+                let type = (item["type"]?.string ?? "").lowercased()
+                guard type == "balance" || type == "credits",
+                      let amount = item["amount"]?.double, amount.isFinite else { continue }
+                let rawUnit = (item["unit"]?.string ?? "crédits").lowercased()
+                let unit = (rawUnit == "credits" || rawUnit == "credit") ? "crédits" : (item["unit"]?.string ?? "crédits")
+                windows.append(QuotaWindow(
+                    kind: .balance,
+                    label: "Crédits",
+                    unit: unit,
+                    balance: amount
+                ))
+            }
+        }
+
         guard !windows.isEmpty else { return nil }
 
         if let validUntil {
@@ -1206,7 +1306,6 @@ public enum OpenClawUsageParser {
             }
         }
 
-        let capturedAt = AIMDateParser.parse(container["updatedAt"]) ?? now
         let plan = AIMFormat.planDisplayName(entry["plan"]?.string) ?? "OpenClaw"
         let email = entry["accountEmail"]?.string
         let noteParts = [formattedSummary].compactMap { $0 }
@@ -1222,6 +1321,7 @@ public enum OpenClawUsageParser {
             planLabel: plan,
             accountEmail: email,
             note: noteParts.isEmpty ? nil : noteParts.joined(separator: " · "),
+            launchCLI: launchCLI,
             launchURL: provider.defaultLaunchURL
         )
     }

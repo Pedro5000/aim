@@ -29,8 +29,12 @@ struct APIKeysCreditsView: View {
     @State private var editingKey: APIKeyRecord?
     @State private var editingPoolCredits: APICreditPoolReport?
 
-    private var totalPurchasedUSD: Double {
-        model.state.apiPools.reduce(0) { $0 + ($1.purchasedCredit?.remainingUSD ?? 0) }
+    private var totalPaidOnlyUSD: Double {
+        model.state.totalPaidBalanceUSD
+    }
+
+    private var totalPurchasedOnPromoOrgsUSD: Double {
+        model.state.promotionalPools.reduce(0) { $0 + ($1.purchasedCredit?.remainingUSD ?? 0) }
     }
 
     private var totalKeyCount: Int {
@@ -171,10 +175,14 @@ struct APIKeysCreditsView: View {
                                 .foregroundStyle(.secondary)
                                 .tracking(0.8)
                         }
-                        Text(AIMFormat.amount(totalPurchasedUSD, unit: "USD"))
+                        let configuredCount = model.state.paidPools.filter { $0.isLive || !$0.keys.isEmpty }.count
+                        Text(totalPaidOnlyUSD > 0 ? AIMFormat.amount(totalPaidOnlyUSD, unit: "USD") : "\(configuredCount) / \(model.state.paidPools.count) actives")
                             .font(.system(size: 22, weight: .bold, design: .rounded))
                             .monospacedDigit()
-                        Text("\(model.state.paidPools.filter { $0.isLive || !$0.keys.isEmpty }.count) / \(model.state.paidPools.count) configurées")
+                        let extraNote = totalPurchasedOnPromoOrgsUSD >= 0.01
+                            ? " · +\(AIMFormat.amount(totalPurchasedOnPromoOrgsUSD, unit: "USD")) Anthropic"
+                            : ""
+                        Text(totalPaidOnlyUSD > 0 ? "\(configuredCount) / \(model.state.paidPools.count) configurées\(extraNote)" : "Prépayé xAI live\(extraNote)")
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
@@ -354,7 +362,8 @@ struct APIKeysCreditsView: View {
                         }
 
                         VStack(alignment: .trailing, spacing: 1) {
-                            Text("SOLDE PRÉPAYÉ")
+                            let isGeminiPostpaid = pool.providerFamily == "gemini" && pool.purchasedCredit == nil
+                            Text(isGeminiPostpaid ? "FACTURATION" : "SOLDE PRÉPAYÉ")
                                 .font(.system(size: 8.5, weight: .bold))
                                 .foregroundStyle(.tertiary)
                                 .tracking(0.6)
@@ -362,6 +371,22 @@ struct APIKeysCreditsView: View {
                                 Text(AIMFormat.amount(purch.remainingUSD, unit: "USD"))
                                     .font(.system(size: 14, weight: .bold, design: .rounded))
                                     .monospacedDigit()
+                            } else if isGeminiPostpaid {
+                                Text("Post-payé · Cloud")
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                                    .help("Google AI Studio (palier payant) est facturé en post-payé sur Google Cloud Billing, sans portefeuille prépayé.")
+                            } else if pool.providerFamily == "openai",
+                                      let urlStr = pool.consoleURL, let url = URL(string: urlStr) {
+                                Button {
+                                    NSWorkspace.shared.open(url)
+                                } label: {
+                                    Text("Console OpenAI ↗")
+                                        .font(.system(size: 11.5, weight: .medium))
+                                        .foregroundStyle(AIMPalette.healthy)
+                                }
+                                .buttonStyle(.plain)
+                                .help("OpenAI ne propose plus d'API publique pour lire le solde prépayé — clique pour voir la console ou utilise le crayon pour noter le montant.")
                             } else {
                                 Button("Saisir ✎") { editingPoolCredits = pool }
                                     .buttonStyle(.plain)
