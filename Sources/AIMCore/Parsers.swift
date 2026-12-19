@@ -1662,16 +1662,16 @@ public enum ManualSnapshotBuilder {
         // 2. Essai Claude Duet (skip synthetic placeholder when live Duet credits already populated `.trial`)
         let hasLiveTrial = existingWindows.contains { $0.kind == .trial }
         if !hasLiveTrial && profile.duetTrial.enabled {
-            let used = profile.duetTrial.usedPercent ?? 0
+            let used = profile.duetTrial.usedPercent
             let duetWin = QuotaMath.normalize(QuotaWindow(
                 kind: .trial,
-                label: "Essai Claude Duet",
+                label: "Claude Duet",
                 usedPercent: used,
                 resetsAt: profile.duetTrial.resetsAt ?? profile.duetTrial.validUntil,
                 validUntil: profile.duetTrial.validUntil,
                 windowSeconds: WindowKind.trial.defaultDuration,
                 detail: profile.duetTrial.validUntil.map { "Valable jusqu'au \(AIMFormat.shortDate($0))" }
-                    ?? (profile.duetTrial.note ?? "Date de fin d'essai à préciser (icône crayon)")
+                    ?? (profile.duetTrial.note ?? "Relevé via CodexBar Web (≥ 0.88)")
             ))
             windows.append(duetWin)
             if let exp = profile.duetTrial.validUntil {
@@ -1682,7 +1682,7 @@ public enum ManualSnapshotBuilder {
                     title: "Fin d'essai Claude Duet",
                     kind: .trialExpiry,
                     date: exp,
-                    remainingSummary: "\(AIMFormat.percent(100 - used)) restant"
+                    remainingSummary: used.map { "\(AIMFormat.percent(100 - $0)) restant" }
                 ))
             }
         }

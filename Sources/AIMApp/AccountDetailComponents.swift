@@ -538,13 +538,13 @@ struct AccountCardView: View {
                                 .monospacedDigit()
                                 .foregroundStyle(.primary)
                         } else {
-                            Text("Inactif")
+                            Text("Non relevé")
                                 .font(.system(size: 12, weight: .semibold))
                                 .foregroundStyle(.tertiary)
                         }
-                        Text(validUntil.map { "Fin : \(AIMFormat.shortDate($0))" } ?? "Définir date ✎")
+                        Text(validUntil.map { "Fin : \(AIMFormat.shortDate($0))" } ?? "Via CodexBar Web")
                             .font(.system(size: 9.5))
-                            .foregroundStyle(validUntil != nil ? .secondary : AIMPalette.healthy)
+                            .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
                 }
