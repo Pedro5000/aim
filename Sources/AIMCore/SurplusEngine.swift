@@ -234,12 +234,14 @@ public enum OpportunityEngine {
     ) -> [PassiveOpportunity] {
         var opportunities: [PassiveOpportunity] = []
         let warningSeconds = Double(max(1, expiryWarningDays)) * 86_400
-        let passivePool = suggestions.sorted { a, b in
-            if a.isPassive != b.isPassive { return a.isPassive }
-            if a.priority.rank != b.priority.rank { return a.priority.rank < b.priority.rank }
-            if a.origin != b.origin { return a.origin == "manual" }
-            return a.title < b.title
-        }
+        // Only pair genuine user-defined tasks from Mode passif — never auto-scanned git folders.
+        let passivePool = suggestions
+            .filter { $0.origin == "manual" }
+            .sorted { a, b in
+                if a.isPassive != b.isPassive { return a.isPassive }
+                if a.priority.rank != b.priority.rank { return a.priority.rank < b.priority.rank }
+                return a.title < b.title
+            }
 
         // 1. Expiring trials, monthly API credits, or free reset credits within `expiryWarningDays`.
         for notice in validities {
@@ -248,6 +250,7 @@ public enum OpportunityEngine {
             guard notice.kind == .trialExpiry || notice.kind == .creditRenewal || notice.kind == .resetCreditExpiry else { continue }
 
             let account = reports.first(where: { $0.accountID == notice.accountID })
+            guard account?.launchCLI != nil else { continue }
             let matched = bestSuggestion(for: account, desiredEffort: .large, from: passivePool)
             let urgency: OpportunityUrgency = remaining <= 48 * 3600 ? .high : .medium
             let remText = notice.remainingSummary ?? AIMFormat.validityCountdown(to: notice.date, now: now)
@@ -267,9 +270,9 @@ public enum OpportunityEngine {
             ))
         }
 
-        // 2. Active quota windows with significant unused headroom before reset.
-        for report in reports where report.hasSignal {
-            if report.provider == .xaiAPI || report.provider == .openaiAPI { continue }
+        // 2. Active CLI quota windows with significant unused headroom before reset.
+        for report in reports where report.hasSignal && report.launchCLI != nil {
+            if report.provider == .xaiAPI || report.provider == .openaiAPI || report.provider == .geminiAPI { continue }
             for win in report.windows where win.hasSignal && !win.isExpired && !win.isBlockedByParent && win.kind != .rateLimit && win.kind != .balance {
                 if !includeSessionWindows && win.kind == .session { continue }
                 if report.provider == .claudeProfile && win.kind == .monthly { continue }

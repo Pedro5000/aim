@@ -47,6 +47,53 @@ final class SurplusAndStoreTests: XCTestCase {
         XCTAssertEqual(opps[0].suggestion?.title, "Audit performance Atlas")
     }
 
+    func testOpportunitiesIgnoreWebOnlyAccountsAndGitAutoScanSuggestions() {
+        let surplusWin = WindowMetrics(
+            kind: .weekly, label: "Hebdo", hasSignal: true,
+            usedPercent: 10, remainingPercent: 90, elapsedPercent: 75, surplusPercent: 65,
+            paceRatio: 0.13, isUnderUsed: true, isExpired: false,
+            resetsAt: now.addingTimeInterval(24 * 3600), validUntil: nil,
+            windowSeconds: 7 * 86_400, balanceText: nil, detail: nil,
+            summaryLine: "10 % utilisé", health: .surplus
+        )
+        let webOnly = AccountReport(
+            accountID: "gemini-web", profileID: nil, provider: .geminiWeb,
+            displayName: "Gemini Web", subtitle: "", sectionTitle: "Google & Gemini",
+            hasSignal: true, isStale: false, capturedAt: now, source: AIMSource.codexbarWeb,
+            sourceLabel: "CodexBar Web", planLabel: nil, accountEmail: nil, note: nil,
+            sharesPoolID: nil, windows: [surplusWin], validities: [], headline: surplusWin,
+            worstHealth: .surplus, rolling: nil, history: [], isUnderUsed: true, surplusPercent: 65,
+            launchCLI: nil, launchURL: "https://gemini.google.com/app"
+        )
+        let cliAccount = AccountReport(
+            accountID: "grok", profileID: nil, provider: .grok,
+            displayName: "Grok", subtitle: "", sectionTitle: "xAI & Grok",
+            hasSignal: true, isStale: false, capturedAt: now, source: AIMSource.grok,
+            sourceLabel: "grok CLI", planLabel: nil, accountEmail: nil, note: nil,
+            sharesPoolID: nil, windows: [surplusWin], validities: [], headline: surplusWin,
+            worstHealth: .surplus, rolling: nil, history: [], isUnderUsed: true, surplusPercent: 65,
+            launchCLI: "grok", launchURL: nil
+        )
+        let gitAutoSuggestion = Suggestion(
+            id: "git:sample", title: "Finaliser sample-repo", detail: "12 fichiers modifiés",
+            category: .improvements, effort: .medium, isPassive: true, priority: .normal,
+            affinity: .auto, projectPath: "/tmp/sample-repo", projectName: "sample-repo",
+            recommendedAccountID: "grok", recommendedAccountName: "Grok",
+            surplusPercent: 65, rationale: "", origin: "git"
+        )
+
+        let opps = OpportunityEngine.detect(
+            reports: [webOnly, cliAccount],
+            validities: [],
+            suggestions: [gitAutoSuggestion],
+            expiryWarningDays: 5,
+            now: now
+        )
+        XCTAssertEqual(opps.count, 1)
+        XCTAssertEqual(opps[0].accountID, "grok")
+        XCTAssertNil(opps[0].suggestion, "Auto-scanned git repos must not be paired into passive opportunities")
+    }
+
     func testSQLiteStoreV3DeduplicatesAndPersistsValidUntil() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("aim-sqlite3-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

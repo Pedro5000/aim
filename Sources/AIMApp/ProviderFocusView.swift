@@ -41,7 +41,7 @@ struct ProviderFocusView: View {
 
                 if !summary.opportunities.isEmpty && filter == .all {
                     OpportunityBannerStrip(opportunities: summary.opportunities) { opp in
-                        model.prepareLaunch(suggestion: opp.suggestion, accountID: opp.accountID)
+                        model.launchOpportunity(opp)
                     }
                 }
 
@@ -130,7 +130,7 @@ struct ProviderFocusView: View {
                         Spacer(minLength: 4)
                         if let accID = summary.bestAccountID {
                             Button {
-                                model.prepareLaunch(suggestion: nil, accountID: accID)
+                                model.launchDirectly(accountID: accID)
                             } label: {
                                 Text("Lancer →")
                                     .font(.system(size: 10, weight: .semibold))
@@ -311,7 +311,7 @@ struct ProviderFocusView: View {
                             account: account,
                             apiPool: matchingPool,
                             onLaunch: {
-                                model.prepareLaunch(suggestion: nil, accountID: account.accountID)
+                                model.launchDirectly(accountID: account.accountID)
                             },
                             onOpenDuet: account.provider == .claudeProfile ? {
                                 model.openClaudeDuet(for: account)

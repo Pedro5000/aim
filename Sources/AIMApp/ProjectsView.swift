@@ -12,7 +12,7 @@ struct ProjectsView: View {
 
                 if !model.state.opportunities.isEmpty {
                     OpportunityBannerStrip(opportunities: model.state.opportunities) { opp in
-                        model.prepareLaunch(suggestion: opp.suggestion, accountID: opp.accountID)
+                        model.launchOpportunity(opp)
                     }
                 }
 
@@ -339,12 +339,16 @@ struct LaunchSheetView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        let selectedAccount = model.state.allAccounts.first(where: { $0.accountID == draft.accountID })
+        let targetHint = selectedAccount?.launchCLI != nil
+            ? "Le brief est copié dans le presse-papiers et le terminal s'ouvre avec le bon profil."
+            : "Le brief est copié dans le presse-papiers et la page web s'ouvre dans ton navigateur."
+        return VStack(alignment: .leading, spacing: 14) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Préparer la session")
                         .font(.system(size: 16, weight: .semibold))
-                    Text("Le brief est copié dans le presse-papiers. Le terminal s'ouvre avec le bon profil.")
+                    Text(targetHint)
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
                 }

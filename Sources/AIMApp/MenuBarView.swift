@@ -662,8 +662,13 @@ struct MenuBarPopoverView: View {
                                     Spacer(minLength: 4)
 
                                     Button("Lancer") {
-                                        model.prepareLaunch(suggestion: opp.suggestion, accountID: opp.accountID)
-                                        openDashboard()
+                                        if opp.suggestion != nil {
+                                            model.prepareLaunch(suggestion: opp.suggestion, accountID: opp.accountID)
+                                            openDashboard()
+                                        } else {
+                                            dismiss()
+                                            model.launchDirectly(accountID: opp.accountID)
+                                        }
                                     }
                                     .buttonStyle(.borderedProminent)
                                     .tint(color)

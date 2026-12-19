@@ -432,6 +432,30 @@ final class AppModel {
         }
     }
 
+    /// Launches the account's CLI (in an iTerm2 Hotkey tab / Terminal) or web URL in one click
+    /// without opening the prompt-crafting sheet or touching the clipboard.
+    func launchDirectly(accountID: String) {
+        Task {
+            guard var plan = await engine.launchPlan(
+                suggestion: nil,
+                accountID: accountID,
+                freeformTitle: "",
+                freeformDetail: "",
+                projectPath: nil
+            ) else { return }
+            plan.copiesPrompt = false
+            self.statusMessage = await SessionExecutor.execute(plan)
+        }
+    }
+
+    func launchOpportunity(_ opp: PassiveOpportunity) {
+        if let suggestion = opp.suggestion {
+            prepareLaunch(suggestion: suggestion, accountID: opp.accountID)
+        } else {
+            launchDirectly(accountID: opp.accountID)
+        }
+    }
+
     func prepareLaunch(suggestion: Suggestion?, accountID: String?) {
         let chosen = accountID
             ?? suggestion?.recommendedAccountID

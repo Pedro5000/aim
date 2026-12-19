@@ -494,11 +494,11 @@ struct APICreditsAndExportTests {
             now: fixedNow
         )
         let report = AccountReport(
-            accountID: "gemini-web",
-            provider: .geminiWeb,
-            displayName: "Gemini Web",
+            accountID: "claude",
+            provider: .claudeProfile,
+            displayName: "claude",
             subtitle: "",
-            sectionTitle: "Google & Gemini",
+            sectionTitle: "Anthropic",
             hasSignal: true,
             isStale: false,
             capturedAt: fixedNow,
@@ -516,7 +516,7 @@ struct APICreditsAndExportTests {
             history: [],
             isUnderUsed: false,
             surplusPercent: nil,
-            launchCLI: nil,
+            launchCLI: "claude",
             launchURL: nil
         )
 

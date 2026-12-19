@@ -688,7 +688,7 @@ struct DashboardView: View {
 
                 if !model.state.opportunities.isEmpty && filter == .all {
                     OpportunityBannerStrip(opportunities: model.state.opportunities) { opp in
-                        model.prepareLaunch(suggestion: opp.suggestion, accountID: opp.accountID)
+                        model.launchOpportunity(opp)
                     }
                 }
 
@@ -742,7 +742,7 @@ struct DashboardView: View {
                                         account: account,
                                         apiPool: matchingPool,
                                         onLaunch: {
-                                            model.prepareLaunch(suggestion: nil, accountID: account.accountID)
+                                            model.launchDirectly(accountID: account.accountID)
                                         },
                                         onOpenDuet: account.provider == .claudeProfile ? {
                                             model.openClaudeDuet(for: account)
