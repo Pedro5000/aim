@@ -176,4 +176,74 @@ final class RealCLISchemaTests: XCTestCase {
         XCTAssertEqual(snap?.windows[0].kind, .weekly)
         XCTAssertEqual(snap?.windows[1].kind, .balance)
     }
+
+    func testOpenClawGatewayUsageStatusParsesGoogleAllowanceAndSummary() {
+        let raw = """
+        openclaw: SECURITY WARNING: sample diagnostic line before JSON
+        {
+          "updatedAt": 1797676838782,
+          "providers": [
+            {
+              "provider": "openai",
+              "displayName": "OpenAI",
+              "windows": [{"label": "168h", "usedPercent": 38, "resetAt": 1798189699000}],
+              "accountEmail": "user@example.com"
+            },
+            {
+              "provider": "google",
+              "displayName": "Google AI Studio",
+              "windows": [
+                {
+                  "label": "Monthly allowance",
+                  "usedPercent": 8.5,
+                  "resetAt": 1798790400000
+                }
+              ],
+              "summary": "Share of usage so far: gemini-4-carbon 78%, gemini-4-neon 22%."
+            }
+          ]
+        }
+        """
+        let pilotEnd = Date(timeIntervalSince1970: 1799366400) // 2027-01-08 UTC
+        let snap = CustomProbeParser.parse(
+            data: Data(raw.utf8),
+            accountID: ProviderKind.geminiOpenClaw.accountID,
+            provider: .geminiOpenClaw,
+            displayName: ProviderKind.geminiOpenClaw.displayName,
+            now: now,
+            defaultKind: .monthly,
+            validUntil: pilotEnd
+        )
+        XCTAssertNotNil(snap)
+        XCTAssertEqual(snap?.source, AIMSource.openClaw)
+        XCTAssertEqual(snap?.windows.count, 1)
+        XCTAssertEqual(snap?.windows.first?.kind, .monthly)
+        XCTAssertEqual(snap?.windows.first?.label, "Mensuel")
+        XCTAssertEqual(snap?.windows.first?.usedPercent ?? -1, 8.5, accuracy: 0.01)
+        XCTAssertEqual(snap?.windows.first?.remainingPercent ?? -1, 91.5, accuracy: 0.01)
+        XCTAssertEqual(snap?.windows.first?.resetsAt?.timeIntervalSince1970 ?? 0, 1798790400, accuracy: 1)
+        XCTAssertTrue(snap?.note?.contains("Répartition : gemini-4-carbon 78%") == true)
+        XCTAssertEqual(snap?.validities.count, 2)
+        XCTAssertTrue(snap?.validities.contains { $0.kind == .trialExpiry } == true)
+    }
+
+    func testOpenClawStatusUsageNestedPayloadParsesGoogleProvider() {
+        let json = """
+        {
+          "usage": {
+            "updatedAt": 1797676791663,
+            "providers": [
+              {
+                "provider": "google",
+                "displayName": "Google AI Studio",
+                "windows": [{"label": "Monthly allowance", "usedPercent": 12.0, "resetAt": 1798790400000}]
+              }
+            ]
+          }
+        }
+        """
+        let snap = OpenClawUsageParser.parse(data: Data(json.utf8), now: now)
+        XCTAssertEqual(snap?.source, AIMSource.openClaw)
+        XCTAssertEqual(snap?.windows.first?.remainingPercent ?? -1, 88.0, accuracy: 0.01)
+    }
 }

@@ -576,7 +576,7 @@ struct DashboardView: View {
                                         onEdit: editTarget(for: account).map { target in
                                             { quickEditTarget = target }
                                         },
-                                        onAdjust: supportsManualStep(account.provider) ? { delta in
+                                        onAdjust: supportsManualStep(account) ? { delta in
                                             model.adjustBudget(accountID: account.accountID, provider: account.provider, delta: delta)
                                         } : nil
                                     )
@@ -624,8 +624,12 @@ struct DashboardView: View {
         }
     }
 
-    private func supportsManualStep(_ provider: ProviderKind) -> Bool {
-        switch provider {
+    private func supportsManualStep(_ account: AccountReport) -> Bool {
+        if account.provider == .geminiOpenClaw,
+           account.source == AIMSource.openClaw || account.source == AIMSource.probe {
+            return false
+        }
+        switch account.provider {
         case .claudeProfile, .geminiMonthlyCredits, .geminiAPI, .geminiOpenClaw, .mammouth, .xaiAPI:
             return true
         default:

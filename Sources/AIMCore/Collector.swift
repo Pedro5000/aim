@@ -906,22 +906,34 @@ public final class QuotaCoordinator: Sendable {
         var snapshots: [AccountSnapshot] = []
         var diagnostics: [CollectorDiagnostic] = []
 
-        if let cmd = settings.geminiOpenClaw.probeCommand?.trimmingCharacters(in: .whitespacesAndNewlines), !cmd.isEmpty {
+        if settings.geminiOpenClaw.enabled,
+           let cmd = settings.geminiOpenClaw.probeCommand?.trimmingCharacters(in: .whitespacesAndNewlines), !cmd.isEmpty {
             let start = Date()
-            let res = await runner.runShell(cmd, timeout: 8, currentDirectory: home)
+            let res = await runner.runShell(cmd, timeout: 12, currentDirectory: home)
             if var snap = CustomProbeParser.parse(
                 data: Data(res.stdout.utf8),
                 accountID: ProviderKind.geminiOpenClaw.accountID,
                 provider: .geminiOpenClaw,
                 displayName: ProviderKind.geminiOpenClaw.displayName,
                 now: now,
-                defaultKind: settings.geminiOpenClaw.windowKind
+                defaultKind: settings.geminiOpenClaw.windowKind,
+                validUntil: settings.geminiOpenClaw.validUntil
             ) {
-                snap.note = settings.geminiOpenClaw.note
+                if let customNote = settings.geminiOpenClaw.note?.trimmingCharacters(in: .whitespacesAndNewlines), !customNote.isEmpty {
+                    if let liveNote = snap.note, !liveNote.isEmpty {
+                        snap.note = "\(liveNote) · \(customNote)"
+                    } else {
+                        snap.note = customNote
+                    }
+                }
+                let diagMsg = snap.windows.first.flatMap { w -> String? in
+                    w.remainingPercent.map { "\(w.label) \(AIMFormat.percent($0)) restant" }
+                } ?? "Quota OpenClaw lu."
                 snapshots.append(snap)
-                diagnostics.append(CollectorDiagnostic(id: "probe-openclaw", name: "Sonde OpenClaw", status: .ok, snapshotCount: 1, durationMs: elapsedMs(since: start), message: "Quota OpenClaw lu.", checkedAt: now))
+                diagnostics.append(CollectorDiagnostic(id: "probe-openclaw", name: "Gemini · OpenClaw", status: .ok, snapshotCount: 1, durationMs: elapsedMs(since: start), message: diagMsg, checkedAt: now))
             } else {
-                diagnostics.append(CollectorDiagnostic(id: "probe-openclaw", name: "Sonde OpenClaw", status: .error, snapshotCount: 0, durationMs: elapsedMs(since: start), message: "Sonde OpenClaw illisible.", checkedAt: now))
+                let errDetail = res.timedOut ? "Délai dépassé (12 s)." : "Sonde OpenClaw illisible."
+                diagnostics.append(CollectorDiagnostic(id: "probe-openclaw", name: "Gemini · OpenClaw", status: .error, snapshotCount: 0, durationMs: elapsedMs(since: start), message: errDetail, checkedAt: now))
             }
         }
 

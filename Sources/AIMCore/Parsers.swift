@@ -15,6 +15,7 @@ public enum AIMSource {
     public static let geminiAPI = "gemini-api"
     public static let elevenLabsAPI = "elevenlabs-api"
     public static let mammouth = "mammouth"
+    public static let openClaw = "openclaw"
     public static let probe = "probe"
     public static let manual = "manual"
     public static let demo = "demo"
@@ -23,7 +24,7 @@ public enum AIMSource {
 public enum SourcePriority {
     public static func rank(_ source: String) -> Int {
         switch source {
-        case AIMSource.probe: return 95
+        case AIMSource.probe, AIMSource.openClaw: return 95
         case AIMSource.codexbarWeb, AIMSource.codexbarCLI, AIMSource.codexbar, AIMSource.codexbarPlatform, AIMSource.codexbarGoogleDev: return 90
         case AIMSource.anthropicAPI, AIMSource.openaiAPI, AIMSource.xaiAPI, AIMSource.geminiAPI, AIMSource.elevenLabsAPI, AIMSource.mammouth: return 85
         case AIMSource.agy, AIMSource.grok: return 80
@@ -1108,6 +1109,154 @@ public enum CodexBarParser {
 
 // MARK: - Custom Shell Probes
 
+public enum OpenClawUsageParser {
+    /// Parses live quota output from `openclaw gateway call usage.status --json`
+    /// or `openclaw status --usage --json`, tolerating leading non-JSON CLI warning lines.
+    public static func parse(
+        data: Data,
+        accountID: String = ProviderKind.geminiOpenClaw.accountID,
+        provider: ProviderKind = .geminiOpenClaw,
+        displayName: String = ProviderKind.geminiOpenClaw.displayName,
+        now: Date,
+        defaultKind: WindowKind = .monthly,
+        validUntil: Date? = nil,
+        preferredProviderKey: String? = nil
+    ) -> AccountSnapshot? {
+        guard let root = parseJSONSkippingNoise(data), root.object != nil else { return nil }
+        let container = root["usage"]?.object != nil ? root["usage"]! : root
+        guard let providers = container["providers"]?.array, !providers.isEmpty else { return nil }
+
+        let targetKey: String? = preferredProviderKey ?? (provider == .geminiOpenClaw ? "google" : nil)
+        let entry: JSONValue?
+        if let targetKey {
+            entry = providers.first { item in
+                let p = (item["provider"]?.string ?? "").lowercased()
+                let name = (item["displayName"]?.string ?? "").lowercased()
+                return p == targetKey || p.contains(targetKey) || (targetKey == "google" && name.contains("gemini"))
+            }
+        } else {
+            entry = providers.first { !($0["windows"]?.array ?? []).isEmpty }
+        }
+        guard let entry, let rawWindows = entry["windows"]?.array, !rawWindows.isEmpty else { return nil }
+
+        let rawSummary = entry["summary"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let formattedSummary = formatSummary(rawSummary)
+
+        var windows: [QuotaWindow] = []
+        var validities: [ValidityNotice] = []
+        for item in rawWindows {
+            let rawLabel = item["label"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let inferredKind = inferWindowKind(from: rawLabel) ?? defaultKind
+            let label = localizedLabel(rawLabel: rawLabel, kind: inferredKind)
+            guard let used = JSONWalk.firstNumber(item, keys: ["usedPercent", "used_percent", "usedPct"])
+                ?? JSONWalk.firstNumber(item, keys: ["remainingPercent", "remaining_percent"]).map({ 100 - $0 }) else {
+                continue
+            }
+            let resetsAt = JSONWalk.firstDate(item, keys: ["resetAt", "resetsAt", "reset_at", "resets_at"])
+            let duration: TimeInterval?
+            if inferredKind == .monthly, let resetsAt {
+                let start = ResetCalendar.startOfMonth(containing: now)
+                duration = max(24 * 3600, resetsAt.timeIntervalSince(start))
+            } else {
+                duration = inferredKind.defaultDuration
+            }
+
+            let window = QuotaMath.normalize(QuotaWindow(
+                kind: inferredKind,
+                label: label,
+                usedPercent: used,
+                resetsAt: resetsAt,
+                validUntil: validUntil ?? resetsAt,
+                windowSeconds: duration,
+                detail: formattedSummary
+            ))
+            windows.append(window)
+
+            if let resetsAt {
+                validities.append(ValidityNotice(
+                    id: "\(accountID)|openclaw-reset|\(inferredKind.rawValue)",
+                    accountID: accountID,
+                    accountName: displayName,
+                    title: "Renouvellement quota OpenClaw",
+                    kind: .creditRenewal,
+                    date: resetsAt,
+                    remainingSummary: window.remainingPercent.map { "\(AIMFormat.percent($0)) restant" },
+                    isEstimated: false
+                ))
+            }
+        }
+        guard !windows.isEmpty else { return nil }
+
+        if let validUntil {
+            let matchesReset = windows.contains { w in
+                guard let r = w.resetsAt else { return false }
+                return abs(r.timeIntervalSince(validUntil)) < 3600 * 12
+            }
+            if !matchesReset {
+                validities.append(ValidityNotice(
+                    id: "\(accountID)|openclaw-valid",
+                    accountID: accountID,
+                    accountName: displayName,
+                    title: "Fin quota pilote OpenClaw",
+                    kind: .trialExpiry,
+                    date: validUntil,
+                    remainingSummary: windows.first?.remainingPercent.map { "\(AIMFormat.percent($0)) restant" },
+                    isEstimated: false
+                ))
+            }
+        }
+
+        let capturedAt = AIMDateParser.parse(container["updatedAt"]) ?? now
+        let plan = AIMFormat.planDisplayName(entry["plan"]?.string) ?? "OpenClaw"
+        let email = entry["accountEmail"]?.string
+        let noteParts = [formattedSummary].compactMap { $0 }
+
+        return AccountSnapshot(
+            accountID: accountID,
+            provider: provider,
+            displayName: displayName,
+            capturedAt: capturedAt,
+            source: AIMSource.openClaw,
+            windows: windows,
+            validities: validities,
+            planLabel: plan,
+            accountEmail: email,
+            note: noteParts.isEmpty ? nil : noteParts.joined(separator: " · "),
+            launchURL: provider.defaultLaunchURL
+        )
+    }
+
+    static func parseJSONSkippingNoise(_ data: Data) -> JSONValue? {
+        if let direct = JSON.parse(data) { return direct }
+        guard let text = String(data: data, encoding: .utf8),
+              let brace = text.firstIndex(of: "{") else { return nil }
+        return JSON.parse(Data(text[brace...].utf8))
+    }
+
+    private static func inferWindowKind(from label: String?) -> WindowKind? {
+        guard let lower = label?.lowercased(), !lower.isEmpty else { return nil }
+        if lower.contains("month") || lower.contains("mensuel") || lower.contains("30d") { return .monthly }
+        if lower.contains("week") || lower.contains("hebdo") || lower.contains("7d") || lower.contains("168h") { return .weekly }
+        if lower.contains("day") || lower.contains("daily") || lower.contains("24h") { return .daily }
+        if lower.contains("5h") || lower.contains("session") || lower.contains("hour") { return .session }
+        return nil
+    }
+
+    private static func localizedLabel(rawLabel: String?, kind: WindowKind) -> String {
+        guard let raw = rawLabel, !raw.isEmpty else { return kind.defaultLabel }
+        let lower = raw.lowercased()
+        if lower == "monthly allowance" || lower == "monthly" { return "Mensuel" }
+        if lower == "168h" || lower == "weekly" || lower == "weekly allowance" { return "Hebdo" }
+        if lower == "5h" { return "Session 5 h" }
+        return raw
+    }
+
+    private static func formatSummary(_ raw: String?) -> String? {
+        guard let raw, !raw.isEmpty else { return nil }
+        return raw.replacingOccurrences(of: "Share of usage so far:", with: "Répartition :")
+    }
+}
+
 public enum CustomProbeParser {
     public static func parse(
         data: Data,
@@ -1115,9 +1264,21 @@ public enum CustomProbeParser {
         provider: ProviderKind,
         displayName: String,
         now: Date,
-        defaultKind: WindowKind = .weekly
+        defaultKind: WindowKind = .weekly,
+        validUntil: Date? = nil
     ) -> AccountSnapshot? {
-        guard let root = JSON.parse(data), root.object != nil else { return nil }
+        if let openClaw = OpenClawUsageParser.parse(
+            data: data,
+            accountID: accountID,
+            provider: provider,
+            displayName: displayName,
+            now: now,
+            defaultKind: defaultKind,
+            validUntil: validUntil
+        ) {
+            return openClaw
+        }
+        guard let root = OpenClawUsageParser.parseJSONSkippingNoise(data), root.object != nil else { return nil }
         var windows: [QuotaWindow] = []
 
         if let arr = root["windows"]?.array {

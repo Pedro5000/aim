@@ -142,6 +142,7 @@ public enum AIMFormat {
         case AIMSource.geminiAPI: return "API Gemini"
         case AIMSource.elevenLabsAPI: return "API ElevenLabs"
         case AIMSource.mammouth: return "Mammouth AI"
+        case AIMSource.openClaw: return "OpenClaw"
         case AIMSource.probe: return "Sonde shell"
         case AIMSource.manual: return "Suivi manuel"
         case AIMSource.demo: return "Données démo"
