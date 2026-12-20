@@ -170,9 +170,11 @@ struct SurfaceCard<Content: View>: View {
     var cornerRadius: CGFloat = 14
     var elevated: Bool = false
     @ViewBuilder var content: () -> Content
+    @State private var hovering = false
 
     var body: some View {
         let t = AIMSurfaceTokens.resolve(colorScheme)
+        let dark = colorScheme == .dark
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         content()
             .padding(padding)
@@ -189,14 +191,22 @@ struct SurfaceCard<Content: View>: View {
                             )
                         )
                     }
+                    // Soft light falling from the top edge
+                    shape.fill(
+                        LinearGradient(
+                            colors: [Color.white.opacity(dark ? (hovering ? 0.055 : 0.03) : 0.0), Color.clear],
+                            startPoint: .top,
+                            endPoint: .center
+                        )
+                    )
                 }
             )
             .overlay(
                 shape.strokeBorder(
                     LinearGradient(
                         colors: [
-                            accent?.opacity(colorScheme == .dark ? 0.45 : 0.35) ?? t.topRim,
-                            accent?.opacity(colorScheme == .dark ? 0.14 : 0.12) ?? t.bottomRim
+                            accent?.opacity((dark ? 0.45 : 0.35) + (hovering ? 0.2 : 0)) ?? t.topRim.opacity(hovering ? 1.6 : 1),
+                            accent?.opacity((dark ? 0.14 : 0.12) + (hovering ? 0.1 : 0)) ?? t.bottomRim.opacity(hovering ? 1.6 : 1)
                         ],
                         startPoint: .top,
                         endPoint: .bottom
@@ -204,7 +214,16 @@ struct SurfaceCard<Content: View>: View {
                     lineWidth: 1
                 )
             )
-            .shadow(color: t.shadowColor, radius: colorScheme == .dark ? 10 : 6, x: 0, y: colorScheme == .dark ? 4 : 2)
+            .shadow(color: t.shadowColor.opacity(0.55), radius: 1.5, x: 0, y: 1)
+            .shadow(
+                color: hovering ? (accent?.opacity(dark ? 0.22 : 0.16) ?? t.shadowColor) : t.shadowColor,
+                radius: (dark ? 10 : 6) + (hovering ? 5 : 0),
+                x: 0,
+                y: (dark ? 4 : 2) + (hovering ? 2 : 0)
+            )
+            .onHover { inside in
+                withAnimation(.easeOut(duration: 0.18)) { hovering = inside }
+            }
     }
 }
 
@@ -244,7 +263,15 @@ struct PillBadge: View {
             .padding(.vertical, 3)
             .background(
                 Capsule(style: .continuous)
-                    .fill(filled ? color : color.opacity(0.15))
+                    .fill(
+                        LinearGradient(
+                            colors: filled
+                                ? [color.opacity(0.92), color]
+                                : [color.opacity(0.19), color.opacity(0.11)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
             )
             .overlay(
                 Capsule(style: .continuous)
@@ -285,7 +312,7 @@ struct ProviderIconBadge: View {
                 RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
                     .fill(
                         LinearGradient(
-                            colors: [color.opacity(0.22), color.opacity(0.09)],
+                            colors: [color.opacity(0.30), color.opacity(0.08)],
                             startPoint: .topLeading,
                             endPoint: .bottomTrailing
                         )
@@ -293,8 +320,16 @@ struct ProviderIconBadge: View {
             )
             .overlay(
                 RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
-                    .strokeBorder(color.opacity(0.28), lineWidth: 1)
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [color.opacity(0.48), color.opacity(0.14)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                        lineWidth: 1
+                    )
             )
+            .shadow(color: color.opacity(0.18), radius: 4, x: 0, y: 1)
     }
 }
 
@@ -323,10 +358,11 @@ struct CircularCreditRing: View {
                         style: StrokeStyle(lineWidth: lineWidth, lineCap: .round)
                     )
                     .rotationEffect(.degrees(-90))
-                    .shadow(color: tint.opacity(colorScheme == .dark ? 0.35 : 0.15), radius: 3)
+                    .shadow(color: tint.opacity(colorScheme == .dark ? 0.45 : 0.2), radius: 3.5)
             }
         }
         .frame(width: size, height: size)
+        .animation(.spring(response: 0.55, dampingFraction: 0.85), value: clamped)
     }
 }
 
@@ -343,7 +379,7 @@ struct SectionTitleRow: View {
                 .font(.system(size: 11, weight: .bold))
                 .foregroundStyle(.secondary)
                 .textCase(.uppercase)
-                .tracking(0.85)
+                .tracking(1.1)
             Spacer()
             if let trailing {
                 Text(trailing)
@@ -371,6 +407,7 @@ struct AIMSegmentedControl<Option: Hashable & Identifiable>: View {
     var title: (Option) -> String
     var badge: ((Option) -> Int)? = nil
     var compact: Bool = false
+    @Namespace private var selectionSpace
 
     var body: some View {
         let t = AIMSurfaceTokens.resolve(colorScheme)
@@ -405,14 +442,22 @@ struct AIMSegmentedControl<Option: Hashable & Identifiable>: View {
                     .frame(maxWidth: .infinity)
                     .padding(.horizontal, compact ? 8 : 10)
                     .padding(.vertical, compact ? 5 : 5.5)
-                    .background(
-                        RoundedRectangle(cornerRadius: compact ? 7 : 8, style: .continuous)
-                            .fill(isSelected ? t.cardElevated : Color.clear)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: compact ? 7 : 8, style: .continuous)
-                            .strokeBorder(isSelected ? t.topRim : Color.clear, lineWidth: 1)
-                    )
+                    .background {
+                        if isSelected {
+                            RoundedRectangle(cornerRadius: compact ? 7 : 8, style: .continuous)
+                                .fill(t.cardElevated)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: compact ? 7 : 8, style: .continuous)
+                                        .strokeBorder(
+                                            LinearGradient(colors: [t.topRim, t.bottomRim], startPoint: .top, endPoint: .bottom),
+                                            lineWidth: 1
+                                        )
+                                )
+                                .shadow(color: t.shadowColor.opacity(0.8), radius: 3, x: 0, y: 1)
+                                .matchedGeometryEffect(id: "selection", in: selectionSpace)
+                        }
+                    }
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }

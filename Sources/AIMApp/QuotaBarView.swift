@@ -1,9 +1,13 @@
 import SwiftUI
 import AIMCore
 
-struct PrecisionQuotaBar: View {
+struct PrecisionQuotaBar: View, Animatable {
     @Environment(\.colorScheme) private var colorScheme
     var usedFraction: Double
+    var animatableData: Double {
+        get { usedFraction }
+        set { usedFraction = newValue }
+    }
     var elapsedFraction: Double?
     var tint: Color
     var barHeight: CGFloat = 6.5
@@ -25,13 +29,30 @@ struct PrecisionQuotaBar: View {
                 let fillWidth = max(barHeight, w * clampedUsed)
                 let fillRect = CGRect(x: 0, y: trackY, width: min(w, fillWidth), height: barHeight)
                 let fillPath = Path(roundedRect: fillRect, cornerRadius: radius)
-                let gradient = Gradient(colors: [tint.opacity(0.72), tint])
+                if colorScheme == .dark {
+                    var glow = ctx
+                    glow.addFilter(.blur(radius: 3))
+                    glow.fill(fillPath, with: .color(tint.opacity(0.38)))
+                }
+                let gradient = Gradient(colors: [tint.opacity(0.66), tint])
                 ctx.fill(
                     fillPath,
                     with: .linearGradient(
                         gradient,
                         startPoint: CGPoint(x: 0, y: trackY),
                         endPoint: CGPoint(x: fillRect.maxX, y: trackY)
+                    )
+                )
+                // Specular band on the upper half of the fill
+                let glossRect = CGRect(x: 0, y: trackY, width: fillRect.width, height: barHeight / 2)
+                var gloss = ctx
+                gloss.clip(to: fillPath)
+                gloss.fill(
+                    Path(glossRect),
+                    with: .linearGradient(
+                        Gradient(colors: [Color.white.opacity(0.30), Color.white.opacity(0.02)]),
+                        startPoint: CGPoint(x: 0, y: trackY),
+                        endPoint: CGPoint(x: 0, y: glossRect.maxY)
                     )
                 )
             }
@@ -108,6 +129,7 @@ struct QuotaWindowRow: View {
                     barHeight: compact ? 4.5 : 6
                 )
                 .opacity(window.isBlockedByParent ? 0.55 : 1)
+                .animation(.spring(response: 0.6, dampingFraction: 0.86), value: used)
             }
 
             if !compact {
@@ -146,6 +168,8 @@ struct QuotaWindowRow: View {
                     .monospacedDigit()
                     .foregroundStyle(window.isBlockedByParent ? Color.secondary.opacity(0.65) : (window.health == .critical ? AIMPalette.critical : Color.primary))
                     .strikethrough(window.isBlockedByParent)
+                    .contentTransition(.numericText())
+                    .animation(.snappy(duration: 0.35), value: rem)
                 Text(window.isBlockedByParent ? "bloqué" : "restant")
                     .font(.system(size: compact ? 9.5 : 10.5))
                     .foregroundStyle(.tertiary)
