@@ -659,6 +659,24 @@ struct SettingsView: View {
     @ViewBuilder
     private var apiKeysTab: some View {
         SurfaceCard(padding: 14) {
+            VStack(alignment: .leading, spacing: 8) {
+                Toggle(isOn: Binding(
+                    get: { model.state.settings.keychainOnlySecrets },
+                    set: { v in model.setKeychainOnlySecrets(v) }
+                )) {
+                    Text("Trousseau uniquement")
+                        .font(.system(size: 13.5, weight: .semibold))
+                }
+                .toggleStyle(.switch)
+                Text(model.state.settings.keychainOnlySecrets
+                     ? "AIM ne lit que le Trousseau macOS (`\(AIMVersion.keychainService)`) : les variables d'environnement et les fichiers `.env` de `\(model.state.settings.envDirectory)` sont ignorés. Pour importer une clé restée en clair, désactive l'option le temps de l'import."
+                     : "Désactivé : une clé absente du trousseau est cherchée dans les variables d'environnement héritées par AIM, puis dans le fichier `env` de `\(model.state.settings.envDirectory)`. Importe-les ci-dessous, puis active l'option.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+        }
+
+        SurfaceCard(padding: 14) {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Anthropic Admin API · par organisation (optionnel)")
                     .font(.system(size: 13.5, weight: .semibold))
@@ -809,6 +827,15 @@ struct SettingsView: View {
                 .buttonStyle(.aimGhost)
                 .controlSize(.small)
                 .disabled(!origin.isConfigured || testingKey != nil)
+
+                if origin.isPlainTextFallback {
+                    Button("Importer dans le trousseau") {
+                        Task { settingsFeedback = await model.importFallbackSecret(account) }
+                    }
+                    .buttonStyle(.aimGhost)
+                    .controlSize(.small)
+                    .help("Copie la clé dans le trousseau sans l'afficher. La source n'est pas modifiée.")
+                }
 
                 if origin == .keychain {
                     Button("Effacer…") {
@@ -1049,7 +1076,9 @@ struct SettingsView: View {
                 ))
                 .textFieldStyle(.roundedBorder)
                 .font(.system(size: 12, design: .monospaced))
-                Text("AIM y lit les fichiers `env` et `*.env` pour afficher l'indice masqué des clés ; le fichier `env` sert aussi de source de repli pour les clés API.")
+                Text(model.state.settings.keychainOnlySecrets
+                     ? "Ignoré : l'option « Trousseau uniquement » (Réglages › Clés API) est active, AIM ne lit aucun fichier de ce dossier."
+                     : "AIM y lit les fichiers `env` et `*.env` pour afficher l'indice masqué des clés ; le fichier `env` sert aussi de source de repli pour les clés API.")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
             }
