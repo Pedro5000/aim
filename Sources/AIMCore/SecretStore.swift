@@ -179,6 +179,13 @@ public enum SecretOrigin: Equatable, Sendable {
         if case .absent = self { return false }
         return true
     }
+
+    public var isPlainTextFallback: Bool {
+        switch self {
+        case .environment, .sharedEnvFile: return true
+        case .keychain, .absent: return false
+        }
+    }
 }
 
 public protocol SecretStoring: Sendable {
@@ -271,9 +278,11 @@ public enum SecretResolver {
         store: SecretStoring,
         profiles: [AnthropicProfileConfig] = AnthropicProfileConfig.defaultProfiles,
         environment: [String: String] = ProcessInfo.processInfo.environment,
-        sharedEnvPath: String? = defaultSharedEnvPath()
+        sharedEnvPath: String? = defaultSharedEnvPath(),
+        keychainOnly: Bool = false
     ) -> ResolvedSecrets {
-        let envFile = sharedEnvPath.flatMap(parseDotEnv(at:)) ?? [:]
+        let environment = keychainOnly ? [:] : environment
+        let envFile = keychainOnly ? [:] : (sharedEnvPath.flatMap(parseDotEnv(at:)) ?? [:])
         var admin: [String: String] = [:]
         for account in SecretAccount.all(profiles: profiles) where account.isAnthropicAdmin {
             if let value = lookup(account, store: store, environment: environment, envFile: envFile).value {
@@ -296,8 +305,12 @@ public enum SecretResolver {
         store: SecretStoring,
         account: SecretAccount,
         environment: [String: String] = ProcessInfo.processInfo.environment,
-        sharedEnvPath: String? = defaultSharedEnvPath()
+        sharedEnvPath: String? = defaultSharedEnvPath(),
+        keychainOnly: Bool = false
     ) -> SecretOrigin {
+        if keychainOnly {
+            return store.read(account)?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? .keychain : .absent
+        }
         let envFile = sharedEnvPath.flatMap(parseDotEnv(at:)) ?? [:]
         return lookup(account, store: store, environment: environment, envFile: envFile).origin
     }
@@ -353,5 +366,80 @@ public enum SecretResolver {
             }
         }
         return result
+    }
+}
+
+// MARK: - Import into the keychain
+
+/// Where a plain-text key to import lives. Only names travel through here, never values.
+public enum SecretImportSource: Equatable, Sendable {
+    case environment(variable: String)
+    case envFile(path: String, variable: String)
+
+    public var label: String {
+        switch self {
+        case .environment(let variable): return "variable \(variable)"
+        case .envFile(let path, let variable): return "\((path as NSString).lastPathComponent) (\(variable))"
+        }
+    }
+}
+
+public enum SecretImporter {
+    /// Copies a plain-text key into `store`. The source file is only read, and the value is
+    /// never returned nor put in an error message.
+    public static func importSecret(
+        _ account: SecretAccount,
+        from source: SecretImportSource,
+        into store: SecretStoring,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) throws {
+        let found: String?
+        switch source {
+        case .environment(let variable):
+            found = environment[variable]
+        case .envFile(let path, let variable):
+            found = SecretResolver.parseDotEnv(at: path)[variable]
+        }
+        guard let value = found?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else {
+            throw AIMError.message("Aucune valeur trouvée pour \(source.label).")
+        }
+        if let existing = store.read(account)?.trimmingCharacters(in: .whitespacesAndNewlines), !existing.isEmpty {
+            if existing == value { return }
+            throw AIMError.message("« \(account.title) » a déjà une autre valeur dans le trousseau. Efface-la d'abord pour importer \(source.label).")
+        }
+        try store.write(account, value: value)
+    }
+
+    /// The fallback source currently feeding `account`, if it does not come from the keychain.
+    public static func fallbackSource(
+        for account: SecretAccount,
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        sharedEnvPath: String?
+    ) -> SecretImportSource? {
+        switch SecretResolver.origin(store: MemorySecretStore(), account: account, environment: environment, sharedEnvPath: sharedEnvPath) {
+        case .environment(let name):
+            return .environment(variable: name)
+        case .sharedEnvFile(let name):
+            return sharedEnvPath.map { .envFile(path: $0, variable: name) }
+        case .keychain, .absent:
+            return nil
+        }
+    }
+}
+
+extension LocalEnvKeyCandidate {
+    /// Keychain slot this key can be imported into. Matches on the exact variable name; an
+    /// Anthropic key qualifies only if it is an Admin key of a profile it is assigned to, since
+    /// the Anthropic slots hold Admin keys and a plain `ANTHROPIC_API_KEY` usually is not one.
+    public var keychainTarget: SecretAccount? {
+        let variable = envVar.uppercased()
+        if providerFamily == "anthropic" {
+            guard keyHint.hasPrefix("sk-ant-admin"),
+                  let profileID = assignedOrgID?.trimmingCharacters(in: .whitespaces), !profileID.isEmpty else {
+                return nil
+            }
+            return SecretAccount.anthropicAdmin(profileID: profileID)
+        }
+        return SecretAccount.fixed.first { !$0.isAnthropicAdmin && $0.environmentNames.contains(variable) }
     }
 }

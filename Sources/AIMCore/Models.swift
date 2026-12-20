@@ -936,6 +936,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
     /// Folder of `.env` files read for key hints; its `env` file is also a fallback secret source.
     public var envDirectory: String
 
+    /// When set, API keys come from the keychain only: the process environment and the
+    /// `.env` files of `envDirectory` are not read at all.
+    public var keychainOnlySecrets: Bool
+
     public static var `default`: AppSettings {
         AppSettings(
             appearance: .dark,
@@ -974,7 +978,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
             customOffers: [],
             manualAPIKeys: [],
             localKeyAssignments: [:],
-            envDirectory: "~/.config/aim"
+            envDirectory: "~/.config/aim",
+            keychainOnlySecrets: false
         )
     }
 
@@ -1015,7 +1020,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         customOffers: [CustomOffer] = [],
         manualAPIKeys: [APIKeyRecord] = [],
         localKeyAssignments: [String: String] = [:],
-        envDirectory: String = "~/.config/aim"
+        envDirectory: String = "~/.config/aim",
+        keychainOnlySecrets: Bool = false
     ) {
         self.appearance = appearance
         self.demoMode = demoMode
@@ -1054,6 +1060,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.manualAPIKeys = manualAPIKeys
         self.localKeyAssignments = localKeyAssignments
         self.envDirectory = envDirectory
+        self.keychainOnlySecrets = keychainOnlySecrets
     }
 
     public func expandedEnvDirectory(home: String) -> String {
@@ -1077,7 +1084,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         case enableOpportunityNotifications, expiryWarningDays, autopilot
         case anthropicProfiles, geminiOpenClaw, geminiMonthly, geminiAPI, geminiAPITier, geminiPaidAPI
         case openaiAPI, xaiAPI, xaiTeamID, mammouth, customOffers, manualAPIKeys, localKeyAssignments
-        case envDirectory
+        case envDirectory, keychainOnlySecrets
     }
 
     public init(from decoder: Decoder) throws {
@@ -1120,6 +1127,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         manualAPIKeys = try c.decodeIfPresent([APIKeyRecord].self, forKey: .manualAPIKeys) ?? []
         localKeyAssignments = try c.decodeIfPresent([String: String].self, forKey: .localKeyAssignments) ?? [:]
         envDirectory = try c.decodeIfPresent(String.self, forKey: .envDirectory) ?? d.envDirectory
+        keychainOnlySecrets = try c.decodeIfPresent(Bool.self, forKey: .keychainOnlySecrets) ?? d.keychainOnlySecrets
     }
 }
 
