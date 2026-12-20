@@ -86,7 +86,9 @@ struct DiagnosticsView: View {
                             .font(.system(size: 11.5, design: .monospaced))
                             .foregroundStyle(.secondary)
                             .textSelection(.enabled)
-                        Text("Clés API : Trousseau macOS (`\(AIMVersion.keychainService)`), variables d'environnement ou les fichiers `.env` du dossier configuré (`\(model.state.settings.envDirectory)`) en lecture seule. Aucune clé brute n'est jamais écrite dans SQLite ni dans `quotas.json`.")
+                        Text(model.state.settings.keychainOnlySecrets
+                             ? "Clés API : Trousseau macOS uniquement (`\(AIMVersion.keychainService)`). Variables d'environnement et fichiers `.env` ignorés. Aucune clé brute n'est jamais écrite dans SQLite ni dans `quotas.json`."
+                             : "Clés API : Trousseau macOS (`\(AIMVersion.keychainService)`), puis en repli les variables d'environnement et le fichier `env` du dossier configuré (`\(model.state.settings.envDirectory)`), en lecture seule. Aucune clé brute n'est jamais écrite dans SQLite ni dans `quotas.json`.")
                             .font(.system(size: 11.5))
                             .foregroundStyle(.secondary)
                     }

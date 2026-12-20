@@ -292,6 +292,47 @@ final class AppModel {
         }
     }
 
+    func setKeychainOnlySecrets(_ enabled: Bool) {
+        Task {
+            self.state = await engine.updateSettings { $0.keychainOnlySecrets = enabled }
+            self.secretOrigins = await engine.secretOrigins()
+            refresh()
+        }
+    }
+
+    func importFallbackSecret(_ account: SecretAccount) async -> String {
+        do {
+            let source = try await engine.importFallbackSecret(account)
+            self.secretOrigins = await engine.secretOrigins()
+            refresh()
+            return "\(account.title) importée dans le trousseau depuis \(source.label). \(Self.cleanupReminder(for: source))"
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    func importLocalEnvKey(_ candidate: LocalEnvKeyCandidate) {
+        Task {
+            do {
+                let imported = try await engine.importLocalEnvKey(candidateID: candidate.id)
+                self.secretOrigins = await engine.secretOrigins()
+                refresh()
+                self.statusMessage = "\(imported.account.title) importée dans le trousseau depuis \(imported.source.label). \(Self.cleanupReminder(for: imported.source))"
+            } catch {
+                self.statusMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private static func cleanupReminder(for source: SecretImportSource) -> String {
+        switch source {
+        case .environment(let variable):
+            return "La variable n'a pas été modifiée : retire \(variable) de ton profil shell quand tu veux."
+        case .envFile(let path, _):
+            return "\((path as NSString).lastPathComponent) n'a pas été modifié : tu peux retirer la ligne ou supprimer le fichier toi-même."
+        }
+    }
+
     func testSecret(_ account: SecretAccount) async -> String {
         await engine.testSecret(account)
     }

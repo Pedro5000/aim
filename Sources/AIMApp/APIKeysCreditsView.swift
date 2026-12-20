@@ -1068,6 +1068,17 @@ struct APIKeysCreditsView: View {
 
                         Spacer(minLength: 4)
 
+                        if let target = cand.keychainTarget, model.secretOrigins[target] != .keychain {
+                            Button {
+                                model.importLocalEnvKey(cand)
+                            } label: {
+                                Image(systemName: "key.viewfinder")
+                            }
+                            .buttonStyle(.aimGhost)
+                            .controlSize(.small)
+                            .help("Importer dans le trousseau (\(target.title)). \(cand.fileName) n'est pas modifié ; tu pourras le supprimer toi-même.")
+                        }
+
                         Picker("Organisation", selection: Binding(
                             get: { cand.assignedOrgID ?? "" },
                             set: { newVal in

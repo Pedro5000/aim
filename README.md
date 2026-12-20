@@ -39,6 +39,13 @@ Application native **macOS 14+ (Apple Silicon)** vivant dans la barre des menus 
 - **Moteur d'opportunités + notifications macOS** : détecte quand un quota/crédit/essai approche de son reset ou expiration avec du reste inutilisé, associe la meilleure tâche passive (selon affinité et effort), l'affiche en bandeau et peut envoyer une notification macOS native dédupliquée.
 - **Auto-pilote anti-gâchis (optionnel)** : quand activé, lance automatiquement les tâches explicitement cochées **Auto** dans un nouvel onglet de ta fenêtre Hotkey iTerm2 avec le brief envoyé directement au CLI (`claude`, `codex`, `grok`, `agy`, `gemini`) dès qu'un quota hebdomadaire approche son reset (par défaut `≤ 12 h` et `≥ 15 %` restant), limité à 1 lancement par compte et par cycle, avec historique persistant et notification macOS.
 
+## Secrets
+
+- **Où vivent les clés** : dans le Trousseau macOS, service `com.aim.monitor`, une entrée par clé (Réglages › Clés API). AIM ne les écrit jamais en clair : ni dans SQLite, ni dans `quotas.json`, ni dans les fichiers `.env`. Le lancement d'une session lit la clé au trousseau au moment du lancement.
+- **Sources de repli** : une clé absente du trousseau est cherchée dans les variables d'environnement héritées par l'app (`OPENAI_API_KEY`, `ELEVENLABS_API_KEY`…), puis dans le fichier `env` du dossier configuré. Les autres `*.env` du dossier ne servent qu'à afficher l'indice masqué.
+- **Trousseau uniquement** (Réglages › Clés API, désactivé par défaut) : AIM ne lit plus ni l'environnement ni aucun fichier du dossier `.env`. Utile si l'app est lancée depuis un terminal dont l'environnement contient des clés qu'on ne veut pas lui confier. Diagnostic indique le mode actif.
+- **Importer dans le trousseau** : une clé trouvée dans l'environnement ou un `.env` se copie au trousseau d'un clic (Réglages › Clés API, ou l'icône de clé dans la liste des clés locales). La valeur n'est jamais affichée et la source n'est pas modifiée : retire ensuite la variable ou le fichier toi-même. Une clé Admin Anthropic doit d'abord être rattachée à son profil ; une valeur différente déjà au trousseau n'est pas écrasée.
+
 ## Prérequis
 
 - macOS 14+ sur Apple Silicon, Swift 5.9+.

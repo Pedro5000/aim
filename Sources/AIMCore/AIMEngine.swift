@@ -299,16 +299,57 @@ public actor AIMEngine {
         let envPath = settings.sharedEnvFilePath(home: home)
         var out: [SecretAccount: SecretOrigin] = [:]
         for account in SecretAccount.all(profiles: settings.anthropicProfiles) {
-            out[account] = SecretResolver.origin(store: secrets, account: account, sharedEnvPath: envPath)
+            out[account] = SecretResolver.origin(
+                store: secrets,
+                account: account,
+                sharedEnvPath: envPath,
+                keychainOnly: settings.keychainOnlySecrets
+            )
         }
         return out
+    }
+
+    /// Copies the plain-text key currently feeding `account` (process environment or the
+    /// shared `env` file) into the keychain. Returns where it came from, never the value.
+    public func importFallbackSecret(
+        _ account: SecretAccount,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) throws -> SecretImportSource {
+        let settings = loadSettingsSafe()
+        guard let source = SecretImporter.fallbackSource(
+            for: account,
+            environment: environment,
+            sharedEnvPath: settings.sharedEnvFilePath(home: home)
+        ) else {
+            throw AIMError.message("Aucune clé en clair à importer pour « \(account.title) ».")
+        }
+        try SecretImporter.importSecret(account, from: source, into: secrets, environment: environment)
+        return source
+    }
+
+    /// Copies a key found in one of the `.env` files of `envDirectory` into its keychain slot.
+    @discardableResult
+    public func importLocalEnvKey(candidateID: String) throws -> (account: SecretAccount, source: SecretImportSource) {
+        let settings = loadSettingsSafe()
+        let candidates = LocalEnvKeyScanner.scan(home: home, directory: settings.envDirectory, assignments: settings.localKeyAssignments)
+        guard let candidate = candidates.first(where: { $0.id == candidateID }) else {
+            throw AIMError.message("Clé locale introuvable : \(candidateID).")
+        }
+        guard let account = candidate.keychainTarget else {
+            throw AIMError.message("Aucun emplacement du trousseau ne correspond à \(candidate.envVar) (\(candidate.fileName)).")
+        }
+        let path = (settings.expandedEnvDirectory(home: home) as NSString).appendingPathComponent(candidate.fileName)
+        let source = SecretImportSource.envFile(path: path, variable: candidate.envVar)
+        try SecretImporter.importSecret(account, from: source, into: secrets)
+        return (account, source)
     }
 
     private func resolveSecrets(_ settings: AppSettings) -> ResolvedSecrets {
         SecretResolver.resolve(
             store: secrets,
             profiles: settings.anthropicProfiles,
-            sharedEnvPath: settings.sharedEnvFilePath(home: home)
+            sharedEnvPath: settings.sharedEnvFilePath(home: home),
+            keychainOnly: settings.keychainOnlySecrets
         )
     }
 
@@ -552,7 +593,9 @@ public actor AIMEngine {
             snapshots = live
             samples = (try? store.samples(since: now.addingTimeInterval(-30 * 86_400))) ?? []
             scan = lastScan
-            let scannedLocals = LocalEnvKeyScanner.scan(home: home, directory: settings.envDirectory, assignments: settings.localKeyAssignments)
+            let scannedLocals = settings.keychainOnlySecrets
+                ? []
+                : LocalEnvKeyScanner.scan(home: home, directory: settings.envDirectory, assignments: settings.localKeyAssignments)
             let builtPools = buildAPICreditPools(settings: settings, localCandidates: scannedLocals, now: now)
             apiPools = builtPools.pools
             localEnvKeys = builtPools.locals
