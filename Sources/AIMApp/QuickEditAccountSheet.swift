@@ -17,14 +17,16 @@ enum QuickEditTarget: Identifiable {
     }
 }
 
-/// Fast inline editor sheet opened straight from any account card (pencil button) to update
-/// validity dates, API credit balances, Claude Duet trials, or OpenClaw status without digging into Settings.
+/// Unified inline editor sheet opened from account cards or API credit pools (pencil button)
+/// so promotional credits, prepaid balances, grant/expiry dates, and trials share a single form.
 struct QuickEditAccountSheet: View {
+    @Environment(\.colorScheme) private var colorScheme
     var model: AppModel
     var target: QuickEditTarget
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
+        let t = AIMSurfaceTokens.resolve(colorScheme)
         VStack(alignment: .leading, spacing: 14) {
             switch target {
             case .anthropicProfile(let profileID):
@@ -38,7 +40,8 @@ struct QuickEditAccountSheet: View {
             }
         }
         .padding(20)
-        .frame(width: 480)
+        .frame(width: 500)
+        .background(t.canvas)
         .preferredColorScheme(model.state.settings.appearance.colorScheme)
     }
 }
@@ -52,6 +55,9 @@ private struct AnthropicProfileQuickEditor: View {
     @State private var apiMode: ManualBudgetMode = .balance
     @State private var apiBalance: Double?
     @State private var apiSpend: Double?
+    @State private var purchasedUSD: Double?
+    @State private var hasDateGranted = false
+    @State private var dateGranted = Date()
     @State private var hasAPIValidUntil = false
     @State private var apiValidUntil = ResetCalendar.startOfNextMonth(after: Date())
 
@@ -60,13 +66,28 @@ private struct AnthropicProfileQuickEditor: View {
     @State private var hasDuetValidUntil = false
     @State private var duetValidUntil = Date().addingTimeInterval(14 * 86_400)
 
+    private var orgTitle: String {
+        if let pool = model.state.apiPools.first(where: { $0.orgID == profileID }),
+           pool.organizationName != profileID {
+            return "\(profileID) · \(pool.organizationName)"
+        }
+        return profileID
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Profil Anthropic · \(profileID)")
-                .font(.system(size: 16, weight: .semibold))
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Profil & Crédits Anthropic")
+                    .font(.system(size: 16, weight: .semibold))
+                Text(orgTitle)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+            }
 
-            GroupBox("Crédits API mensuels (200 $/mois)") {
+            SurfaceCard(padding: 13) {
                 VStack(alignment: .leading, spacing: 10) {
+                    SectionTitleRow(title: "Crédits API offerts & prépayé")
+
                     Picker("Mode", selection: $apiMode) {
                         ForEach(ManualBudgetMode.allCases, id: \.self) { m in
                             Text(m.title).tag(m)
@@ -75,38 +96,56 @@ private struct AnthropicProfileQuickEditor: View {
                     .pickerStyle(.segmented)
 
                     HStack(spacing: 10) {
-                        OptionalNumberField(title: "Plafond ($)", value: $apiLimit)
+                        OptionalNumberField(title: "Offerts ($)", value: $apiLimit)
                         if apiMode == .balance {
-                            OptionalNumberField(title: "Solde restant ($)", value: $apiBalance)
+                            OptionalNumberField(title: "Restants ($)", value: $apiBalance)
                         } else {
                             OptionalNumberField(title: "Dépensé ($)", value: $apiSpend)
                         }
+                        OptionalNumberField(title: "Prépayé acheté ($)", value: $purchasedUSD)
                     }
 
-                    Toggle("Date de validité / renouvellement personnalisée", isOn: $hasAPIValidUntil)
-                    if hasAPIValidUntil {
-                        DatePicker("Valable jusqu'au", selection: $apiValidUntil, displayedComponents: .date)
+                    HStack(spacing: 16) {
+                        Toggle("Accordé le", isOn: $hasDateGranted)
+                        if hasDateGranted {
+                            DatePicker("", selection: $dateGranted, displayedComponents: .date)
+                                .labelsHidden()
+                        }
+                        Spacer()
+                        Toggle("Expire le", isOn: $hasAPIValidUntil)
+                        if hasAPIValidUntil {
+                            DatePicker("", selection: $apiValidUntil, displayedComponents: .date)
+                                .labelsHidden()
+                        }
                     }
+                    .controlSize(.small)
                 }
-                .padding(6)
             }
 
-            GroupBox("Essai Claude Duet") {
+            SurfaceCard(padding: 13) {
                 VStack(alignment: .leading, spacing: 10) {
-                    Toggle("Afficher l'essai Claude Duet", isOn: $duetEnabled)
+                    SectionTitleRow(title: "Essai & Crédits Claude Duet")
+                    Toggle("Afficher le suivi Claude Duet", isOn: $duetEnabled)
+                        .controlSize(.small)
                     if duetEnabled {
-                        OptionalNumberField(title: "Consommé (%)", value: $duetUsed)
-                        Toggle("Date de fin d'essai", isOn: $hasDuetValidUntil)
-                        if hasDuetValidUntil {
-                            DatePicker("Expire le", selection: $duetValidUntil, displayedComponents: .date)
+                        HStack(spacing: 12) {
+                            OptionalNumberField(title: "Consommé manuel (%)", value: $duetUsed)
+                                .frame(maxWidth: 165)
+                            Spacer()
+                            Toggle("Fin d'essai :", isOn: $hasDuetValidUntil)
+                                .controlSize(.small)
+                            if hasDuetValidUntil {
+                                DatePicker("", selection: $duetValidUntil, displayedComponents: .date)
+                                    .labelsHidden()
+                            }
                         }
                     }
                 }
-                .padding(6)
             }
 
             HStack {
                 Button("Annuler") { onClose() }
+                    .buttonStyle(.aimGhost)
                     .keyboardShortcut(.cancelAction)
                 Spacer()
                 Button("Enregistrer") {
@@ -121,23 +160,55 @@ private struct AnthropicProfileQuickEditor: View {
     }
 
     private func load() {
-        guard let p = model.state.settings.anthropicProfiles.first(where: { $0.id == profileID }) else { return }
-        apiLimit = p.apiBudget.monthlyLimit
-        apiMode = p.apiBudget.mode
-        apiBalance = p.apiBudget.manualBalance
-        apiSpend = p.apiBudget.manualSpend
-        if let d = p.apiBudget.validUntil {
-            hasAPIValidUntil = true; apiValidUntil = d
+        let pool = model.state.apiPools.first(where: { $0.orgID == profileID })
+        let p = model.state.settings.anthropicProfiles.first(where: { $0.id == profileID })
+
+        if let promo = pool?.promotionalCredit {
+            apiLimit = promo.grantedUSD
+            apiMode = .balance
+            apiBalance = promo.remainingUSD
+            apiSpend = promo.spentUSD
+            if let dg = promo.dateGranted {
+                hasDateGranted = true
+                dateGranted = dg
+            }
+            if let exp = promo.expiresAt, !promo.isEstimated {
+                hasAPIValidUntil = true
+                apiValidUntil = exp
+            } else if let d = p?.apiBudget.validUntil {
+                hasAPIValidUntil = true
+                apiValidUntil = d
+            }
+        } else if let p {
+            apiLimit = p.apiBudget.monthlyLimit
+            apiMode = p.apiBudget.mode
+            apiBalance = p.apiBudget.manualBalance
+            apiSpend = p.apiBudget.manualSpend
+            if let dg = p.apiBudget.dateGranted {
+                hasDateGranted = true
+                dateGranted = dg
+            }
+            if let d = p.apiBudget.validUntil {
+                hasAPIValidUntil = true
+                apiValidUntil = d
+            }
         }
-        duetEnabled = p.duetTrial.enabled
-        duetUsed = p.duetTrial.usedPercent
-        if let d = p.duetTrial.validUntil {
-            hasDuetValidUntil = true; duetValidUntil = d
+
+        purchasedUSD = pool?.purchasedCredit?.remainingUSD ?? p?.apiBudget.purchasedBalanceUSD
+
+        if let p {
+            duetEnabled = p.duetTrial.enabled
+            duetUsed = p.duetTrial.usedPercent
+            if let d = p.duetTrial.validUntil {
+                hasDuetValidUntil = true
+                duetValidUntil = d
+            }
         }
     }
 
     private func save() {
-        let limit = apiLimit, mode = apiMode, bal = apiBalance, sp = apiSpend
+        let limit = apiLimit, mode = apiMode, bal = apiBalance, sp = apiSpend, purch = purchasedUSD
+        let grantDate: Date? = hasDateGranted ? dateGranted : nil
         let apiDate: Date? = hasAPIValidUntil ? apiValidUntil : nil
         let dEnabled = duetEnabled, dUsed = duetUsed
         let duetDate: Date? = hasDuetValidUntil ? duetValidUntil : nil
@@ -152,18 +223,20 @@ private struct AnthropicProfileQuickEditor: View {
             settings.anthropicProfiles[idx].apiBudget.mode = mode
             settings.anthropicProfiles[idx].apiBudget.manualBalance = bal
             settings.anthropicProfiles[idx].apiBudget.manualSpend = sp
+            settings.anthropicProfiles[idx].apiBudget.purchasedBalanceUSD = purch
+            settings.anthropicProfiles[idx].apiBudget.dateGranted = grantDate
             settings.anthropicProfiles[idx].apiBudget.validUntil = apiDate
             settings.anthropicProfiles[idx].duetTrial.enabled = dEnabled
             settings.anthropicProfiles[idx].duetTrial.usedPercent = dUsed
             settings.anthropicProfiles[idx].duetTrial.validUntil = duetDate
         }
-        if let resolvedRem, let limit {
+        if resolvedRem != nil || purch != nil {
             model.updatePoolCredits(
                 orgID: profileID,
                 grantedUSD: limit,
                 remainingUSD: resolvedRem,
-                purchasedUSD: nil,
-                dateGranted: nil,
+                purchasedUSD: purch,
+                dateGranted: grantDate,
                 expiresAt: apiDate
             )
         }
@@ -187,46 +260,56 @@ private struct OpenClawQuickEditor: View {
             Text("Gemini · OpenClaw")
                 .font(.system(size: 16, weight: .semibold))
 
-            HStack(spacing: 8) {
-                Button("0 % (dispo)") { usedPercent = 0 }
-                Button("50 %") { usedPercent = 50 }
-                Button("100 % (épuisé)") { usedPercent = 100 }
-            }
-            .buttonStyle(.aimGhost)
-            .controlSize(.small)
-
-            HStack(spacing: 10) {
-                OptionalNumberField(title: "Utilisé (%)", value: $usedPercent)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Cycle")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                    Picker("Cycle", selection: $windowKind) {
-                        Text("5 h").tag(WindowKind.session)
-                        Text("24 h").tag(WindowKind.daily)
-                        Text("Hebdo").tag(WindowKind.weekly)
-                        Text("Mensuel").tag(WindowKind.monthly)
+            SurfaceCard(padding: 13) {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 8) {
+                        Button("0 % (dispo)") { usedPercent = 0 }
+                        Button("50 %") { usedPercent = 50 }
+                        Button("100 % (épuisé)") { usedPercent = 100 }
                     }
-                    .labelsHidden()
+                    .buttonStyle(.aimGhost)
+                    .controlSize(.small)
+
+                    HStack(spacing: 10) {
+                        OptionalNumberField(title: "Utilisé (%)", value: $usedPercent)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("Cycle")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                            Picker("Cycle", selection: $windowKind) {
+                                Text("5 h").tag(WindowKind.session)
+                                Text("24 h").tag(WindowKind.daily)
+                                Text("Hebdo").tag(WindowKind.weekly)
+                                Text("Mensuel").tag(WindowKind.monthly)
+                            }
+                            .labelsHidden()
+                        }
+                    }
+
+                    Toggle("Date/heure du prochain reset", isOn: $hasReset)
+                        .controlSize(.small)
+                    if hasReset {
+                        DatePicker("Reset", selection: $resetsAt, displayedComponents: [.date, .hourAndMinute])
+                            .controlSize(.small)
+                    }
+
+                    Toggle("Date de validité du quota", isOn: $hasValidUntil)
+                        .controlSize(.small)
+                    if hasValidUntil {
+                        DatePicker("Valable jusqu'au", selection: $validUntil, displayedComponents: .date)
+                            .controlSize(.small)
+                    }
+
+                    TextField("Sonde shell facultative (JSON { usedPercent, resetsAt })", text: $probeCommand)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 11.5, design: .monospaced))
                 }
             }
 
-            Toggle("Date/heure du prochain reset", isOn: $hasReset)
-            if hasReset {
-                DatePicker("Reset", selection: $resetsAt, displayedComponents: [.date, .hourAndMinute])
-            }
-
-            Toggle("Date de validité du quota", isOn: $hasValidUntil)
-            if hasValidUntil {
-                DatePicker("Valable jusqu'au", selection: $validUntil, displayedComponents: .date)
-            }
-
-            TextField("Sonde shell facultative (JSON { usedPercent, resetsAt })", text: $probeCommand)
-                .textFieldStyle(.roundedBorder)
-                .font(.system(size: 11.5, design: .monospaced))
-
             HStack {
-                Button("Annuler") { onClose() }.keyboardShortcut(.cancelAction)
+                Button("Annuler") { onClose() }
+                    .buttonStyle(.aimGhost)
+                    .keyboardShortcut(.cancelAction)
                 Spacer()
                 Button("Enregistrer") {
                     let u = usedPercent, wk = windowKind
@@ -265,6 +348,7 @@ private struct GeminiAPIQuickEditor: View {
     @State private var mode: ManualBudgetMode = .balance
     @State private var balance: Double?
     @State private var spend: Double?
+    @State private var purchasedUSD: Double?
     @State private var hasValidUntil = false
     @State private var validUntil = ResetCalendar.startOfNextMonth(after: Date())
 
@@ -273,39 +357,60 @@ private struct GeminiAPIQuickEditor: View {
             Text("API Gemini · 100 $/mois")
                 .font(.system(size: 16, weight: .semibold))
 
-            Picker("Mode", selection: $mode) {
-                ForEach(ManualBudgetMode.allCases, id: \.self) { m in
-                    Text(m.title).tag(m)
-                }
-            }
-            .pickerStyle(.segmented)
+            SurfaceCard(padding: 13) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Picker("Mode", selection: $mode) {
+                        ForEach(ManualBudgetMode.allCases, id: \.self) { m in
+                            Text(m.title).tag(m)
+                        }
+                    }
+                    .pickerStyle(.segmented)
 
-            HStack(spacing: 10) {
-                OptionalNumberField(title: "Plafond ($)", value: $limit)
-                if mode == .balance {
-                    OptionalNumberField(title: "Solde restant ($)", value: $balance)
-                } else {
-                    OptionalNumberField(title: "Dépensé ($)", value: $spend)
-                }
-            }
+                    HStack(spacing: 10) {
+                        OptionalNumberField(title: "Plafond ($)", value: $limit)
+                        if mode == .balance {
+                            OptionalNumberField(title: "Restants ($)", value: $balance)
+                        } else {
+                            OptionalNumberField(title: "Dépensé ($)", value: $spend)
+                        }
+                        OptionalNumberField(title: "Prépayé ($)", value: $purchasedUSD)
+                    }
 
-            Toggle("Date de validité / renouvellement personnalisée", isOn: $hasValidUntil)
-            if hasValidUntil {
-                DatePicker("Valable jusqu'au", selection: $validUntil, displayedComponents: .date)
+                    Toggle("Date de validité / renouvellement personnalisée", isOn: $hasValidUntil)
+                        .controlSize(.small)
+                    if hasValidUntil {
+                        DatePicker("Valable jusqu'au", selection: $validUntil, displayedComponents: .date)
+                            .controlSize(.small)
+                    }
+                }
             }
 
             HStack {
-                Button("Annuler") { onClose() }.keyboardShortcut(.cancelAction)
+                Button("Annuler") { onClose() }
+                    .buttonStyle(.aimGhost)
+                    .keyboardShortcut(.cancelAction)
                 Spacer()
                 Button("Enregistrer") {
-                    let l = limit, m = mode, b = balance, s = spend
+                    let l = limit, m = mode, b = balance, s = spend, p = purchasedUSD
                     let v: Date? = hasValidUntil ? validUntil : nil
+                    let rem: Double? = m == .balance ? b : ((l != nil && s != nil) ? max(0, l! - s!) : nil)
                     model.mutate { settings in
                         settings.geminiAPI.monthlyLimit = l
                         settings.geminiAPI.mode = m
                         settings.geminiAPI.manualBalance = b
                         settings.geminiAPI.manualSpend = s
+                        settings.geminiAPI.purchasedBalanceUSD = p
                         settings.geminiAPI.validUntil = v
+                    }
+                    if rem != nil || p != nil {
+                        model.updatePoolCredits(
+                            orgID: ProviderKind.geminiAPI.accountID,
+                            grantedUSD: l,
+                            remainingUSD: rem,
+                            purchasedUSD: p,
+                            dateGranted: nil,
+                            expiresAt: v
+                        )
                     }
                     onClose()
                 }
@@ -319,6 +424,7 @@ private struct GeminiAPIQuickEditor: View {
             mode = c.mode
             balance = c.manualBalance
             spend = c.manualSpend
+            purchasedUSD = c.purchasedBalanceUSD
             if let v = c.validUntil { hasValidUntil = true; validUntil = v }
         }
     }
@@ -341,47 +447,55 @@ private struct MammouthQuickEditor: View {
             Text("Mammouth AI")
                 .font(.system(size: 16, weight: .semibold))
 
-            HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Formule")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                    Picker("Formule", selection: $planName) {
-                        Text("Starter").tag("Starter")
-                        Text("Standard").tag("Standard")
-                        Text("Expert").tag("Expert")
-                        Text("API seul").tag("API")
+            SurfaceCard(padding: 13) {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("Formule")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                            Picker("Formule", selection: $planName) {
+                                Text("Starter").tag("Starter")
+                                Text("Standard").tag("Standard")
+                                Text("Expert").tag("Expert")
+                                Text("API seul").tag("API")
+                            }
+                            .labelsHidden()
+                        }
+                        OptionalNumberField(title: "Quota utilisé (%)", value: $usedPercent)
                     }
-                    .labelsHidden()
+
+                    HStack(spacing: 8) {
+                        Button("0 %") { usedPercent = 0 }
+                        Button("25 %") { usedPercent = 25 }
+                        Button("50 %") { usedPercent = 50 }
+                        Button("100 %") { usedPercent = 100 }
+                    }
+                    .buttonStyle(.aimGhost)
+                    .controlSize(.small)
+
+                    Toggle("Date de renouvellement / reset", isOn: $hasReset)
+                        .controlSize(.small)
+                    if hasReset {
+                        DatePicker("Renouvellement", selection: $resetsAt, displayedComponents: .date)
+                            .controlSize(.small)
+                    }
+
+                    HStack(spacing: 10) {
+                        OptionalNumberField(title: "Crédits API inclus ($)", value: $apiLimit)
+                        OptionalNumberField(title: "API restant ($)", value: $apiRemaining)
+                    }
+
+                    TextField("Sonde shell facultative (JSON { usedPercent, resetsAt })", text: $probeCommand)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 11.5, design: .monospaced))
                 }
-                OptionalNumberField(title: "Quota utilisé (%)", value: $usedPercent)
             }
-
-            HStack(spacing: 8) {
-                Button("0 %") { usedPercent = 0 }
-                Button("25 %") { usedPercent = 25 }
-                Button("50 %") { usedPercent = 50 }
-                Button("100 %") { usedPercent = 100 }
-            }
-            .buttonStyle(.aimGhost)
-            .controlSize(.small)
-
-            Toggle("Date de renouvellement / reset", isOn: $hasReset)
-            if hasReset {
-                DatePicker("Renouvellement", selection: $resetsAt, displayedComponents: .date)
-            }
-
-            HStack(spacing: 10) {
-                OptionalNumberField(title: "Crédits API inclus ($)", value: $apiLimit)
-                OptionalNumberField(title: "API restant ($)", value: $apiRemaining)
-            }
-
-            TextField("Sonde shell facultative (JSON { usedPercent, resetsAt })", text: $probeCommand)
-                .textFieldStyle(.roundedBorder)
-                .font(.system(size: 11.5, design: .monospaced))
 
             HStack {
-                Button("Annuler") { onClose() }.keyboardShortcut(.cancelAction)
+                Button("Annuler") { onClose() }
+                    .buttonStyle(.aimGhost)
+                    .keyboardShortcut(.cancelAction)
                 Spacer()
                 Button("Enregistrer") {
                     let plan = planName

@@ -70,10 +70,8 @@ struct DashboardView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Bindable var model: AppModel
     @Environment(\.openWindow) private var openWindow
-    @State private var selection: SidebarSelection = .tab(.overview)
-    @State private var filter: OverviewFilter = .all
     @State private var showSilentAccounts = false
-    @State private var quickEditTarget: QuickEditTarget?
+    @State private var hoveredRankID: String?
 
     private var errorDiagnosticCount: Int {
         model.state.diagnostics.filter { $0.status == .error }.count
@@ -115,13 +113,25 @@ struct DashboardView: View {
             }
             .ignoresSafeArea()
         )
-        .frame(minWidth: 1080, minHeight: 700)
+        .frame(minWidth: 1040, minHeight: 680)
         .preferredColorScheme(model.state.settings.appearance.colorScheme)
         .sheet(item: $model.launchDraft) { draft in
             LaunchSheetView(model: model, draft: draft)
         }
-        .sheet(item: $quickEditTarget) { target in
+        .sheet(item: $model.quickEditTarget) { target in
             QuickEditAccountSheet(model: model, target: target)
+        }
+    }
+
+    private func openSettingsWindow() {
+        NSApp.unhide(nil)
+        openWindow(id: "settings")
+        DispatchQueue.main.async {
+            DockVisibilityCoordinator.shared.evaluate()
+            if let win = NSApp.windows.first(where: { $0.title == "Réglages AIM" }) {
+                win.makeKeyAndOrderFront(nil)
+            }
+            NSApp.activate(ignoringOtherApps: true)
         }
     }
 
@@ -168,12 +178,15 @@ struct DashboardView: View {
                 }
                 Spacer()
             }
-            .padding(.top, 36)
-            .padding(.horizontal, 16)
-            .padding(.bottom, 16)
+            .padding(.top, 30)
+            .padding(.horizontal, 14)
+            .padding(.bottom, 12)
+            .frame(height: 76, alignment: .bottom)
+
+            Rectangle().fill(t.hairline).frame(height: 1)
 
             // Scrollable Navigation & Live Widgets
-            ScrollView(.vertical, showsIndicators: false) {
+            ScrollView(.vertical) {
                 VStack(alignment: .leading, spacing: 0) {
                     // Navigation Items
                     VStack(alignment: .leading, spacing: 3) {
@@ -189,6 +202,7 @@ struct DashboardView: View {
                         }
                     }
                     .padding(.horizontal, 10)
+                    .padding(.top, 12)
 
                     // Provider Focus Section
                     let families = model.state.availableProviderFamilies
@@ -206,16 +220,17 @@ struct DashboardView: View {
                             }
                         }
                         .padding(.horizontal, 10)
-                        .padding(.top, 16)
+                        .padding(.top, 15)
                     }
 
-                    // Live Promotional Credits Mini-Widget
+                    // Live Promotional Credits Mini-Widget (consistent remaining-credit fill)
                     let promoRem = model.state.totalPromotionalRemainingUSD
                     let promoGrant = model.state.totalPromotionalGrantedUSD
                     if promoGrant > 0 {
+                        let remFrac = min(1, max(0, promoRem / promoGrant))
                         Button {
                             withAnimation(.easeOut(duration: 0.14)) {
-                                selection = .tab(.apiKeys)
+                                model.dashboardSelection = .tab(.apiKeys)
                             }
                         } label: {
                             VStack(alignment: .leading, spacing: 7) {
@@ -230,120 +245,142 @@ struct DashboardView: View {
                                         .monospacedDigit()
                                         .foregroundStyle(AIMPalette.consoleBlue)
                                 }
-                                PrecisionQuotaBar(
-                                    usedFraction: promoGrant > 0 ? (promoGrant - promoRem) / promoGrant : 0,
-                                    elapsedFraction: nil,
-                                    tint: AIMPalette.consoleBlue,
-                                    barHeight: 4.5
-                                )
+                                GeometryReader { geo in
+                                    ZStack(alignment: .leading) {
+                                        Capsule(style: .continuous)
+                                            .fill(t.trackBg)
+                                        Capsule(style: .continuous)
+                                            .fill(
+                                                LinearGradient(
+                                                    colors: [AIMPalette.consoleBlue.opacity(0.72), AIMPalette.consoleBlue],
+                                                    startPoint: .leading,
+                                                    endPoint: .trailing
+                                                )
+                                            )
+                                            .frame(width: max(remFrac > 0.005 ? 5 : 0, geo.size.width * remFrac))
+                                    }
+                                }
+                                .frame(height: 5)
                                 HStack {
-                                    Text("sur \(AIMFormat.amount(promoGrant, unit: "USD"))")
+                                    Text("restants sur \(AIMFormat.amount(promoGrant, unit: "USD"))")
                                         .font(.system(size: 9.5))
                                         .foregroundStyle(.tertiary)
                                     Spacer()
-                                    Text("Voir clés →")
+                                    Text("Clés →")
                                         .font(.system(size: 9.5, weight: .semibold))
                                         .foregroundStyle(AIMPalette.consoleBlue)
                                 }
                             }
-                            .padding(11)
+                            .padding(10.5)
                             .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(t.inset))
                             .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(t.hairline, lineWidth: 1))
                         }
                         .buttonStyle(.plain)
-                        .padding(.horizontal, 12)
-                        .padding(.top, 16)
+                        .padding(.horizontal, 11)
+                        .padding(.top, 15)
                     }
 
-                    // Top Surplus Leaderboard
+                    // Interactive Top Surplus Leaderboard
                     if !model.state.ranking.isEmpty {
-                        VStack(alignment: .leading, spacing: 7) {
+                        VStack(alignment: .leading, spacing: 4) {
                             Text("TOP MARGES")
                                 .font(.system(size: 9.5, weight: .bold))
                                 .foregroundStyle(.tertiary)
                                 .tracking(0.9)
-                                .padding(.horizontal, 4)
+                                .padding(.horizontal, 8)
+                                .padding(.bottom, 2)
 
                             ForEach(model.state.ranking.prefix(5)) { rank in
-                                HStack(spacing: 7) {
-                                    Circle()
-                                        .fill(rank.isUnderUsed ? AIMPalette.surplus : AIMPalette.healthy)
-                                        .frame(width: 6, height: 6)
-                                    Text(rank.title)
-                                        .font(.system(size: 11.5, weight: .medium))
-                                        .foregroundStyle(.primary.opacity(0.88))
-                                        .lineLimit(1)
-                                        .truncationMode(.tail)
-                                    Spacer(minLength: 4)
-                                    Text("+\(Int(rank.surplusPercent.rounded()))%")
-                                        .font(.system(size: 11, weight: .bold, design: .rounded))
-                                        .monospacedDigit()
-                                        .foregroundStyle(rank.isUnderUsed ? AIMPalette.surplus : .secondary)
+                                let targetAccount = rank.accountIDs.first.flatMap { id in
+                                    model.state.activeAccounts.first(where: { $0.accountID == id })
                                 }
-                                .padding(.horizontal, 4)
+                                let isHovered = hoveredRankID == rank.id
+                                Button {
+                                    if let fam = targetAccount?.provider.family {
+                                        withAnimation(.easeOut(duration: 0.14)) {
+                                            model.selectSidebar(.provider(fam))
+                                        }
+                                    } else {
+                                        withAnimation(.easeOut(duration: 0.14)) {
+                                            model.dashboardSelection = .tab(.overview)
+                                            model.overviewFilter = .underUsed
+                                        }
+                                    }
+                                } label: {
+                                    HStack(spacing: 7) {
+                                        Circle()
+                                            .fill(rank.isUnderUsed ? AIMPalette.surplus : AIMPalette.healthy)
+                                            .frame(width: 6, height: 6)
+                                        Text(rank.title)
+                                            .font(.system(size: 11.5, weight: .medium))
+                                            .foregroundStyle(.primary.opacity(isHovered ? 1.0 : 0.88))
+                                            .lineLimit(1)
+                                            .truncationMode(.tail)
+                                        Spacer(minLength: 4)
+                                        Text("+\(Int(rank.surplusPercent.rounded()))%")
+                                            .font(.system(size: 11, weight: .bold, design: .rounded))
+                                            .monospacedDigit()
+                                            .foregroundStyle(rank.isUnderUsed ? AIMPalette.surplus : .secondary)
+                                    }
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4.5)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                            .fill(isHovered ? Color.primary.opacity(0.06) : Color.clear)
+                                    )
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .onHover { hovering in
+                                    hoveredRankID = hovering ? rank.id : (hoveredRankID == rank.id ? nil : hoveredRankID)
+                                }
+                                .help(rank.summaryLine.isEmpty ? "Ouvrir le focus de ce compte" : "\(rank.summaryLine) — cliquer pour voir le focus")
                             }
                         }
-                        .padding(.horizontal, 14)
-                        .padding(.top, 18)
+                        .padding(.horizontal, 10)
+                        .padding(.top, 15)
                     }
                 }
                 .padding(.bottom, 14)
             }
+            .scrollIndicators(.automatic)
 
             Rectangle().fill(t.hairline).frame(height: 1)
 
             // Bottom Utility Footer
-            VStack(spacing: 8) {
-                HStack {
-                    Toggle(isOn: Binding(
-                        get: { model.state.settings.demoMode },
-                        set: { value in model.mutate { $0.demoMode = value } }
-                    )) {
-                        Text("Mode démo")
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(.secondary)
-                    }
-                    .toggleStyle(.switch)
-                    .controlSize(.mini)
-                    Spacer()
+            HStack(spacing: 6) {
+                Button {
+                    model.copyAgentExportPath()
+                } label: {
+                    Label("quotas.json", systemImage: "curlybraces")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .frame(maxWidth: .infinity)
                 }
+                .buttonStyle(.aimGhost)
+                .controlSize(.small)
+                .help("Copier le chemin de l'export JSON pour agents IA")
 
-                HStack(spacing: 6) {
-                    Button {
-                        model.copyAgentExportPath()
-                    } label: {
-                        Label("quotas.json", systemImage: "curlybraces")
-                            .font(.system(size: 10.5, weight: .medium))
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.aimGhost)
-                    .controlSize(.small)
-                    .help("Copier le chemin de l'export JSON pour agents IA")
-
-                    Button {
-                        openWindow(id: "settings")
-                        NSApp.activate(ignoringOtherApps: true)
-                    } label: {
-                        Image(systemName: "gearshape")
-                    }
-                    .buttonStyle(.aimGhost)
-                    .controlSize(.small)
-                    .keyboardShortcut(",", modifiers: .command)
-                    .help("Réglages (Cmd+,)")
+                Button {
+                    openSettingsWindow()
+                } label: {
+                    Image(systemName: "gearshape")
                 }
+                .buttonStyle(.aimGhost)
+                .controlSize(.small)
+                .help("Réglages (⌘,)")
             }
-            .padding(12)
+            .padding(11)
         }
-        .frame(width: 242)
+        .frame(width: 224)
         .background(t.sidebar)
         .clipped()
     }
 
     private func sidebarRow(_ tab: SidebarTab, tokens t: AIMSurfaceTokens) -> some View {
-        let isSelected = selection == .tab(tab)
+        let isSelected = model.dashboardSelection == .tab(tab)
         return Button {
             withAnimation(.easeOut(duration: 0.14)) {
-                selection = .tab(tab)
+                model.dashboardSelection = .tab(tab)
             }
         } label: {
             HStack(spacing: 9) {
@@ -374,13 +411,13 @@ struct DashboardView: View {
     }
 
     private func providerSidebarRow(_ family: ProviderFamily, tokens t: AIMSurfaceTokens) -> some View {
-        let isSelected = selection == .provider(family)
+        let isSelected = model.dashboardSelection == .provider(family)
         let color = AIMPalette.providerFamilyColor(family)
         let focus = model.state.providerFocus(for: family)
         return Button {
             withAnimation(.easeOut(duration: 0.14)) {
-                filter = .all
-                selection = .provider(family)
+                model.overviewFilter = .all
+                model.dashboardSelection = .provider(family)
             }
         } label: {
             HStack(spacing: 9) {
@@ -469,7 +506,7 @@ struct DashboardView: View {
             banners
             ZStack(alignment: .top) {
                 let topGlowColor: Color = {
-                    if case .provider(let fam) = selection {
+                    if case .provider(let fam) = model.dashboardSelection {
                         return AIMPalette.providerFamilyColor(fam)
                     }
                     return t.canvasTopGlow
@@ -482,17 +519,16 @@ struct DashboardView: View {
                 .ignoresSafeArea()
                 .allowsHitTesting(false)
 
-                switch selection {
+                switch model.dashboardSelection {
                 case .tab(.overview):
                     overviewCanvas
                 case .tab(.apiKeys):
                     APIKeysCreditsView(model: model) {
-                        openWindow(id: "settings")
-                        NSApp.activate(ignoringOtherApps: true)
+                        openSettingsWindow()
                     }
                 case .tab(.validities):
                     ValiditiesView(model: model) { account in
-                        quickEditTarget = editTarget(for: account)
+                        model.quickEditTarget = model.editTarget(for: account)
                     }
                 case .tab(.projects):
                     ProjectsView(model: model)
@@ -504,16 +540,15 @@ struct DashboardView: View {
                     ProviderFocusView(
                         model: model,
                         family: family,
-                        filter: $filter,
-                        onOpenAPIKeys: { selection = .tab(.apiKeys) },
-                        onOpenValidities: { selection = .tab(.validities) },
+                        filter: $model.overviewFilter,
+                        onOpenAPIKeys: { model.dashboardSelection = .tab(.apiKeys) },
+                        onOpenValidities: { model.dashboardSelection = .tab(.validities) },
                         onOpenSettings: {
-                            openWindow(id: "settings")
-                            NSApp.activate(ignoringOtherApps: true)
+                            openSettingsWindow()
                         },
                         editAction: { account in
-                            editTarget(for: account).map { target in
-                                { quickEditTarget = target }
+                            model.editTarget(for: account).map { target in
+                                { model.quickEditTarget = target }
                             }
                         },
                         supportsManualStep: supportsManualStep
@@ -526,7 +561,7 @@ struct DashboardView: View {
 
     private func topHeaderBar(tokens t: AIMSurfaceTokens) -> some View {
         HStack(spacing: 14) {
-            switch selection {
+            switch model.dashboardSelection {
             case .tab(let tab):
                 VStack(alignment: .leading, spacing: 2) {
                     Text(tab.title)
@@ -555,15 +590,15 @@ struct DashboardView: View {
 
             Spacer(minLength: 10)
 
-            switch selection {
+            switch model.dashboardSelection {
             case .tab(.overview):
                 AIMSegmentedControl(
                     options: OverviewFilter.allCases,
-                    selection: $filter,
+                    selection: $model.overviewFilter,
                     title: \.rawValue,
                     compact: true
                 )
-                .frame(width: 312)
+                .frame(width: 304)
             case .provider(let currentFamily):
                 let families = model.state.availableProviderFamilies
                 if families.count > 1 {
@@ -573,8 +608,8 @@ struct DashboardView: View {
                             let color = AIMPalette.providerFamilyColor(fam)
                             Button {
                                 withAnimation(.spring(response: 0.22, dampingFraction: 0.85)) {
-                                    filter = .all
-                                    selection = .provider(fam)
+                                    model.overviewFilter = .all
+                                    model.dashboardSelection = .provider(fam)
                                 }
                             } label: {
                                 HStack(spacing: 5) {
@@ -624,12 +659,13 @@ struct DashboardView: View {
             }
             .buttonStyle(.aimGhost)
             .controlSize(.small)
-            .keyboardShortcut("r", modifiers: .command)
             .disabled(model.isRefreshing)
-            .help("Actualiser tous les collecteurs (Cmd+R)")
+            .help("Actualiser tous les collecteurs (⌘R)")
         }
-        .padding(.horizontal, 22)
-        .padding(.vertical, 12)
+        .padding(.horizontal, 20)
+        .padding(.top, 28)
+        .padding(.bottom, 12)
+        .frame(height: 76, alignment: .bottom)
         .background(t.sidebar.opacity(0.6))
     }
 
@@ -644,7 +680,11 @@ struct DashboardView: View {
                     ? "Aperçu de démonstration affiché automatiquement (aucun collecteur actif)."
                     : "Mode démonstration actif — les données affichées sont fictives et ne sont pas enregistrées.",
                 color: AIMPalette.warm,
-                dismissible: false
+                dismissible: false,
+                actionTitle: model.state.demoIsFallback ? nil : "Revenir aux données live",
+                onAction: model.state.demoIsFallback ? nil : {
+                    model.mutate { $0.demoMode = false }
+                }
             )
         }
         if let status = model.statusMessage {
@@ -652,7 +692,13 @@ struct DashboardView: View {
         }
     }
 
-    private func bannerBar(text: String, color: Color, dismissible: Bool) -> some View {
+    private func bannerBar(
+        text: String,
+        color: Color,
+        dismissible: Bool,
+        actionTitle: String? = nil,
+        onAction: (() -> Void)? = nil
+    ) -> some View {
         HStack(spacing: 10) {
             Circle()
                 .fill(color)
@@ -662,6 +708,11 @@ struct DashboardView: View {
                 .foregroundStyle(.primary)
                 .lineLimit(2)
             Spacer()
+            if let actionTitle, let onAction {
+                Button(actionTitle, action: onAction)
+                    .buttonStyle(.aimGhost)
+                    .controlSize(.mini)
+            }
             if dismissible {
                 Button { model.statusMessage = nil } label: {
                     Image(systemName: "xmark")
@@ -671,7 +722,7 @@ struct DashboardView: View {
                 .buttonStyle(.plain)
             }
         }
-        .padding(.horizontal, 22)
+        .padding(.horizontal, 20)
         .padding(.vertical, 8)
         .background(color.opacity(0.12))
     }
@@ -681,13 +732,13 @@ struct DashboardView: View {
     private var filteredSections: [AccountSection] {
         model.state.activeSections.compactMap { section in
             let matches: [AccountReport]
-            switch filter {
+            switch model.overviewFilter {
             case .all:
                 matches = section.accounts
             case .underUsed:
                 matches = section.accounts.filter(\.isUnderUsed)
             case .alerts:
-                matches = section.accounts.filter { $0.worstHealth >= .warm }
+                matches = section.accounts.filter { $0.isExhausted || $0.worstHealth >= .warm }
             }
             return matches.isEmpty ? nil : AccountSection(title: section.title, accounts: matches)
         }
@@ -695,28 +746,18 @@ struct DashboardView: View {
 
     private var overviewCanvas: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
+            VStack(alignment: .leading, spacing: 18) {
                 KPISummaryStrip(
                     state: model.state,
-                    onJumpToAPICredits: { selection = .tab(.apiKeys) },
-                    onJumpToValidities: { selection = .tab(.validities) },
-                    onJumpToProjects: { selection = .tab(.projects) }
+                    onJumpToAPICredits: { model.dashboardSelection = .tab(.apiKeys) },
+                    onJumpToValidities: { model.dashboardSelection = .tab(.validities) },
+                    onJumpToProjects: { model.dashboardSelection = .tab(.projects) }
                 )
 
-                if !model.state.opportunities.isEmpty && filter == .all {
+                if !model.state.opportunities.isEmpty && model.overviewFilter == .all {
                     OpportunityBannerStrip(opportunities: model.state.opportunities) { opp in
                         model.launchOpportunity(opp)
                     }
-                }
-
-                HStack(spacing: 8) {
-                    RoundedRectangle(cornerRadius: 1)
-                        .fill(Color.primary.opacity(0.85))
-                        .frame(width: 2, height: 10)
-                    Text("Repère vertical = temps écoulé sur la période (barre à gauche = marge exploitable) · Clique « API offerts » pour voir clés & crédits")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.tertiary)
-                    Spacer()
                 }
 
                 if filteredSections.isEmpty {
@@ -731,25 +772,46 @@ struct DashboardView: View {
                         .frame(maxWidth: .infinity)
                     }
                 } else {
-                    ForEach(filteredSections) { section in
+                    ForEach(Array(filteredSections.enumerated()), id: \.element.id) { idx, section in
                         let sectionFamily = ProviderFamily.from(sectionTitle: section.title)
                         VStack(alignment: .leading, spacing: 11) {
-                            SectionTitleRow(
-                                title: section.title,
-                                trailing: "\(section.accounts.count) compte\(section.accounts.count > 1 ? "s" : "")",
-                                actionTitle: sectionFamily != nil ? "Focus →" : nil,
-                                actionColor: sectionFamily.map(AIMPalette.providerFamilyColor) ?? AIMPalette.consoleBlue,
-                                onAction: sectionFamily.map { fam in
-                                    {
-                                        withAnimation(.easeOut(duration: 0.14)) {
-                                            filter = .all
-                                            selection = .provider(fam)
+                            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                                SectionTitleRow(
+                                    title: section.title,
+                                    trailing: "\(section.accounts.count) compte\(section.accounts.count > 1 ? "s" : "")",
+                                    actionTitle: sectionFamily != nil ? "Focus →" : nil,
+                                    actionColor: sectionFamily.map(AIMPalette.providerFamilyColor) ?? AIMPalette.consoleBlue,
+                                    onAction: sectionFamily.map { fam in
+                                        {
+                                            withAnimation(.easeOut(duration: 0.14)) {
+                                                model.overviewFilter = .all
+                                                model.dashboardSelection = .provider(fam)
+                                            }
                                         }
                                     }
+                                )
+                                if idx == 0 {
+                                    HStack(spacing: 10) {
+                                        HStack(spacing: 4) {
+                                            RoundedRectangle(cornerRadius: 1)
+                                                .fill(Color.primary.opacity(0.85))
+                                                .frame(width: 2, height: 9)
+                                            Text("Temps écoulé")
+                                        }
+                                        HStack(spacing: 4) {
+                                            RoundedRectangle(cornerRadius: 2)
+                                                .fill(AIMPalette.surplus.opacity(0.45))
+                                                .frame(width: 10, height: 6)
+                                            Text("Marge dispo")
+                                        }
+                                    }
+                                    .font(.system(size: 10, weight: .medium))
+                                    .foregroundStyle(.tertiary)
+                                    .fixedSize()
                                 }
-                            )
+                            }
                             LazyVGrid(
-                                columns: [GridItem(.adaptive(minimum: 350, maximum: 540), spacing: 14, alignment: .top)],
+                                columns: [GridItem(.adaptive(minimum: 310, maximum: 520), spacing: 14, alignment: .top)],
                                 alignment: .leading,
                                 spacing: 14
                             ) {
@@ -765,10 +827,10 @@ struct DashboardView: View {
                                             model.openClaudeDuet(for: account)
                                         } : nil,
                                         onOpenAPIKeys: matchingPool != nil ? {
-                                            selection = .tab(.apiKeys)
+                                            model.dashboardSelection = .tab(.apiKeys)
                                         } : nil,
-                                        onEdit: editTarget(for: account).map { target in
-                                            { quickEditTarget = target }
+                                        onEdit: model.editTarget(for: account).map { target in
+                                            { model.quickEditTarget = target }
                                         },
                                         onAdjust: supportsManualStep(account) ? { delta in
                                             model.adjustBudget(accountID: account.accountID, provider: account.provider, delta: delta)
@@ -780,15 +842,14 @@ struct DashboardView: View {
                     }
                 }
 
-                if !model.state.silentAccounts.isEmpty && filter == .all {
+                if !model.state.silentAccounts.isEmpty && model.overviewFilter == .all {
                     SurfaceCard(padding: 13) {
                         DisclosureGroup(isExpanded: $showSilentAccounts) {
                             VStack(spacing: 0) {
                                 ForEach(Array(model.state.silentAccounts.enumerated()), id: \.element.id) { index, account in
                                     if index > 0 { Divider().opacity(0.4) }
                                     SilentAccountRow(account: account) {
-                                        openWindow(id: "settings")
-                                        NSApp.activate(ignoringOtherApps: true)
+                                        openSettingsWindow()
                                     }
                                 }
                             }
@@ -804,27 +865,21 @@ struct DashboardView: View {
                     }
                 }
             }
-            .padding(22)
-        }
-    }
-
-    private func editTarget(for account: AccountReport) -> QuickEditTarget? {
-        switch account.provider {
-        case .claudeProfile: return .anthropicProfile(account.accountID)
-        case .geminiOpenClaw: return .openClaw
-        case .geminiAPI: return .geminiAPI
-        case .mammouth: return .mammouth
-        default: return nil
+            .padding(20)
         }
     }
 
     private func supportsManualStep(_ account: AccountReport) -> Bool {
+        if account.provider == .claudeProfile {
+            let isLiveSynced = model.state.apiPools.first(where: { $0.orgID == account.accountID })?.isLive == true
+            return !isLiveSynced
+        }
         if account.provider == .geminiOpenClaw,
            account.source == AIMSource.openClaw || account.source == AIMSource.probe {
             return false
         }
         switch account.provider {
-        case .claudeProfile, .geminiMonthlyCredits, .geminiAPI, .geminiOpenClaw, .mammouth, .xaiAPI:
+        case .geminiMonthlyCredits, .geminiAPI, .geminiOpenClaw, .mammouth, .xaiAPI:
             return true
         default:
             return false

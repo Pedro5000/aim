@@ -19,11 +19,12 @@ public enum AIMFormat {
     }
 
     public static func amount(_ value: Double, unit: String?) -> String {
+        let clean = abs(value) < 0.005 ? 0.0 : value
         let body: String
-        if abs(value - value.rounded()) < 0.005 {
-            body = formatGroupedInteger(Int(value.rounded()))
+        if abs(clean - clean.rounded()) < 0.005 {
+            body = formatGroupedInteger(Int(clean.rounded()))
         } else {
-            let formatted = String(format: "%.2f", value)
+            let formatted = String(format: "%.2f", clean)
             let parts = formatted.split(separator: ".")
             if parts.count == 2, let intVal = Int(parts[0]) {
                 body = "\(formatGroupedInteger(intVal)),\(parts[1])"

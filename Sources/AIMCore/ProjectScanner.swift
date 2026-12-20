@@ -358,13 +358,15 @@ public enum SuggestionEngine {
         manuals: [ManualTask],
         reports: [AccountReport],
         ranking: [SurplusRank],
+        dismissedIDs: Set<String> = [],
         now: Date
     ) -> [Suggestion] {
-        var out: [Suggestion] = []
+        var manualOut: [Suggestion] = []
+        var scannedOut: [Suggestion] = []
 
         for task in manuals where task.status == .open {
             let pick = recommend(category: task.category, affinity: task.affinity, reports: reports, ranking: ranking)
-            out.append(Suggestion(
+            manualOut.append(Suggestion(
                 id: "manual:\(task.id)",
                 title: task.title,
                 detail: task.details.isEmpty ? "Notée pour le mode passif." : task.details,
@@ -388,54 +390,62 @@ public enum SuggestionEngine {
         for project in scan.projects {
             let stalledDays = project.lastCommitAt.map { Int(now.timeIntervalSince($0) / 86_400) }
             if !project.dirtyFiles.isEmpty {
-                let pick = recommend(category: .projects, affinity: .auto, reports: reports, ranking: ranking)
-                let branchSuffix = project.branch.map { " (\($0))" } ?? ""
-                out.append(Suggestion(
-                    id: "dirty:\(project.path)",
-                    title: "Finaliser \(project.name)\(branchSuffix)",
-                    detail: "\(project.dirtyFiles.count) fichier(s) modifié(s) : " + project.dirtyFiles.prefix(4).joined(separator: ", "),
-                    category: .projects,
-                    effort: project.dirtyFiles.count > 6 ? .medium : .small,
-                    isPassive: false,
-                    priority: .normal,
-                    affinity: .auto,
-                    projectPath: project.path,
-                    projectName: project.name,
-                    recommendedAccountID: pick?.accountID,
-                    recommendedAccountName: pick?.displayName,
-                    surplusPercent: pick?.surplusPercent,
-                    rationale: rationale(for: pick),
-                    origin: "scan"
-                ))
+                let id = "dirty:\(project.path)"
+                if !dismissedIDs.contains(id) {
+                    let pick = recommend(category: .projects, affinity: .auto, reports: reports, ranking: ranking)
+                    let branchSuffix = project.branch.map { " (\($0))" } ?? ""
+                    scannedOut.append(Suggestion(
+                        id: id,
+                        title: "Finaliser \(project.name)\(branchSuffix)",
+                        detail: "\(project.dirtyFiles.count) fichier(s) modifié(s) : " + project.dirtyFiles.prefix(4).joined(separator: ", "),
+                        category: .projects,
+                        effort: project.dirtyFiles.count > 6 ? .medium : .small,
+                        isPassive: false,
+                        priority: .normal,
+                        affinity: .auto,
+                        projectPath: project.path,
+                        projectName: project.name,
+                        recommendedAccountID: pick?.accountID,
+                        recommendedAccountName: pick?.displayName,
+                        surplusPercent: pick?.surplusPercent,
+                        rationale: rationale(for: pick),
+                        origin: "scan"
+                    ))
+                }
             } else if let stalledDays, stalledDays >= 10 {
-                let pick = recommend(category: .projects, affinity: .auto, reports: reports, ranking: ranking)
-                out.append(Suggestion(
-                    id: "stalled:\(project.path)",
-                    title: "Améliorer / relancer \(project.name)",
-                    detail: "En veille depuis \(stalledDays) j — audit, tests ou prochaine étape du backlog.",
-                    category: .projects,
-                    effort: .large,
-                    isPassive: true,
-                    priority: .normal,
-                    affinity: .auto,
-                    projectPath: project.path,
-                    projectName: project.name,
-                    recommendedAccountID: pick?.accountID,
-                    recommendedAccountName: pick?.displayName,
-                    surplusPercent: pick?.surplusPercent,
-                    rationale: rationale(for: pick),
-                    origin: "scan"
-                ))
+                let id = "stalled:\(project.path)"
+                if !dismissedIDs.contains(id) {
+                    let pick = recommend(category: .projects, affinity: .auto, reports: reports, ranking: ranking)
+                    scannedOut.append(Suggestion(
+                        id: id,
+                        title: "Améliorer / relancer \(project.name)",
+                        detail: "En veille depuis \(stalledDays) j — audit, tests ou prochaine étape du backlog.",
+                        category: .projects,
+                        effort: .large,
+                        isPassive: true,
+                        priority: .normal,
+                        affinity: .auto,
+                        projectPath: project.path,
+                        projectName: project.name,
+                        recommendedAccountID: pick?.accountID,
+                        recommendedAccountName: pick?.displayName,
+                        surplusPercent: pick?.surplusPercent,
+                        rationale: rationale(for: pick),
+                        origin: "scan"
+                    ))
+                }
             }
 
             for item in project.taskItems.filter({ !$0.done }).prefix(3) {
+                let id = "taskfile:\(project.path):\(item.file):\(item.text)"
+                guard !dismissedIDs.contains(id) else { continue }
                 let lower = item.text.lowercased()
                 let category: SuggestionCategory = (item.file == "ROADMAP.md" || item.file == "IDEES.md")
                     ? .research
                     : (lower.contains("bug") || lower.contains("fix") ? .bugs : .improvements)
                 let pick = recommend(category: category, affinity: .auto, reports: reports, ranking: ranking)
-                out.append(Suggestion(
-                    id: "taskfile:\(project.path):\(item.file):\(item.text)",
+                scannedOut.append(Suggestion(
+                    id: id,
                     title: item.text,
                     detail: "\(project.name) · \(item.file)",
                     category: category,
@@ -454,9 +464,11 @@ public enum SuggestionEngine {
             }
 
             for marker in project.markers.filter({ $0.kind == .bug || $0.kind == .fixme }).prefix(2) {
+                let id = "marker:\(project.path):\(marker.file):\(marker.line)"
+                guard !dismissedIDs.contains(id) else { continue }
                 let pick = recommend(category: .bugs, affinity: .auto, reports: reports, ranking: ranking)
-                out.append(Suggestion(
-                    id: "marker:\(project.path):\(marker.file):\(marker.line)",
+                scannedOut.append(Suggestion(
+                    id: id,
                     title: marker.text.isEmpty ? "\(marker.kind.rawValue.uppercased()) dans \(marker.file)" : marker.text,
                     detail: "\(project.name) · \(marker.file):\(marker.line)",
                     category: .bugs,
@@ -475,11 +487,13 @@ public enum SuggestionEngine {
             }
 
             for issue in project.issues.prefix(4) {
+                let id = "issue:\(project.path):\(issue.number)"
+                guard !dismissedIDs.contains(id) else { continue }
                 let labels = issue.labels.map { $0.lowercased() }
                 let category: SuggestionCategory = labels.contains(where: { $0.contains("bug") }) ? .bugs : .improvements
                 let pick = recommend(category: category, affinity: .auto, reports: reports, ranking: ranking)
-                out.append(Suggestion(
-                    id: "issue:\(project.path):\(issue.number)",
+                scannedOut.append(Suggestion(
+                    id: id,
                     title: "#\(issue.number) \(issue.title)",
                     detail: issue.url.isEmpty ? project.name : issue.url,
                     category: category,
@@ -498,7 +512,7 @@ public enum SuggestionEngine {
             }
         }
 
-        return Array(out.prefix(45))
+        return manualOut + Array(scannedOut.prefix(60))
     }
 
     static func recommend(

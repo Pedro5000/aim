@@ -28,6 +28,12 @@ struct APIKeysCreditsView: View {
     @State private var addingKeyForPool: APICreditPoolReport?
     @State private var editingKey: APIKeyRecord?
     @State private var editingPoolCredits: APICreditPoolReport?
+    @State private var pendingDeleteKey: APIKeyRecord?
+    @FocusState private var isSearchFocused: Bool
+
+    private var unassignedLocalKeys: [LocalEnvKeyCandidate] {
+        model.state.localEnvKeys.filter { ($0.assignedOrgID ?? "").isEmpty }
+    }
 
     private var totalPaidOnlyUSD: Double {
         model.state.totalPaidBalanceUSD
@@ -65,37 +71,70 @@ struct APIKeysCreditsView: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                heroSummaryRow
-                agentExportBanner
-                sectionAndSearchBar
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    heroSummaryRow
+                    if !unassignedLocalKeys.isEmpty {
+                        unassignedLocalEnvBanner {
+                            withAnimation(.easeInOut(duration: 0.25)) {
+                                proxy.scrollTo("local-env-directory", anchor: .top)
+                            }
+                        }
+                    }
+                    agentExportBanner
+                    sectionAndSearchBar
 
-                if (activeSection == .promotional || activeSection == .all) && !filteredPromotionalPools.isEmpty {
-                    SectionTitleRow(
-                        title: "Crédits offerts · à consommer avant expiration",
-                        trailing: "\(filteredPromotionalPools.count) pools"
-                    )
-                    ForEach(filteredPromotionalPools) { pool in
-                        orgPoolCard(pool)
+                    if (activeSection == .promotional || activeSection == .all) && !filteredPromotionalPools.isEmpty {
+                        SectionTitleRow(
+                            title: "Crédits offerts · à consommer avant expiration",
+                            trailing: "\(filteredPromotionalPools.count) pools"
+                        )
+                        ForEach(filteredPromotionalPools) { pool in
+                            orgPoolCard(pool)
+                        }
+                    }
+
+                    if (activeSection == .paid || activeSection == .all) && !filteredPaidPools.isEmpty {
+                        SectionTitleRow(
+                            title: "Clés API payées (xAI · OpenAI · Gemini) · crédit prépayé hors quotas à écouler",
+                            trailing: "\(filteredPaidPools.count) fournisseurs"
+                        )
+                        ForEach(filteredPaidPools) { pool in
+                            paidKeyPoolCard(pool)
+                        }
+                    }
+
+                    if !model.state.localEnvKeys.isEmpty {
+                        localEnvDirectoryCard
+                            .id("local-env-directory")
                     }
                 }
-
-                if (activeSection == .paid || activeSection == .all) && !filteredPaidPools.isEmpty {
-                    SectionTitleRow(
-                        title: "Clés API payées (xAI · OpenAI · Gemini) · crédit prépayé hors quotas à écouler",
-                        trailing: "\(filteredPaidPools.count) fournisseurs"
-                    )
-                    ForEach(filteredPaidPools) { pool in
-                        paidKeyPoolCard(pool)
-                    }
-                }
-
-                if !model.state.localEnvKeys.isEmpty {
-                    localEnvDirectoryCard
-                }
+                .padding(20)
             }
-            .padding(22)
+        }
+        .onChange(of: model.searchFocusTrigger) {
+            isSearchFocused = true
+        }
+        .confirmationDialog(
+            "Retirer la clé « \(pendingDeleteKey?.name ?? "") » de l'annuaire ?",
+            isPresented: Binding(
+                get: { pendingDeleteKey != nil },
+                set: { if !$0 { pendingDeleteKey = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("Retirer la clé", role: .destructive) {
+                if let key = pendingDeleteKey {
+                    model.deleteAPIKey(id: key.id)
+                }
+                pendingDeleteKey = nil
+            }
+            Button("Annuler", role: .cancel) {
+                pendingDeleteKey = nil
+            }
+        } message: {
+            Text("Cette action supprime uniquement l'entrée manuelle dans AIM (aucune clé distante ni fichier .env n'est modifié).")
         }
         .sheet(item: $addingKeyForPool) { pool in
             APIKeyEditorSheet(
@@ -223,6 +262,36 @@ struct APIKeysCreditsView: View {
         }
     }
 
+    // MARK: - Unassigned Local Env Callout
+
+    private func unassignedLocalEnvBanner(onScrollToSection: @escaping () -> Void) -> some View {
+        let count = unassignedLocalKeys.count
+        let families = Array(Set(unassignedLocalKeys.map { $0.providerFamily.capitalized })).sorted()
+        return SurfaceCard(accent: AIMPalette.warm, padding: 12) {
+            HStack(spacing: 12) {
+                ProviderIconBadge(symbol: "folder.badge.questionmark", color: AIMPalette.warm, size: 30)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text("\(count) clé\(count > 1 ? "s" : "") locale\(count > 1 ? "s" : "") (.env) non rattachée\(count > 1 ? "s" : "")")
+                            .font(.system(size: 12.5, weight: .semibold))
+                        if !families.isEmpty {
+                            PillBadge(text: families.joined(separator: " · "), color: AIMPalette.warm)
+                        }
+                    }
+                    Text("Associe tes fichiers de \(model.state.settings.envDirectory) à leur organisation pour alimenter quotas.json.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 8)
+                Button("Rattacher maintenant ↓", action: onScrollToSection)
+                    .buttonStyle(.aimTinted)
+                    .tint(AIMPalette.warm)
+                    .controlSize(.small)
+            }
+        }
+    }
+
     // MARK: - Agent Export Strip
 
     private var agentExportBanner: some View {
@@ -291,9 +360,10 @@ struct APIKeysCreditsView: View {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
-                TextField("Rechercher org, clé, scope…", text: $searchText)
+                TextField("Rechercher org, clé, scope… (⌘F)", text: $searchText)
                     .textFieldStyle(.plain)
                     .font(.system(size: 12))
+                    .focused($isSearchFocused)
                 if !searchText.isEmpty {
                     Button { searchText = "" } label: {
                         Image(systemName: "xmark.circle.fill")
@@ -468,7 +538,7 @@ struct APIKeysCreditsView: View {
                                 ScopeBadge(scope: key.scope)
                                     .frame(width: 110, alignment: .leading)
                                 if key.source == "manual" {
-                                    Button { model.deleteAPIKey(id: key.id) } label: {
+                                    Button { pendingDeleteKey = key } label: {
                                         Image(systemName: "trash").font(.system(size: 10.5))
                                     }
                                     .buttonStyle(.plain)
@@ -569,7 +639,7 @@ struct APIKeysCreditsView: View {
                         .controlSize(.small)
 
                         Button {
-                            editingPoolCredits = pool
+                            openPoolEditor(for: pool)
                         } label: {
                             Image(systemName: "pencil")
                         }
@@ -664,10 +734,12 @@ struct APIKeysCreditsView: View {
                                                 .font(.system(size: 12, weight: .semibold))
                                                 .monospacedDigit()
                                                 .lineLimit(1)
-                                            PillBadge(
-                                                text: AIMFormat.validityCountdown(to: exp, now: Date()),
-                                                color: expiryColor(exp)
-                                            )
+                                            LiveValidityCountdownText(targetDate: exp)
+                                                .font(.system(size: 10, weight: .semibold, design: .rounded))
+                                                .foregroundStyle(expiryColor(exp))
+                                                .padding(.horizontal, 7)
+                                                .padding(.vertical, 2.5)
+                                                .background(Capsule().fill(expiryColor(exp).opacity(0.15)))
                                         }
                                     } else {
                                         Text("À préciser")
@@ -749,23 +821,21 @@ struct APIKeysCreditsView: View {
                     .background(t.inset.opacity(0.5))
                 } else {
                     VStack(spacing: 0) {
-                        // Column Header Row
-                        HStack(spacing: 8) {
-                            Text("CLÉ")
-                                .frame(minWidth: 135, maxWidth: .infinity, alignment: .leading)
-                            Text("COMPTE LIÉ")
-                                .frame(width: 135, alignment: .leading)
+                        // Streamlined Column Header (no redundant per-row org name or pool balance)
+                        HStack(spacing: 10) {
+                            Text("CLÉ & FICHIER .ENV")
+                                .frame(minWidth: 210, maxWidth: .infinity, alignment: .leading)
+                            Text("INDICE MASQUÉ")
+                                .frame(width: 175, alignment: .leading)
                             Text("SCOPE")
+                                .frame(width: 108, alignment: .leading)
+                            Text("CRÉÉE LE")
                                 .frame(width: 82, alignment: .leading)
                             Text("EXP.")
-                                .frame(width: 64, alignment: .leading)
-                            Text("CRÉÉE LE")
-                                .frame(width: 74, alignment: .leading)
+                                .frame(width: 72, alignment: .leading)
                             Text("COÛT")
-                                .frame(width: 52, alignment: .trailing)
-                            Text("SOLDE")
-                                .frame(width: 84, alignment: .trailing)
-                            Color.clear.frame(width: 34)
+                                .frame(width: 64, alignment: .trailing)
+                            Color.clear.frame(width: 44)
                         }
                         .font(.system(size: 9.5, weight: .bold))
                         .foregroundStyle(.tertiary)
@@ -784,118 +854,97 @@ struct APIKeysCreditsView: View {
         }
     }
 
+    private func openPoolEditor(for pool: APICreditPoolReport) {
+        if pool.providerFamily == "anthropic",
+           model.state.settings.anthropicProfiles.contains(where: { $0.id == pool.orgID }) {
+            model.quickEditTarget = .anthropicProfile(pool.orgID)
+        } else if pool.orgID == ProviderKind.geminiAPI.accountID {
+            model.quickEditTarget = .geminiAPI
+        } else {
+            editingPoolCredits = pool
+        }
+    }
+
     private func apiKeyRow(_ key: APIKeyRecord, pool: APICreditPoolReport) -> some View {
-        let initial = String((key.linkedAccount ?? pool.organizationName).prefix(1)).uppercased()
-        let promoLeft = pool.promotionalRemainingUSD
-        let poolColor: Color = promoLeft >= 50 ? AIMPalette.surplus : (promoLeft >= 5 ? AIMPalette.warm : AIMPalette.critical)
-
-        return HStack(spacing: 8) {
-            // Key name + redacted hint + optional local `.env` badge
-            VStack(alignment: .leading, spacing: 2.5) {
-                HStack(spacing: 6) {
-                    Text(key.name)
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                    if let envFile = key.localEnvFile {
-                        Button {
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(envFile, forType: .string)
-                            model.statusMessage = "Chemin copié : \(envFile)"
-                        } label: {
-                            Text((envFile as NSString).lastPathComponent)
-                                .font(.system(size: 9.5, weight: .medium, design: .monospaced))
-                                .foregroundStyle(AIMPalette.healthy)
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1.5)
-                                .background(Capsule().fill(AIMPalette.healthy.opacity(0.14)))
-                        }
-                        .buttonStyle(.plain)
-                        .help("Cliquer pour copier \(envFile) (\(key.localEnvVar ?? "API_KEY"))")
-                    }
-                }
-                Text(key.keyHint.isEmpty ? "Indice non renseigné" : key.keyHint)
-                    .font(.system(size: 10.5, design: .monospaced))
-                    .foregroundStyle(.secondary)
+        return HStack(spacing: 10) {
+            // 1. Key name + optional local `.env` badge
+            HStack(spacing: 7) {
+                Text(key.name)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(.primary)
                     .lineLimit(1)
-                    .truncationMode(.middle)
-                    .textSelection(.enabled)
-            }
-            .frame(minWidth: 135, maxWidth: .infinity, alignment: .leading)
-
-            // Linked account (monogram + org + email)
-            HStack(spacing: 6) {
-                Text(initial)
-                    .font(.system(size: 9.5, weight: .bold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 20, height: 20)
-                    .background(Circle().fill(Color.primary.opacity(0.08)))
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(key.linkedAccount ?? pool.organizationName)
-                        .font(.system(size: 11, weight: .medium))
-                        .lineLimit(1)
-                    if let email = key.linkedEmail ?? pool.accountEmail {
-                        Text(email)
-                            .font(.system(size: 9.5))
-                            .foregroundStyle(.tertiary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
+                if let envFile = key.localEnvFile {
+                    Button {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(envFile, forType: .string)
+                        model.statusMessage = "Chemin copié : \(envFile)"
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "doc.text")
+                                .font(.system(size: 8.5))
+                            Text((envFile as NSString).lastPathComponent)
+                                .font(.system(size: 10, weight: .medium, design: .monospaced))
+                        }
+                        .foregroundStyle(AIMPalette.healthy)
+                        .padding(.horizontal, 6.5)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(AIMPalette.healthy.opacity(0.14)))
                     }
+                    .buttonStyle(.plain)
+                    .help("Cliquer pour copier \(envFile) (\(key.localEnvVar ?? "API_KEY"))")
                 }
             }
-            .frame(width: 135, alignment: .leading)
+            .frame(minWidth: 210, maxWidth: .infinity, alignment: .leading)
 
-            // Scope badge
-            ScopeBadge(scope: key.scope)
-                .frame(width: 82, alignment: .leading)
-
-            // Expires
-            Text(key.expiresAt.map { AIMFormat.shortDate($0) } ?? "—")
-                .font(.system(size: 11))
+            // 2. Redacted key hint
+            Text(key.keyHint.isEmpty ? "Indice non renseigné" : key.keyHint)
+                .font(.system(size: 10.5, design: .monospaced))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
-                .frame(width: 64, alignment: .leading)
+                .truncationMode(.middle)
+                .textSelection(.enabled)
+                .frame(width: 175, alignment: .leading)
 
-            // Created
+            // 3. Scope badge
+            ScopeBadge(scope: key.scope)
+                .frame(width: 108, alignment: .leading)
+
+            // 4. Created
             Text(key.createdAt.map { AIMFormat.shortDate($0) } ?? "—")
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
-                .frame(width: 74, alignment: .leading)
+                .frame(width: 82, alignment: .leading)
 
-            // Cost (Claude Console blue style)
+            // 5. Expires
+            Text(key.expiresAt.map { AIMFormat.shortDate($0) } ?? "—")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .frame(width: 72, alignment: .leading)
+
+            // 6. Cost
             Text(key.costUSD.map { AIMFormat.amount($0, unit: "USD") } ?? "—")
                 .font(.system(size: 11, weight: .medium, design: .rounded))
                 .monospacedDigit()
                 .foregroundStyle(key.costUSD != nil ? AIMPalette.consoleBlue : Color.secondary.opacity(0.6))
-                .frame(width: 52, alignment: .trailing)
+                .frame(width: 64, alignment: .trailing)
 
-            // Pool Available Credit Pill (so an agent/human knows how much backs THIS key!)
-            HStack(spacing: 4) {
-                Circle().fill(poolColor).frame(width: 6, height: 6)
-                Text(AIMFormat.amount(promoLeft, unit: "USD"))
-                    .font(.system(size: 11, weight: .semibold, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundStyle(poolColor)
-                    .lineLimit(1)
-            }
-            .frame(width: 84, alignment: .trailing)
-
-            // Row actions
-            HStack(spacing: 4) {
+            // 7. Row actions
+            HStack(spacing: 6) {
                 if key.source == "manual" {
                     Button { editingKey = key } label: {
-                        Image(systemName: "pencil").font(.system(size: 10.5))
+                        Image(systemName: "pencil").font(.system(size: 11))
                     }
                     .buttonStyle(.plain)
                     .foregroundStyle(.secondary)
                     .help("Modifier cette clé")
 
-                    Button { model.deleteAPIKey(id: key.id) } label: {
-                        Image(systemName: "trash").font(.system(size: 10.5))
+                    Button { pendingDeleteKey = key } label: {
+                        Image(systemName: "trash").font(.system(size: 11))
                     }
                     .buttonStyle(.plain)
-                    .foregroundStyle(AIMPalette.critical.opacity(0.8))
+                    .foregroundStyle(AIMPalette.critical.opacity(0.85))
                     .help("Retirer de l'annuaire")
                 } else {
                     Button {
@@ -904,23 +953,32 @@ struct APIKeysCreditsView: View {
                         NSPasteboard.general.setString(ref, forType: .string)
                         model.statusMessage = "Référence copiée : \(ref)"
                     } label: {
-                        Image(systemName: "doc.on.doc").font(.system(size: 10.5))
+                        Image(systemName: "doc.on.doc").font(.system(size: 11))
                     }
                     .buttonStyle(.plain)
                     .foregroundStyle(.secondary)
                     .help("Copier la référence pour un agent")
                 }
             }
-            .frame(width: 34, alignment: .trailing)
+            .frame(width: 44, alignment: .trailing)
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 10)
+        .padding(.vertical, 9.5)
     }
 
     // MARK: - Auto-Detected Local Env Directory (`AppSettings.envDirectory`)
 
+    private func compatiblePools(for candidate: LocalEnvKeyCandidate) -> [APICreditPoolReport] {
+        let fam = candidate.providerFamily.lowercased()
+        let matches = model.state.apiPools.filter { $0.providerFamily.lowercased() == fam }
+        return matches.isEmpty ? model.state.apiPools : matches
+    }
+
     private var localEnvDirectoryCard: some View {
         let t = AIMSurfaceTokens.resolve(colorScheme)
+        let anthropicUnassigned = unassignedLocalKeys.filter { $0.providerFamily == "anthropic" }
+        let anthropicPools = model.state.apiPools.filter { $0.providerFamily == "anthropic" }
+
         return SurfaceCard(padding: 0) {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 10) {
@@ -928,11 +986,28 @@ struct APIKeysCreditsView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Clés détectées localement dans \(model.state.settings.envDirectory)")
                             .font(.system(size: 13.5, weight: .semibold))
-                        Text("Lecture seule · Seul l'indice masqué est affiché. Associe chaque fichier à son organisation pour que les agents connaissent son solde.")
+                        Text("Lecture seule · Seul l'indice masqué est affiché. Les fichiers partageant la même clé sont rattachés ensemble.")
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
+
+                    if !anthropicUnassigned.isEmpty && !anthropicPools.isEmpty {
+                        Menu {
+                            ForEach(anthropicPools) { pool in
+                                Button("Rattacher les \(anthropicUnassigned.count) non-associées à « \(pool.displayName) »") {
+                                    model.assignLocalEnvKeys(
+                                        candidateIDs: anthropicUnassigned.map(\.id),
+                                        toOrgID: pool.orgID
+                                    )
+                                }
+                            }
+                        } label: {
+                            Label("Rattacher par lot (\(anthropicUnassigned.count))", systemImage: "link.badge.plus")
+                        }
+                        .controlSize(.small)
+                    }
+
                     PillBadge(text: "\(model.state.localEnvKeys.count) clés", color: AIMPalette.healthy)
                 }
                 .padding(.horizontal, 16)
@@ -942,47 +1017,76 @@ struct APIKeysCreditsView: View {
 
                 ForEach(Array(model.state.localEnvKeys.enumerated()), id: \.element.id) { idx, cand in
                     if idx > 0 { Divider().opacity(0.35) }
+                    let matchingPools = compatiblePools(for: cand)
+                    let sameHintSiblings = model.state.localEnvKeys.filter {
+                        !cand.keyHint.isEmpty && $0.keyHint == cand.keyHint && $0.providerFamily == cand.providerFamily
+                    }
+                    let isUnassigned = (cand.assignedOrgID ?? "").isEmpty
+
                     HStack(spacing: 8) {
-                        Text(cand.fileName)
-                            .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-                            .lineLimit(1)
-                            .frame(width: 112, alignment: .leading)
+                        HStack(spacing: 5) {
+                            if isUnassigned {
+                                Circle()
+                                    .fill(AIMPalette.warm)
+                                    .frame(width: 6, height: 6)
+                            }
+                            Text(cand.fileName)
+                                .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                                .lineLimit(1)
+                        }
+                        .frame(width: 132, alignment: .leading)
 
                         PillBadge(
                             text: cand.providerFamily.capitalized,
                             color: AIMPalette.providerFamilyColor(cand.providerFamily)
                         )
-                        .frame(width: 78, alignment: .leading)
+                        .frame(width: 82, alignment: .leading)
 
                         Text(cand.envVar)
                             .font(.system(size: 10.5, design: .monospaced))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
-                            .frame(width: 132, alignment: .leading)
+                            .frame(width: 138, alignment: .leading)
 
-                        Text(cand.keyHint)
-                            .font(.system(size: 10.5, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                            .textSelection(.enabled)
+                        HStack(spacing: 5) {
+                            Text(cand.keyHint)
+                                .font(.system(size: 10.5, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .textSelection(.enabled)
+                            if sameHintSiblings.count > 1 {
+                                Text("×\(sameHintSiblings.count)")
+                                    .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                                    .foregroundStyle(.tertiary)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background(Capsule().fill(Color.primary.opacity(0.07)))
+                                    .help("Même clé détectée dans \(sameHintSiblings.count) fichiers .env")
+                            }
+                        }
 
                         Spacer(minLength: 4)
 
                         Picker("Organisation", selection: Binding(
                             get: { cand.assignedOrgID ?? "" },
                             set: { newVal in
-                                model.assignLocalEnvKey(candidateID: cand.id, toOrgID: newVal.isEmpty ? nil : newVal)
+                                let target: String? = newVal.isEmpty ? nil : newVal
+                                if sameHintSiblings.count > 1 {
+                                    model.assignLocalEnvKeys(candidateIDs: sameHintSiblings.map(\.id), toOrgID: target)
+                                } else {
+                                    model.assignLocalEnvKey(candidateID: cand.id, toOrgID: target)
+                                }
                             }
                         )) {
                             Text("Non associée").tag("")
-                            ForEach(model.state.apiPools) { pool in
-                                Text("\(pool.organizationName)").tag(pool.orgID)
+                            ForEach(matchingPools) { pool in
+                                Text("\(pool.displayName) · \(pool.organizationName)").tag(pool.orgID)
                             }
                         }
                         .labelsHidden()
                         .controlSize(.small)
-                        .frame(width: 178)
+                        .frame(width: 210)
                     }
                     .padding(.horizontal, 16)
                     .padding(.vertical, 8)

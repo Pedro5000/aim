@@ -139,13 +139,15 @@ enum AIMPalette {
         return Color(red: 0.56, green: 0.48, blue: 0.96) // Default purple like Claude Console
     }
 
-    static func label(for health: QuotaHealth) -> String {
+    static func label(for health: QuotaHealth, isExhausted: Bool = false, isEndOfCycle: Bool = false) -> String {
+        if isExhausted { return "Épuisé" }
+        if isEndOfCycle && (health == .warm || health == .critical) { return "Fin de cycle" }
         switch health {
         case .surplus: return "Sous-utilisé"
         case .healthy: return "Confortable"
         case .moderate: return "Dans le rythme"
         case .warm: return "Élevé"
-        case .critical: return "Saturé"
+        case .critical: return "Critique"
         case .silent: return "Sans signal"
         }
     }
@@ -477,18 +479,45 @@ struct AIMSegmentedControl<Option: Hashable & Identifiable>: View {
 /// Crisp CoreGraphics template icon for the macOS menu bar so it renders sharply on Retina displays
 /// in both Dark and Light menu bars without SwiftUI Shape clipping issues.
 enum MenuBarIconRenderer {
-    static let templateImage: NSImage = {
+    static let templateImage: NSImage = makeGaugeImage(remainingFraction: 0.72, urgent: false)
+
+    private static var cache: [Int: NSImage] = [:]
+    private static let lock = NSLock()
+
+    static func image(remainingPercent: Double?, urgent: Bool = false) -> NSImage {
+        guard let remainingPercent, remainingPercent.isFinite else {
+            return urgent ? cachedImage(step: 14, urgent: true) : templateImage
+        }
+        let clamped = min(100, max(0, remainingPercent))
+        let step = Int((clamped / 5.0).rounded()) // 0...20
+        return cachedImage(step: step, urgent: urgent)
+    }
+
+    private static func cachedImage(step: Int, urgent: Bool) -> NSImage {
+        let key = step * 2 + (urgent ? 1 : 0)
+        lock.lock()
+        defer { lock.unlock() }
+        if let existing = cache[key] {
+            return existing
+        }
+        let built = makeGaugeImage(remainingFraction: Double(step) / 20.0, urgent: urgent)
+        cache[key] = built
+        return built
+    }
+
+    private static func makeGaugeImage(remainingFraction: Double, urgent: Bool) -> NSImage {
         let size = NSSize(width: 16, height: 16)
+        let clamped = min(1, max(0, remainingFraction))
         let image = NSImage(size: size, flipped: false) { rect in
             guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
-            let center = CGPoint(x: rect.midX, y: rect.midY)
+            let center = CGPoint(x: rect.midX, y: rect.midY - 0.5)
             let radius: CGFloat = 6.0
 
             ctx.setStrokeColor(NSColor.black.cgColor)
             ctx.setLineWidth(1.55)
             ctx.setLineCap(.round)
 
-            // Precision gauge arc (240° sweep across top)
+            // 240° gauge arc across the top (from ~8 o'clock clockwise to ~4 o'clock)
             ctx.addArc(
                 center: center,
                 radius: radius,
@@ -498,19 +527,33 @@ enum MenuBarIconRenderer {
             )
             ctx.strokePath()
 
-            // Telemetry needle pointing cleanly toward upper-right
+            // Dynamic needle sweeping from 8 o'clock (0% left) through 12 o'clock (50%) to 4 o'clock (100%)
+            let angle = .pi * (1.12 - 1.24 * clamped)
+            let needleLength: CGFloat = 4.65
+            let tip = CGPoint(
+                x: center.x + CGFloat(cos(angle)) * needleLength,
+                y: center.y + CGFloat(sin(angle)) * needleLength
+            )
             ctx.move(to: center)
-            ctx.addLine(to: CGPoint(x: center.x + 3.5, y: center.y + 3.1))
+            ctx.addLine(to: tip)
             ctx.strokePath()
 
-            // Center pivot dot
             ctx.setFillColor(NSColor.black.cgColor)
             ctx.fillEllipse(in: CGRect(x: center.x - 1.35, y: center.y - 1.35, width: 2.7, height: 2.7))
+
+            if urgent {
+                let badgeCenter = CGPoint(x: rect.maxX - 2.4, y: rect.maxY - 2.4)
+                ctx.setBlendMode(.clear)
+                ctx.fillEllipse(in: CGRect(x: badgeCenter.x - 2.3, y: badgeCenter.y - 2.3, width: 4.6, height: 4.6))
+                ctx.setBlendMode(.normal)
+                ctx.setFillColor(NSColor.black.cgColor)
+                ctx.fillEllipse(in: CGRect(x: badgeCenter.x - 1.55, y: badgeCenter.y - 1.55, width: 3.1, height: 3.1))
+            }
             return true
         }
         image.isTemplate = true
         return image
-    }()
+    }
 }
 
 // MARK: - Buttons

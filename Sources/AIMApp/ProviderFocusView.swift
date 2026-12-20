@@ -88,9 +88,11 @@ struct ProviderFocusView: View {
                         .font(.system(size: 24, weight: .bold, design: .rounded))
                         .monospacedDigit()
                     if summary.worstHealth != .silent {
+                        let allExhausted = !summary.accounts.isEmpty && summary.accounts.allSatisfy(\.isExhausted)
                         PillBadge(
-                            text: AIMPalette.label(for: summary.worstHealth),
-                            color: AIMPalette.color(for: summary.worstHealth)
+                            text: AIMPalette.label(for: summary.worstHealth, isExhausted: allExhausted),
+                            color: AIMPalette.color(for: summary.worstHealth),
+                            filled: allExhausted
                         )
                     }
                 }
@@ -218,9 +220,8 @@ struct ProviderFocusView: View {
                         Spacer()
                     }
                     if let next = summary.nextValidity {
-                        Text(AIMFormat.validityCountdown(to: next.date, now: Date()))
+                        LiveValidityCountdownText(targetDate: next.date)
                             .font(.system(size: 22, weight: .bold, design: .rounded))
-                            .monospacedDigit()
                             .foregroundStyle(nextValidityAccent ?? .primary)
                             .lineLimit(1)
                         Text("\(next.title) · \(AIMFormat.shortDate(next.date))")
@@ -301,7 +302,7 @@ struct ProviderFocusView: View {
                 }
             } else {
                 LazyVGrid(
-                    columns: [GridItem(.adaptive(minimum: 350, maximum: 540), spacing: 14, alignment: .top)],
+                    columns: [GridItem(.adaptive(minimum: 310, maximum: 520), spacing: 14, alignment: .top)],
                     alignment: .leading,
                     spacing: 14
                 ) {

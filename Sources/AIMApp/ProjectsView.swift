@@ -2,12 +2,44 @@ import SwiftUI
 import AIMCore
 
 struct ProjectsView: View {
+    @Environment(\.colorScheme) private var colorScheme
     @Bindable var model: AppModel
     @Environment(\.openWindow) private var openWindow
 
+    @State private var searchQuery = ""
+    @State private var selectedRepoFilter: String = ""
+    @State private var editingTask: Suggestion?
+    @State private var pendingDeleteTask: Suggestion?
+    @State private var collapsedCategories: Set<SuggestionCategory> = []
+    @FocusState private var isSearchFocused: Bool
+
+    private var manualItems: [Suggestion] {
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return model.state.suggestions.filter { item in
+            guard item.origin == "manual" else { return false }
+            if !selectedRepoFilter.isEmpty && item.projectPath != selectedRepoFilter { return false }
+            guard !q.isEmpty else { return true }
+            return item.title.lowercased().contains(q)
+                || item.detail.lowercased().contains(q)
+                || (item.projectName?.lowercased().contains(q) ?? false)
+        }
+    }
+
+    private var scannedItems: [Suggestion] {
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return model.state.suggestions.filter { item in
+            guard item.origin != "manual" else { return false }
+            if !selectedRepoFilter.isEmpty && item.projectPath != selectedRepoFilter { return false }
+            guard !q.isEmpty else { return true }
+            return item.title.lowercased().contains(q)
+                || item.detail.lowercased().contains(q)
+                || (item.projectName?.lowercased().contains(q) ?? false)
+        }
+    }
+
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
+            VStack(alignment: .leading, spacing: 18) {
                 autopilotStatusCard
 
                 if !model.state.opportunities.isEmpty {
@@ -18,13 +50,16 @@ struct ProjectsView: View {
 
                 composerCard
 
+                filterBar
+
                 // Manual passive queue first
-                let manualItems = model.state.suggestions.filter { $0.origin == "manual" }
                 if !manualItems.isEmpty {
                     VStack(alignment: .leading, spacing: 10) {
                         SectionTitleRow(title: "File mode passif (tes notes)", trailing: "\(manualItems.count)")
-                        ForEach(manualItems) { item in
-                            suggestionRow(item, isManual: true)
+                        LazyVStack(spacing: 10) {
+                            ForEach(manualItems) { item in
+                                suggestionRow(item, isManual: true)
+                            }
                         }
                     }
                 }
@@ -33,9 +68,9 @@ struct ProjectsView: View {
                     autopilotHistorySection
                 }
 
-                // Scanned project suggestions grouped by category
-                let scannedItems = model.state.suggestions.filter { $0.origin != "manual" }
-                if scannedItems.isEmpty && manualItems.isEmpty {
+                // Scanned project suggestions grouped by collapsible category
+                let allEmpty = model.state.suggestions.isEmpty
+                if allEmpty {
                     SurfaceCard(padding: 24) {
                         VStack(spacing: 8) {
                             Image(systemName: "bolt.badge.clock")
@@ -54,17 +89,134 @@ struct ProjectsView: View {
                     ForEach(SuggestionCategory.allCases, id: \.self) { category in
                         let items = scannedItems.filter { $0.category == category }
                         if !items.isEmpty {
+                            let isExpanded = !collapsedCategories.contains(category)
                             VStack(alignment: .leading, spacing: 10) {
-                                SectionTitleRow(title: "\(category.title) (détectés dans tes dépôts)", trailing: "\(items.count)")
-                                ForEach(items) { item in
-                                    suggestionRow(item, isManual: false)
+                                Button {
+                                    withAnimation(.easeOut(duration: 0.16)) {
+                                        if isExpanded {
+                                            collapsedCategories.insert(category)
+                                        } else {
+                                            collapsedCategories.remove(category)
+                                        }
+                                    }
+                                } label: {
+                                    HStack(spacing: 7) {
+                                        Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                                            .font(.system(size: 10, weight: .bold))
+                                            .foregroundStyle(.secondary)
+                                            .frame(width: 12)
+                                        SectionTitleRow(
+                                            title: "\(category.title) (détectés dans tes dépôts)",
+                                            trailing: "\(items.count)"
+                                        )
+                                    }
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+
+                                if isExpanded {
+                                    LazyVStack(spacing: 10) {
+                                        ForEach(items) { item in
+                                            suggestionRow(item, isManual: false)
+                                        }
+                                    }
                                 }
                             }
+                        }
+                    }
+                } else if !searchQuery.isEmpty || !selectedRepoFilter.isEmpty {
+                    SurfaceCard(padding: 20) {
+                        HStack {
+                            Text("Aucune tâche ne correspond à ce filtre.")
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button("Réinitialiser le filtre") {
+                                searchQuery = ""
+                                selectedRepoFilter = ""
+                            }
+                            .buttonStyle(.aimGhost)
+                            .controlSize(.small)
                         }
                     }
                 }
             }
             .padding(20)
+        }
+        .onChange(of: model.searchFocusTrigger) {
+            isSearchFocused = true
+        }
+        .sheet(item: $editingTask) { item in
+            TaskEditorSheet(model: model, suggestion: item)
+        }
+        .confirmationDialog(
+            "Supprimer la tâche « \(pendingDeleteTask?.title ?? "") » ?",
+            isPresented: Binding(
+                get: { pendingDeleteTask != nil },
+                set: { if !$0 { pendingDeleteTask = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("Supprimer", role: .destructive) {
+                if let item = pendingDeleteTask {
+                    model.deleteTask(item.id)
+                }
+                pendingDeleteTask = nil
+            }
+            Button("Annuler", role: .cancel) {
+                pendingDeleteTask = nil
+            }
+        }
+    }
+
+    private var filterBar: some View {
+        let t = AIMSurfaceTokens.resolve(colorScheme)
+        let dismissedCount = model.state.settings.dismissedSuggestionIDs.count
+        return HStack(spacing: 10) {
+            HStack(spacing: 7) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                TextField("Filtrer notes & suggestions scannées… (⌘F)", text: $searchQuery)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12))
+                    .focused($isSearchFocused)
+                if !searchQuery.isEmpty {
+                    Button { searchQuery = "" } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6.5)
+            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(t.inset))
+            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(t.hairline, lineWidth: 1))
+            .frame(maxWidth: 320)
+
+            if !model.state.discoveredProjects.isEmpty {
+                Picker("Dépôt", selection: $selectedRepoFilter) {
+                    Text("Tous les dépôts (\(model.state.discoveredProjects.count))").tag("")
+                    ForEach(model.state.discoveredProjects) { proj in
+                        Text(proj.name).tag(proj.path)
+                    }
+                }
+                .labelsHidden()
+                .controlSize(.small)
+                .frame(maxWidth: 210)
+            }
+
+            Spacer()
+
+            if dismissedCount > 0 {
+                Button("\(dismissedCount) ignorée\(dismissedCount > 1 ? "s" : "") · Réafficher") {
+                    model.restoreDismissedSuggestions()
+                }
+                .buttonStyle(.aimGhost)
+                .controlSize(.small)
+            }
         }
     }
 
@@ -102,8 +254,12 @@ struct ProjectsView: View {
                 Spacer(minLength: 8)
 
                 Button {
+                    NSApp.unhide(nil)
                     openWindow(id: "settings")
-                    NSApp.activate(ignoringOtherApps: true)
+                    DispatchQueue.main.async {
+                        DockVisibilityCoordinator.shared.evaluate()
+                        NSApp.activate(ignoringOtherApps: true)
+                    }
                 } label: {
                     Image(systemName: "slider.horizontal.3")
                 }
@@ -177,21 +333,21 @@ struct ProjectsView: View {
                         .buttonStyle(.aimProminent)
                         .disabled(model.draftTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
-                    Button("Lancer…") { model.prepareFreeformLaunch() }
+                    Button("Session libre…") { model.prepareFreeformLaunch() }
                         .buttonStyle(.aimGhost)
                 }
 
                 TextField("Précision ou consigne pour l'agent (facultatif)", text: $model.draftDetail)
                     .textFieldStyle(.roundedBorder)
 
-                HStack(spacing: 10) {
+                HStack(spacing: 12) {
                     Picker("Projet", selection: $model.draftProjectPath) {
                         Text("Projet libre").tag(String?.none)
                         ForEach(model.state.discoveredProjects) { proj in
                             Text(proj.name).tag(Optional(proj.path))
                         }
                     }
-                    .frame(maxWidth: 185)
+                    .frame(maxWidth: 195)
 
                     Picker("Affinité", selection: $model.draftAffinity) {
                         ForEach(AccountAffinity.allCases, id: \.self) { a in
@@ -205,7 +361,7 @@ struct ProjectsView: View {
                             Text(p.label).tag(p)
                         }
                     }
-                    .frame(maxWidth: 120)
+                    .frame(maxWidth: 125)
 
                     Picker("Effort", selection: $model.draftEffort) {
                         ForEach(Effort.allCases, id: \.self) { e in
@@ -213,6 +369,8 @@ struct ProjectsView: View {
                         }
                     }
                     .frame(maxWidth: 145)
+
+                    Spacer(minLength: 4)
 
                     Toggle("Passif", isOn: $model.draftIsPassive)
                         .toggleStyle(.checkbox)
@@ -249,13 +407,16 @@ struct ProjectsView: View {
                         Text(item.title)
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(.primary)
+                        if let projName = item.projectName, isManual {
+                            PillBadge(text: projName, color: AIMPalette.consoleBlue)
+                        }
                         if item.priority == .high {
                             PillBadge(text: "Prioritaire", color: AIMPalette.warm)
                         }
                         if item.autoLaunch {
                             PillBadge(text: "Auto", color: AIMPalette.surplus, filled: true)
                         }
-                        if item.isPassive {
+                        if item.isPassive && !isManual {
                             PillBadge(text: "Mode passif", color: AIMPalette.surplus)
                         }
                         if item.affinity != .auto {
@@ -280,7 +441,7 @@ struct ProjectsView: View {
 
                 Spacer(minLength: 8)
 
-                HStack(spacing: 6) {
+                HStack(spacing: 5) {
                     if isManual {
                         Button {
                             model.toggleTaskAutoLaunch(id: item.id, enabled: !item.autoLaunch)
@@ -304,9 +465,27 @@ struct ProjectsView: View {
                             .help("Tester l'auto-pilote maintenant (ouvre l'onglet iTerm2 Hotkey et envoie le prompt)")
                         }
 
+                        Button {
+                            editingTask = item
+                        } label: {
+                            Image(systemName: "pencil")
+                        }
+                        .buttonStyle(.aimGhost)
+                        .controlSize(.small)
+                        .help("Modifier cette tâche")
+
                         Button("Fait") { model.markDone(item.id) }
                             .buttonStyle(.aimGhost)
                             .controlSize(.small)
+
+                        Button {
+                            pendingDeleteTask = item
+                        } label: {
+                            Image(systemName: "trash")
+                        }
+                        .buttonStyle(.aimGhost)
+                        .controlSize(.small)
+                        .help("Supprimer cette tâche")
                     } else {
                         Button {
                             model.promoteSuggestionToPassive(item)
@@ -316,6 +495,15 @@ struct ProjectsView: View {
                         .buttonStyle(.aimGhost)
                         .controlSize(.small)
                         .help("Épingler en file mode passif prioritaire")
+
+                        Button {
+                            model.dismissSuggestion(item.id)
+                        } label: {
+                            Image(systemName: "eye.slash")
+                        }
+                        .buttonStyle(.aimGhost)
+                        .controlSize(.small)
+                        .help("Ignorer cette suggestion scannée")
                     }
 
                     Button("Lancer…") {
@@ -329,7 +517,131 @@ struct ProjectsView: View {
     }
 }
 
+private struct TaskEditorSheet: View {
+    var model: AppModel
+    var suggestion: Suggestion
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var title: String = ""
+    @State private var detail: String = ""
+    @State private var category: SuggestionCategory = .improvements
+    @State private var projectPath: String? = nil
+    @State private var effort: Effort = .medium
+    @State private var priority: TaskPriority = .normal
+    @State private var affinity: AccountAffinity = .auto
+    @State private var isPassive: Bool = true
+    @State private var autoLaunch: Bool = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Modifier la tâche passive")
+                .font(.system(size: 16, weight: .semibold))
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Titre").font(.system(size: 11)).foregroundStyle(.secondary)
+                TextField("Titre de la tâche", text: $title)
+                    .textFieldStyle(.roundedBorder)
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Consignes / détails pour l'agent").font(.system(size: 11)).foregroundStyle(.secondary)
+                TextEditor(text: $detail)
+                    .font(.system(size: 12))
+                    .frame(height: 90)
+                    .padding(5)
+                    .background(RoundedRectangle(cornerRadius: 7).fill(Color(nsColor: .textBackgroundColor)))
+                    .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Color(nsColor: .separatorColor), lineWidth: 1))
+            }
+
+            HStack(spacing: 12) {
+                Picker("Projet", selection: $projectPath) {
+                    Text("Projet libre").tag(String?.none)
+                    ForEach(model.state.discoveredProjects) { proj in
+                        Text(proj.name).tag(Optional(proj.path))
+                    }
+                }
+                Picker("Catégorie", selection: $category) {
+                    ForEach(SuggestionCategory.allCases, id: \.self) { c in
+                        Text(c.title).tag(c)
+                    }
+                }
+            }
+            .controlSize(.small)
+
+            HStack(spacing: 12) {
+                Picker("Affinité", selection: $affinity) {
+                    ForEach(AccountAffinity.allCases, id: \.self) { a in
+                        Text(a.label).tag(a)
+                    }
+                }
+                Picker("Priorité", selection: $priority) {
+                    ForEach(TaskPriority.allCases, id: \.self) { p in
+                        Text(p.label).tag(p)
+                    }
+                }
+                Picker("Effort", selection: $effort) {
+                    ForEach(Effort.allCases, id: \.self) { e in
+                        Text(e.label).tag(e)
+                    }
+                }
+            }
+            .controlSize(.small)
+
+            HStack(spacing: 16) {
+                Toggle("Mode passif", isOn: $isPassive)
+                Toggle("Autoriser l'auto-pilote (onglet iTerm2 Hotkey)", isOn: Binding(
+                    get: { autoLaunch },
+                    set: { v in
+                        autoLaunch = v
+                        if v { isPassive = true }
+                    }
+                ))
+            }
+            .controlSize(.small)
+
+            HStack {
+                Button("Annuler") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Spacer()
+                Button("Enregistrer") {
+                    model.updateTask(
+                        id: suggestion.id,
+                        title: title,
+                        details: detail,
+                        category: category,
+                        projectPath: projectPath,
+                        effort: effort,
+                        isPassive: isPassive,
+                        autoLaunch: autoLaunch,
+                        priority: priority,
+                        affinity: affinity
+                    )
+                    dismiss()
+                }
+                .buttonStyle(.aimProminent)
+                .keyboardShortcut(.defaultAction)
+                .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(20)
+        .frame(width: 520)
+        .preferredColorScheme(model.state.settings.appearance.colorScheme)
+        .onAppear {
+            title = suggestion.title
+            detail = suggestion.detail == "Notée pour le mode passif." ? "" : suggestion.detail
+            category = suggestion.category
+            projectPath = suggestion.projectPath
+            effort = suggestion.effort
+            priority = suggestion.priority
+            affinity = suggestion.affinity
+            isPassive = suggestion.isPassive
+            autoLaunch = suggestion.autoLaunch
+        }
+    }
+}
+
 struct LaunchSheetView: View {
+    @Environment(\.colorScheme) private var colorScheme
     var model: AppModel
     @State var draft: LaunchDraft
 
@@ -339,6 +651,7 @@ struct LaunchSheetView: View {
     }
 
     var body: some View {
+        let t = AIMSurfaceTokens.resolve(colorScheme)
         let selectedAccount = model.state.allAccounts.first(where: { $0.accountID == draft.accountID })
         let targetHint = selectedAccount?.launchCLI != nil
             ? "Le brief est copié dans le presse-papiers et le terminal s'ouvre avec le bon profil."
@@ -381,15 +694,16 @@ struct LaunchSheetView: View {
 
             TextEditor(text: $draft.prompt)
                 .font(.system(size: 12, design: .monospaced))
+                .scrollContentBackground(.hidden)
                 .frame(minHeight: 190)
-                .padding(6)
+                .padding(8)
                 .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(Color(nsColor: .textBackgroundColor))
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(t.inset)
                 )
                 .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(Color(nsColor: .separatorColor), lineWidth: 1)
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .strokeBorder(t.hairline, lineWidth: 1)
                 )
 
             if !draft.summary.isEmpty {
@@ -400,6 +714,7 @@ struct LaunchSheetView: View {
 
             HStack {
                 Button("Annuler") { model.launchDraft = nil }
+                    .buttonStyle(.aimGhost)
                     .keyboardShortcut(.cancelAction)
                 Spacer()
                 Button("Copier & Lancer") {
@@ -410,6 +725,8 @@ struct LaunchSheetView: View {
             }
         }
         .padding(20)
-        .frame(width: 560, height: 430)
+        .frame(width: 560, height: 436)
+        .background(t.canvas)
+        .preferredColorScheme(model.state.settings.appearance.colorScheme)
     }
 }

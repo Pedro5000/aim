@@ -25,9 +25,25 @@ struct PrecisionQuotaBar: View, Animatable {
             ctx.fill(trackPath, with: .color(t.trackBg))
 
             let clampedUsed = min(1, max(0, usedFraction))
+            let fillEndX = clampedUsed > 0.004 ? min(w, max(barHeight, w * clampedUsed)) : 0
+
+            // Highlight exploitable surplus gap between current usage and elapsed cycle time
+            if let elapsedFraction {
+                let clampedElapsed = min(0.985, max(0.015, elapsedFraction))
+                let tickX = (w * clampedElapsed).rounded()
+                if tickX > fillEndX + 3 {
+                    let gapStart = max(0, fillEndX - (fillEndX > 0 ? radius * 0.5 : 0))
+                    let gapRect = CGRect(x: gapStart, y: trackY, width: tickX - gapStart, height: barHeight)
+                    let gapPath = Path(roundedRect: gapRect, cornerRadius: fillEndX > 0 ? 1.5 : radius)
+                    ctx.fill(
+                        gapPath,
+                        with: .color(AIMPalette.surplus.opacity(colorScheme == .dark ? 0.25 : 0.20))
+                    )
+                }
+            }
+
             if clampedUsed > 0.004 {
-                let fillWidth = max(barHeight, w * clampedUsed)
-                let fillRect = CGRect(x: 0, y: trackY, width: min(w, fillWidth), height: barHeight)
+                let fillRect = CGRect(x: 0, y: trackY, width: fillEndX, height: barHeight)
                 let fillPath = Path(roundedRect: fillRect, cornerRadius: radius)
                 if colorScheme == .dark {
                     var glow = ctx
@@ -90,6 +106,24 @@ struct LiveCountdownText: View {
     }
 }
 
+struct LiveValidityCountdownText: View {
+    var targetDate: Date
+    var showShortDate: Bool = false
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 60)) { context in
+            let countdown = AIMFormat.validityCountdown(to: targetDate, now: context.date)
+            if showShortDate {
+                Text("\(AIMFormat.shortDate(targetDate)) · \(countdown)")
+                    .monospacedDigit()
+            } else {
+                Text(countdown)
+                    .monospacedDigit()
+            }
+        }
+    }
+}
+
 struct QuotaWindowRow: View {
     var window: WindowMetrics
     var compact: Bool = false
@@ -108,10 +142,14 @@ struct QuotaWindowRow: View {
 
                 if window.isBlockedByParent {
                     PillBadge(text: window.blockedReason ?? "Bloqué", color: .secondary)
+                } else if !compact, window.isExhausted {
+                    PillBadge(text: "Épuisé", color: AIMPalette.critical, filled: true)
                 } else if !compact, window.isUnderUsed, let surplus = window.surplusPercent {
                     PillBadge(text: "+\(Int(surplus.rounded())) %", color: AIMPalette.surplus)
+                } else if !compact, window.isEndOfCycleOnPace {
+                    PillBadge(text: "Fin de cycle", color: AIMPalette.warm)
                 } else if !compact, window.health == .critical {
-                    PillBadge(text: "Saturé", color: AIMPalette.critical)
+                    PillBadge(text: "Critique", color: AIMPalette.critical)
                 } else if !compact, window.isExpired {
                     PillBadge(text: "Échu", color: .secondary)
                 }
@@ -130,26 +168,26 @@ struct QuotaWindowRow: View {
                 )
                 .opacity(window.isBlockedByParent ? 0.55 : 1)
                 .animation(.spring(response: 0.6, dampingFraction: 0.86), value: used)
+                .help(barTooltip)
             }
 
             if !compact {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     if let line = secondaryCaption {
                         Text(line)
-                            .font(.system(size: 10.5))
+                            .font(.system(size: 11))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                             .truncationMode(.tail)
                     }
                     Spacer(minLength: 4)
                     if let validUntil = window.validUntil, window.kind == .trial || window.kind == .monthly {
-                        Text("\(AIMFormat.shortDate(validUntil)) · \(AIMFormat.validityCountdown(to: validUntil, now: Date()))")
-                            .font(.system(size: 10.5, weight: .medium))
-                            .monospacedDigit()
+                        LiveValidityCountdownText(targetDate: validUntil, showShortDate: true)
+                            .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(validityColor(validUntil))
                     } else if let resetsAt = window.resetsAt {
                         LiveCountdownText(resetsAt: resetsAt, prefix: "Reset ")
-                            .font(.system(size: 10.5))
+                            .font(.system(size: 11))
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -203,6 +241,23 @@ struct QuotaWindowRow: View {
         if secs <= 48 * 3600 { return AIMPalette.critical }
         if secs <= 5 * 86_400 { return AIMPalette.warm }
         return .secondary
+    }
+
+    private var barTooltip: String {
+        var parts: [String] = []
+        if let used = window.usedPercent {
+            parts.append("Consommé : \(AIMFormat.percent(used))")
+        }
+        if let rem = window.remainingPercent {
+            parts.append("Restant : \(AIMFormat.percent(rem))")
+        }
+        if let elapsed = window.elapsedPercent, !window.isExpired, window.kind != .trial {
+            parts.append("Temps écoulé (repère blanc) : \(AIMFormat.percent(elapsed))")
+        }
+        if let surplus = window.surplusPercent, surplus >= 1, !window.isBlockedByParent {
+            parts.append("Marge exploitable (zone verte) : +\(Int(surplus.rounded())) pts")
+        }
+        return parts.joined(separator: " · ")
     }
 
     private var accessibilityText: String {

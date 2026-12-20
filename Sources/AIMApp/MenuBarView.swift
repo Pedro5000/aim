@@ -5,9 +5,31 @@ import AIMCore
 struct MenuBarLabelView: View {
     var model: AppModel
 
+    private var urgentOpportunity: PassiveOpportunity? {
+        model.state.opportunities.first(where: { $0.urgency == .high })
+    }
+
+    private var pinnedAccount: AccountReport? {
+        let targetID = model.state.settings.pinnedMenuBarAccountID ?? "claude"
+        return model.state.activeAccounts.first(where: { $0.accountID == targetID })
+            ?? model.state.activeAccounts.first(where: { $0.launchCLI != nil && $0.launchCLI != "zsh" })
+            ?? model.state.activeAccounts.first
+    }
+
+    private var needleRemainingPercent: Double? {
+        guard let acc = pinnedAccount else { return nil }
+        let win = acc.windows.first(where: { $0.kind == .weekly && $0.hasSignal })
+            ?? acc.headline
+            ?? acc.windows.first(where: \.hasSignal)
+        return win?.remainingPercent
+    }
+
     var body: some View {
         HStack(spacing: 4) {
-            Image(nsImage: MenuBarIconRenderer.templateImage)
+            Image(nsImage: MenuBarIconRenderer.image(
+                remainingPercent: needleRemainingPercent,
+                urgent: urgentOpportunity != nil
+            ))
             if let badge = shortBadge {
                 Text(badge)
                     .font(.system(size: 11, weight: .semibold, design: .rounded))
@@ -18,13 +40,54 @@ struct MenuBarLabelView: View {
     }
 
     private var shortBadge: String? {
-        if let opp = model.state.opportunities.first, opp.urgency == .high {
-            return "★"
+        switch model.state.settings.menuBarBadgeMode {
+        case .iconOnly:
+            return nil
+
+        case .alertsOnly:
+            guard let opp = urgentOpportunity else { return nil }
+            if let dl = opp.deadline {
+                return "⚡\(compactBadgeCountdown(to: dl))"
+            }
+            return "⚡"
+
+        case .pinnedAccount:
+            if let opp = urgentOpportunity, let dl = opp.deadline, dl.timeIntervalSinceNow <= 6 * 3600 {
+                return "⚡\(compactBadgeCountdown(to: dl))"
+            }
+            if let pct = needleRemainingPercent {
+                return "\(Int(pct.rounded()))%"
+            }
+            return nil
+
+        case .cliSurplus:
+            if let opp = urgentOpportunity {
+                if let dl = opp.deadline {
+                    return "⚡\(compactBadgeCountdown(to: dl))"
+                }
+                return "⚡"
+            }
+            let cliRank = model.state.ranking.first { rank in
+                guard rank.isUnderUsed else { return false }
+                guard let id = rank.accountIDs.first,
+                      let acc = model.state.activeAccounts.first(where: { $0.accountID == id }),
+                      let cli = acc.launchCLI else { return false }
+                return cli != "zsh"
+            }
+            if let cliRank {
+                return "+\(Int(cliRank.surplusPercent.rounded()))%"
+            }
+            return nil
         }
-        if let top = model.state.ranking.first, top.isUnderUsed {
-            return "+\(Int(top.surplusPercent.rounded()))%"
-        }
-        return nil
+    }
+
+    private func compactBadgeCountdown(to date: Date) -> String {
+        let secs = date.timeIntervalSinceNow
+        if secs <= 0 { return "0m" }
+        let hours = Int(secs / 3600)
+        if hours >= 24 { return "\(Int(ceil(secs / 86_400)))j" }
+        if hours >= 1 { return "\(hours)h" }
+        return "\(max(1, Int(secs / 60)))m"
     }
 }
 
@@ -89,13 +152,13 @@ struct MenuBarPopoverView: View {
                     passiveTabContent(tokens: t)
                 }
             }
-            .frame(height: 482)
+            .frame(height: 484)
 
             Rectangle().fill(t.hairline).frame(height: 1)
 
             popoverFooter(tokens: t)
         }
-        .frame(width: 396)
+        .frame(width: 420)
         .background(
             ZStack(alignment: .top) {
                 t.canvas
@@ -248,13 +311,17 @@ struct MenuBarPopoverView: View {
     private func syntheticQuotaRow(_ account: AccountReport, tokens t: AIMSurfaceTokens) -> some View {
         let primary = primaryWindow(for: account)
         let tint: Color = {
+            if account.isExhausted { return AIMPalette.critical }
             if let primary { return AIMPalette.color(for: primary.health) }
             return AIMPalette.color(for: account.worstHealth)
         }()
+        let hasBurnWarning = account.rolling?.exhaustionLabel != nil
         let subtitle = compactSubtitle(for: account, primary: primary)
         let isHovered = hoveredRowID == account.id
+        let isPinned = model.state.settings.menuBarBadgeMode == .pinnedAccount
+            && model.state.settings.pinnedMenuBarAccountID == account.accountID
 
-        return HStack(spacing: 9) {
+        return HStack(spacing: 8) {
             // 1. Status dot + Name (+ subtle micro-detail)
             HStack(spacing: 7) {
                 Circle()
@@ -263,20 +330,27 @@ struct MenuBarPopoverView: View {
                     .shadow(color: tint.opacity(0.55), radius: 2.5)
 
                 VStack(alignment: .leading, spacing: 0.5) {
-                    Text(shortDisplayName(for: account))
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
+                    HStack(spacing: 4) {
+                        Text(shortDisplayName(for: account))
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        if isPinned {
+                            Image(systemName: "pin.fill")
+                                .font(.system(size: 8))
+                                .foregroundStyle(AIMPalette.consoleBlue)
+                        }
+                    }
                     if let subtitle {
                         Text(subtitle)
-                            .font(.system(size: 9.5))
-                            .foregroundStyle(.secondary)
+                            .font(.system(size: 9.5, weight: hasBurnWarning ? .medium : .regular))
+                            .foregroundStyle(hasBurnWarning ? AIMPalette.warm : .secondary)
                             .monospacedDigit()
                             .lineLimit(1)
                     }
                 }
             }
-            .frame(width: 136, alignment: .leading)
+            .frame(width: 158, alignment: .leading)
 
             // 2. Vertically aligned precision gauge
             if let used = primary?.usedPercent {
@@ -292,47 +366,126 @@ struct MenuBarPopoverView: View {
                 Spacer(minLength: 10)
             }
 
-            // 3. Crisp right-aligned % + compact countdown
-            VStack(alignment: .trailing, spacing: 0.5) {
-                if let rem = primary?.remainingPercent {
-                    Text(AIMFormat.percent(rem))
-                        .font(.system(size: 11.5, weight: .bold, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(
-                            primary?.health == .critical
-                                ? AIMPalette.critical
-                                : (primary?.isUnderUsed == true ? AIMPalette.surplus : Color.primary)
-                        )
-                } else if let bal = primary?.balanceText {
-                    Text(bal)
-                        .font(.system(size: 10.5, weight: .semibold, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                } else {
-                    Text("—")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.tertiary)
+            // 3. Hover quick-launch OR crisp right-aligned % + live countdown
+            HStack(spacing: 5) {
+                if isHovered {
+                    Button {
+                        closePopover()
+                        model.launchDirectly(accountID: account.accountID)
+                    } label: {
+                        Image(systemName: account.launchURL != nil ? "arrow.up.right" : "play.fill")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 20, height: 20)
+                            .background(
+                                RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+                                    .fill(AIMPalette.providerColor(for: account.provider))
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .help(account.launchURL != nil ? "Ouvrir \(account.displayName)" : "Lancer \(account.displayName) dans le terminal")
                 }
 
-                if let resetsAt = primary?.resetsAt {
-                    Text(ultraCompactCountdown(to: resetsAt, now: Date()))
-                        .font(.system(size: 9))
-                        .monospacedDigit()
-                        .foregroundStyle(.tertiary)
-                        .lineLimit(1)
+                VStack(alignment: .trailing, spacing: 0.5) {
+                    if let rem = primary?.remainingPercent {
+                        Text(primary?.isExhausted == true ? "Épuisé" : AIMFormat.percent(rem))
+                            .font(.system(size: primary?.isExhausted == true ? 10.5 : 11.5, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(
+                                (primary?.isExhausted == true || primary?.health == .critical)
+                                    ? AIMPalette.critical
+                                    : (primary?.isUnderUsed == true ? AIMPalette.surplus : Color.primary)
+                            )
+                    } else if let bal = primary?.balanceText {
+                        Text(bal)
+                            .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                    } else {
+                        Text("—")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.tertiary)
+                    }
+
+                    if let resetsAt = primary?.resetsAt {
+                        TimelineView(.periodic(from: .now, by: 60)) { context in
+                            Text(ultraCompactCountdown(to: resetsAt, now: context.date))
+                                .font(.system(size: 9))
+                                .monospacedDigit()
+                                .foregroundStyle(.tertiary)
+                                .lineLimit(1)
+                        }
+                    }
                 }
             }
-            .frame(width: 58, alignment: .trailing)
+            .frame(width: isHovered ? 78 : 58, alignment: .trailing)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 5.5)
-        .background(isHovered ? Color.primary.opacity(0.045) : Color.clear)
+        .background(isHovered ? Color.primary.opacity(0.055) : Color.clear)
         .contentShape(Rectangle())
         .onHover { hovering in
             hoveredRowID = hovering ? account.id : (hoveredRowID == account.id ? nil : hoveredRowID)
         }
-        .onTapGesture { openDashboard() }
+        .onTapGesture {
+            openDashboard(selecting: .provider(account.provider.family))
+        }
+        .contextMenu {
+            Button {
+                closePopover()
+                model.launchDirectly(accountID: account.accountID)
+            } label: {
+                Label(
+                    account.launchURL != nil ? "Ouvrir \(account.displayName)" : "Lancer \(account.displayName)",
+                    systemImage: account.launchURL != nil ? "safari" : "terminal"
+                )
+            }
+
+            if account.provider == .claudeProfile {
+                Button {
+                    closePopover()
+                    model.openClaudeDuet(for: account)
+                } label: {
+                    Label("Ouvrir Claude Duet", systemImage: "sparkles")
+                }
+            }
+
+            Button {
+                openDashboard(selecting: .provider(account.provider.family))
+            } label: {
+                Label("Focus \(account.provider.family.displayName)", systemImage: "scope")
+            }
+
+            if let target = model.editTarget(for: account) {
+                Button {
+                    model.quickEditTarget = target
+                    openDashboard(selecting: .provider(account.provider.family))
+                } label: {
+                    Label("Modifier crédits & validité…", systemImage: "pencil")
+                }
+            }
+
+            Divider()
+
+            if isPinned {
+                Button {
+                    model.mutate { $0.menuBarBadgeMode = .cliSurplus }
+                } label: {
+                    Label("Désépingler de la barre des menus", systemImage: "pin.slash")
+                }
+            } else {
+                Button {
+                    let id = account.accountID
+                    model.mutate {
+                        $0.menuBarBadgeMode = .pinnedAccount
+                        $0.pinnedMenuBarAccountID = id
+                    }
+                } label: {
+                    Label("Afficher ce % dans la barre des menus", systemImage: "pin")
+                }
+            }
+        }
     }
 
     private func primaryWindow(for account: AccountReport) -> WindowMetrics? {
@@ -359,6 +512,10 @@ struct MenuBarPopoverView: View {
 
     private func compactSubtitle(for account: AccountReport, primary: WindowMetrics?) -> String? {
         var parts: [String] = []
+        // Put burn-rate ETA first so urgent saturation forecasts never get truncated
+        if let burn = account.rolling?.exhaustionLabel {
+            parts.append("🔥 \(burn)")
+        }
         if account.provider == .claudeProfile {
             if let fable = account.windows.first(where: { $0.kind == .scopedWeekly && $0.hasSignal && !$0.isBlockedByParent }),
                let rem = fable.remainingPercent {
@@ -375,9 +532,7 @@ struct MenuBarPopoverView: View {
             parts.append(credits.replacingOccurrences(of: " crédits", with: " cr."))
         }
 
-        if let burn = account.rolling?.exhaustionLabel {
-            parts.append(burn)
-        } else if parts.isEmpty, account.isUnderUsed, let surplus = account.surplusPercent, surplus >= 15 {
+        if parts.isEmpty, account.isUnderUsed, let surplus = account.surplusPercent, surplus >= 15 {
             parts.append("+\(Int(surplus.rounded())) % marge")
         }
 
@@ -452,6 +607,31 @@ struct MenuBarPopoverView: View {
                 .padding(.vertical, 7)
                 .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(AIMPalette.surplus.opacity(0.09)))
                 .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(AIMPalette.surplus.opacity(0.24), lineWidth: 1))
+
+                let unassignedCount = model.state.localEnvKeys.filter { ($0.assignedOrgID ?? "").isEmpty }.count
+                if unassignedCount > 0 {
+                    Button {
+                        openDashboard(selecting: .tab(.apiKeys))
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "folder.badge.questionmark")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(AIMPalette.warm)
+                            Text("\(unassignedCount) clé\(unassignedCount > 1 ? "s" : "") .env locale\(unassignedCount > 1 ? "s" : "") à rattacher")
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundStyle(.primary)
+                            Spacer()
+                            Text("Associer →")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(AIMPalette.warm)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(AIMPalette.warm.opacity(0.10)))
+                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(AIMPalette.warm.opacity(0.24), lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                }
 
                 if !model.state.promotionalPools.isEmpty {
                     VStack(alignment: .leading, spacing: 4) {
@@ -555,9 +735,8 @@ struct MenuBarPopoverView: View {
                         .monospacedDigit()
                 }
                 if let exp = promo?.expiresAt {
-                    Text(AIMFormat.validityCountdown(to: exp, now: Date()))
+                    LiveValidityCountdownText(targetDate: exp)
                         .font(.system(size: 9, weight: .semibold, design: .rounded))
-                        .monospacedDigit()
                         .foregroundStyle(exp.timeIntervalSinceNow <= 7 * 86_400 ? AIMPalette.warm : .secondary)
                 }
             }
@@ -565,7 +744,7 @@ struct MenuBarPopoverView: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 7.5)
         .contentShape(Rectangle())
-        .onTapGesture { openDashboard() }
+        .onTapGesture { openDashboard(selecting: .tab(.apiKeys)) }
     }
 
     private func compactPaidPoolRow(_ pool: APICreditPoolReport, tokens t: AIMSurfaceTokens) -> some View {
@@ -603,15 +782,16 @@ struct MenuBarPopoverView: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
         .contentShape(Rectangle())
-        .onTapGesture { openDashboard() }
+        .onTapGesture { openDashboard(selecting: .tab(.apiKeys)) }
     }
 
     // MARK: - Tab 3: Mode Passif
 
     private func passiveTabContent(tokens t: AIMSurfaceTokens) -> some View {
-        VStack(spacing: 0) {
+        let manualTasks = model.state.suggestions.filter { $0.origin == "manual" }
+        return VStack(spacing: 0) {
             if model.state.settings.autopilot.enabled {
-                let armed = model.state.suggestions.filter { $0.origin == "manual" && $0.autoLaunch }.count
+                let armed = manualTasks.filter(\.autoLaunch).count
                 HStack(spacing: 6) {
                     Image(systemName: "bolt.circle.fill")
                         .font(.system(size: 11))
@@ -628,73 +808,190 @@ struct MenuBarPopoverView: View {
             }
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 6.5) {
-                    if model.state.opportunities.isEmpty {
+                VStack(alignment: .leading, spacing: 10) {
+                    if model.state.opportunities.isEmpty && manualTasks.isEmpty {
                         VStack(spacing: 8) {
                             Image(systemName: "bolt.badge.clock")
                                 .font(.system(size: 22))
                                 .foregroundStyle(.tertiary)
-                            Text("Aucun créneau urgent")
+                            Text("Aucun créneau ni tâche en file")
                                 .font(.system(size: 12, weight: .semibold))
-                            Text("Note ci-dessous un projet à faire avancer en mode passif.")
+                            Text("Note ci-dessous un projet à faire avancer : il apparaîtra ici et sera proposé dès qu'un quota approche son reset.")
                                 .font(.system(size: 11))
                                 .foregroundStyle(.secondary)
                                 .multilineTextAlignment(.center)
                         }
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 48)
+                        .padding(.vertical, 44)
                         .padding(.horizontal, 18)
                     } else {
-                        VStack(spacing: 0) {
-                            ForEach(Array(model.state.opportunities.prefix(6).enumerated()), id: \.element.id) { idx, opp in
-                                if idx > 0 {
-                                    Rectangle().fill(t.hairline).frame(height: 1)
-                                }
-                                let color: Color = opp.urgency == .high ? AIMPalette.warm : AIMPalette.surplus
-                                HStack(spacing: 9) {
-                                    Circle()
-                                        .fill(color)
-                                        .frame(width: 6, height: 6)
+                        if !model.state.opportunities.isEmpty {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("CRÉNEAUX À EXPLOITER")
+                                    .font(.system(size: 9, weight: .bold))
+                                    .foregroundStyle(.tertiary)
+                                    .tracking(0.9)
+                                    .padding(.horizontal, 4)
 
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        HStack(spacing: 5) {
-                                            Text(opp.accountName)
-                                                .font(.system(size: 11.5, weight: .semibold))
-                                                .lineLimit(1)
-                                            if let dl = opp.deadline {
-                                                Text(ultraCompactCountdown(to: dl, now: Date()))
-                                                    .font(.system(size: 9.5, weight: .semibold, design: .rounded))
-                                                    .monospacedDigit()
-                                                    .foregroundStyle(color)
+                                VStack(spacing: 0) {
+                                    ForEach(Array(model.state.opportunities.prefix(5).enumerated()), id: \.element.id) { idx, opp in
+                                        if idx > 0 {
+                                            Rectangle().fill(t.hairline).frame(height: 1)
+                                        }
+                                        let color: Color = opp.urgency == .high ? AIMPalette.warm : AIMPalette.surplus
+                                        HStack(spacing: 9) {
+                                            Circle()
+                                                .fill(color)
+                                                .frame(width: 6, height: 6)
+
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                HStack(spacing: 5) {
+                                                    Text(opp.accountName)
+                                                        .font(.system(size: 11.5, weight: .semibold))
+                                                        .lineLimit(1)
+                                                    if let dl = opp.deadline {
+                                                        TimelineView(.periodic(from: .now, by: 60)) { context in
+                                                            Text(ultraCompactCountdown(to: dl, now: context.date))
+                                                                .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                                                                .monospacedDigit()
+                                                                .foregroundStyle(color)
+                                                        }
+                                                    }
+                                                }
+                                                Text(opp.suggestion?.title ?? opp.headline)
+                                                    .font(.system(size: 10.5))
+                                                    .foregroundStyle(.secondary)
+                                                    .lineLimit(1)
                                             }
-                                        }
-                                        Text(opp.suggestion?.title ?? opp.headline)
-                                            .font(.system(size: 10.5))
-                                            .foregroundStyle(.secondary)
-                                            .lineLimit(1)
-                                    }
 
-                                    Spacer(minLength: 4)
+                                            Spacer(minLength: 4)
 
-                                    Button("Lancer") {
-                                        if opp.suggestion != nil {
-                                            model.prepareLaunch(suggestion: opp.suggestion, accountID: opp.accountID)
-                                            openDashboard()
-                                        } else {
-                                            dismiss()
-                                            model.launchDirectly(accountID: opp.accountID)
+                                            Button("Lancer") {
+                                                if opp.suggestion != nil {
+                                                    model.prepareLaunch(suggestion: opp.suggestion, accountID: opp.accountID)
+                                                    openDashboard(selecting: .tab(.projects))
+                                                } else {
+                                                    closePopover()
+                                                    model.launchDirectly(accountID: opp.accountID)
+                                                }
+                                            }
+                                            .buttonStyle(.aimProminent)
+                                            .tint(color)
+                                            .controlSize(.mini)
                                         }
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 8)
                                     }
-                                    .buttonStyle(.aimProminent)
-                                    .tint(color)
-                                    .controlSize(.mini)
                                 }
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 8.5)
+                                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(t.card))
+                                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(t.hairline, lineWidth: 1))
                             }
                         }
-                        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(t.card))
-                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(t.hairline, lineWidth: 1))
+
+                        if !manualTasks.isEmpty {
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack {
+                                    Text("FILE MODE PASSIF (\(manualTasks.count))")
+                                        .font(.system(size: 9, weight: .bold))
+                                        .foregroundStyle(.tertiary)
+                                        .tracking(0.9)
+                                    Spacer()
+                                    Button("Tout gérer →") {
+                                        openDashboard(selecting: .tab(.projects))
+                                    }
+                                    .buttonStyle(.plain)
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .foregroundStyle(AIMPalette.consoleBlue)
+                                }
+                                .padding(.horizontal, 4)
+
+                                VStack(spacing: 0) {
+                                    ForEach(Array(manualTasks.prefix(8).enumerated()), id: \.element.id) { idx, item in
+                                        if idx > 0 {
+                                            Rectangle().fill(t.hairline).frame(height: 1)
+                                        }
+                                        HStack(spacing: 8) {
+                                            Button {
+                                                model.toggleTaskAutoLaunch(id: item.id, enabled: !item.autoLaunch)
+                                            } label: {
+                                                Image(systemName: item.autoLaunch ? "bolt.circle.fill" : "bolt.circle")
+                                                    .font(.system(size: 13))
+                                                    .foregroundStyle(item.autoLaunch ? AIMPalette.surplus : .secondary)
+                                            }
+                                            .buttonStyle(.plain)
+                                            .help(item.autoLaunch ? "Auto-pilote activé sur cette tâche" : "Activer l'auto-pilote sur cette tâche")
+
+                                            VStack(alignment: .leading, spacing: 1.5) {
+                                                HStack(spacing: 5) {
+                                                    Text(item.title)
+                                                        .font(.system(size: 11.5, weight: .medium))
+                                                        .lineLimit(1)
+                                                    if item.autoLaunch {
+                                                        Text("Auto")
+                                                            .font(.system(size: 8.5, weight: .bold))
+                                                            .foregroundStyle(AIMPalette.surplus)
+                                                            .padding(.horizontal, 4.5)
+                                                            .padding(.vertical, 1)
+                                                            .background(Capsule().fill(AIMPalette.surplus.opacity(0.15)))
+                                                    }
+                                                }
+                                                Text(item.rationale)
+                                                    .font(.system(size: 9.5))
+                                                    .foregroundStyle(.secondary)
+                                                    .lineLimit(1)
+                                            }
+
+                                            Spacer(minLength: 4)
+
+                                            Button {
+                                                model.prepareLaunch(suggestion: item, accountID: item.recommendedAccountID)
+                                                openDashboard(selecting: .tab(.projects))
+                                            } label: {
+                                                Image(systemName: "play.fill")
+                                                    .font(.system(size: 9.5))
+                                                    .frame(width: 22, height: 22)
+                                            }
+                                            .buttonStyle(.aimGhost)
+                                            .controlSize(.mini)
+                                            .help("Préparer et lancer cette tâche")
+
+                                            Button {
+                                                model.markDone(item.id)
+                                            } label: {
+                                                Image(systemName: "checkmark")
+                                                    .font(.system(size: 9.5, weight: .semibold))
+                                                    .foregroundStyle(.secondary)
+                                                    .frame(width: 20, height: 22)
+                                            }
+                                            .buttonStyle(.plain)
+                                            .help("Marquer comme fait")
+                                        }
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 7)
+                                        .contextMenu {
+                                            Button {
+                                                model.toggleTaskAutoLaunch(id: item.id, enabled: !item.autoLaunch)
+                                            } label: {
+                                                Label(item.autoLaunch ? "Désactiver Auto-pilote" : "Armer pour Auto-pilote", systemImage: "bolt")
+                                            }
+                                            Button {
+                                                model.markDone(item.id)
+                                            } label: {
+                                                Label("Marquer comme terminée", systemImage: "checkmark.circle")
+                                            }
+                                            Divider()
+                                            Button(role: .destructive) {
+                                                model.deleteTask(item.id)
+                                            } label: {
+                                                Label("Supprimer", systemImage: "trash")
+                                            }
+                                        }
+                                    }
+                                }
+                                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(t.card))
+                                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(t.hairline, lineWidth: 1))
+                            }
+                        }
                     }
                 }
                 .padding(.horizontal, 12)
@@ -811,10 +1108,19 @@ struct MenuBarPopoverView: View {
         }
     }
 
-    private func openDashboard() {
+    private func openDashboard(selecting target: SidebarSelection? = nil) {
+        if let target {
+            model.selectSidebar(target)
+        }
         closePopover()
         DispatchQueue.main.async {
+            NSApp.unhide(nil)
             openWindow(id: "dashboard")
+            DockVisibilityCoordinator.shared.evaluate()
+            if let win = NSApp.windows.first(where: { $0.title == "AIM" }) {
+                win.deminiaturize(nil)
+                win.makeKeyAndOrderFront(nil)
+            }
             NSApp.activate(ignoringOtherApps: true)
         }
     }
@@ -822,7 +1128,13 @@ struct MenuBarPopoverView: View {
     private func openSettings() {
         closePopover()
         DispatchQueue.main.async {
+            NSApp.unhide(nil)
             openWindow(id: "settings")
+            DockVisibilityCoordinator.shared.evaluate()
+            if let win = NSApp.windows.first(where: { $0.title == "Réglages AIM" }) {
+                win.deminiaturize(nil)
+                win.makeKeyAndOrderFront(nil)
+            }
             NSApp.activate(ignoringOtherApps: true)
         }
     }

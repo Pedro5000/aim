@@ -35,7 +35,7 @@ public struct SurplusEngine: Sendable {
         }
 
         let hasSignal = used != nil || normalized.balance != nil || normalized.usedAmount != nil
-        let health = QuotaHealth.evaluate(usedPercent: used, underUsed: underUsed, hasSignal: hasSignal)
+        let health = QuotaHealth.evaluate(usedPercent: used, elapsedPercent: elapsed, underUsed: underUsed, hasSignal: hasSignal)
 
         var balanceText: String?
         if let balance = normalized.balance {
@@ -104,7 +104,7 @@ public struct SurplusEngine: Sendable {
                     copy.surplusPercent = capped
                     let elapsed = copy.elapsedPercent ?? 0
                     copy.isUnderUsed = !copy.isExpired && elapsed >= minimumElapsedPercent && capped >= minimumSurplusPercent
-                    copy.health = QuotaHealth.evaluate(usedPercent: copy.usedPercent, underUsed: copy.isUnderUsed, hasSignal: copy.hasSignal)
+                    copy.health = QuotaHealth.evaluate(usedPercent: copy.usedPercent, elapsedPercent: copy.elapsedPercent, underUsed: copy.isUnderUsed, hasSignal: copy.hasSignal)
                 }
                 let capNote = "plafonné à \(AIMFormat.percent(parentRemaining)) par \(parentWeekly.label)"
                 if let existing = copy.summaryLine, !existing.isEmpty {

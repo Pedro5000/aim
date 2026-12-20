@@ -74,6 +74,10 @@ final class AppModel {
     var isRefreshing = false
     var statusMessage: String?
     var launchDraft: LaunchDraft?
+    var quickEditTarget: QuickEditTarget?
+    var dashboardSelection: SidebarSelection = .tab(.overview)
+    var overviewFilter: OverviewFilter = .all
+    var searchFocusTrigger = 0
 
     // Passive task composer state
     var draftTitle = ""
@@ -116,6 +120,7 @@ final class AppModel {
                 NotificationManager.requestAuthorizationIfNeeded()
             }
             GlobalHotkeyManager.shared.setEnabled(self.state.settings.globalHotkeyEnabled)
+            DockVisibilityCoordinator.shared.setAllowed(self.state.settings.showInDockWhenOpen)
             self.restartTimer()
             self.refresh()
         }
@@ -170,6 +175,7 @@ final class AppModel {
         Task {
             self.state = await engine.updateSettings(body)
             self.secretOrigins = await engine.secretOrigins()
+            DockVisibilityCoordinator.shared.setAllowed(self.state.settings.showInDockWhenOpen)
         }
     }
 
@@ -226,6 +232,16 @@ final class AppModel {
     func assignLocalEnvKey(candidateID: String, toOrgID: String?) {
         Task {
             self.state = await engine.assignLocalEnvKey(candidateID: candidateID, toOrgID: toOrgID)
+        }
+    }
+
+    func assignLocalEnvKeys(candidateIDs: [String], toOrgID: String?) {
+        guard !candidateIDs.isEmpty else { return }
+        Task {
+            self.state = await engine.assignLocalEnvKeys(candidateIDs: candidateIDs, toOrgID: toOrgID)
+            if let toOrgID, !toOrgID.isEmpty {
+                self.statusMessage = "\(candidateIDs.count) clé\(candidateIDs.count > 1 ? "s" : "") locale\(candidateIDs.count > 1 ? "s" : "") rattachée\(candidateIDs.count > 1 ? "s" : "") à « \(toOrgID) »."
+            }
         }
     }
 
@@ -422,6 +438,72 @@ final class AppModel {
         }
     }
 
+    func deleteTask(_ id: String) {
+        Task {
+            self.state = await engine.deleteTask(id: id)
+            self.statusMessage = "Tâche retirée de la file mode passif."
+        }
+    }
+
+    func updateTask(
+        id: String,
+        title: String,
+        details: String,
+        category: SuggestionCategory,
+        projectPath: String?,
+        effort: Effort,
+        isPassive: Bool,
+        autoLaunch: Bool,
+        priority: TaskPriority,
+        affinity: AccountAffinity
+    ) {
+        Task {
+            self.state = await engine.updateTask(
+                id: id,
+                title: title,
+                details: details,
+                category: category,
+                projectPath: projectPath,
+                effort: effort,
+                isPassive: isPassive,
+                autoLaunch: autoLaunch,
+                priority: priority,
+                affinity: affinity
+            )
+            self.statusMessage = "Tâche « \(title) » mise à jour."
+        }
+    }
+
+    func dismissSuggestion(_ id: String) {
+        mutate { settings in
+            if !settings.dismissedSuggestionIDs.contains(id) {
+                settings.dismissedSuggestionIDs.append(id)
+            }
+        }
+    }
+
+    func restoreDismissedSuggestions() {
+        mutate { settings in
+            settings.dismissedSuggestionIDs.removeAll()
+        }
+        statusMessage = "Suggestions ignorées réaffichées."
+    }
+
+    func editTarget(for account: AccountReport) -> QuickEditTarget? {
+        switch account.provider {
+        case .claudeProfile: return .anthropicProfile(account.accountID)
+        case .geminiOpenClaw: return .openClaw
+        case .geminiAPI: return .geminiAPI
+        case .mammouth: return .mammouth
+        default: return nil
+        }
+    }
+
+    func selectSidebar(_ next: SidebarSelection) {
+        overviewFilter = .all
+        dashboardSelection = next
+    }
+
     func openClaudeDuet(for account: AccountReport) {
         let appPath = "/Applications/Claude Duet.app"
         if FileManager.default.fileExists(atPath: appPath) {
@@ -580,6 +662,58 @@ enum SessionExecutor {
     }
 }
 
+@MainActor
+final class DockVisibilityCoordinator {
+    static let shared = DockVisibilityCoordinator()
+
+    private var allowRegularPolicy = true
+    private var observersInstalled = false
+
+    private init() {}
+
+    func installObserversIfNeeded() {
+        guard !observersInstalled else { return }
+        observersInstalled = true
+        let center = NotificationCenter.default
+        let names: [Notification.Name] = [
+            NSWindow.didBecomeKeyNotification,
+            NSWindow.didBecomeMainNotification,
+            NSWindow.willCloseNotification,
+            NSWindow.didMiniaturizeNotification,
+            NSWindow.didDeminiaturizeNotification
+        ]
+        for name in names {
+            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+                let closingWindow = (name == NSWindow.willCloseNotification) ? (note.object as? NSWindow) : nil
+                Task { @MainActor in
+                    self?.evaluate(excluding: closingWindow)
+                }
+            }
+        }
+    }
+
+    func setAllowed(_ allowed: Bool) {
+        allowRegularPolicy = allowed
+        evaluate(excluding: nil)
+    }
+
+    func evaluate(excluding closingWindow: NSWindow? = nil) {
+        guard Bundle.main.bundleURL.pathExtension == "app" else { return }
+        let hasOpenPrimaryWindow = allowRegularPolicy && NSApp.windows.contains { win in
+            guard win !== closingWindow, win.isVisible else { return false }
+            let cls = NSStringFromClass(type(of: win))
+            if cls.contains("MenuBar") || cls.contains("StatusBar") || cls.contains("Popover") {
+                return false
+            }
+            return win.title == "AIM" || win.title == "Réglages AIM"
+        }
+        let target: NSApplication.ActivationPolicy = hasOpenPrimaryWindow ? .regular : .accessory
+        if NSApp.activationPolicy() != target {
+            NSApp.setActivationPolicy(target)
+        }
+    }
+}
+
 final class AIMAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
     var onOpenDashboard: (() -> Void)?
     private var hasOpenedInitialWindow = false
@@ -587,6 +721,9 @@ final class AIMAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationC
     func applicationDidFinishLaunching(_ notification: Notification) {
         if Bundle.main.bundleURL.pathExtension == "app" {
             UNUserNotificationCenter.current().delegate = self
+            Task { @MainActor in
+                DockVisibilityCoordinator.shared.installObserversIfNeeded()
+            }
         }
         #if DEBUG
         if let idx = CommandLine.arguments.firstIndex(of: "--snapshot-popover"),
@@ -639,13 +776,18 @@ final class AIMAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationC
         }
     }
 
+    @MainActor
     func toggleDashboard() {
-        let dashboardVisible = NSApp.isActive && NSApp.windows.contains { win in
-            win.isVisible && !win.isMiniaturized && win.title == "AIM"
+        let primaryWindow = NSApp.windows.first { win in
+            let cls = NSStringFromClass(type(of: win))
+            guard !cls.contains("MenuBar"), !cls.contains("StatusBar") else { return false }
+            return win.title == "AIM"
         }
-        if dashboardVisible {
-            NSApp.hide(nil)
+        if NSApp.isActive, let win = primaryWindow, win.isVisible, !win.isMiniaturized {
+            win.orderOut(nil)
+            DockVisibilityCoordinator.shared.evaluate(excluding: win)
         } else {
+            NSApp.unhide(nil)
             onOpenDashboard?()
         }
     }
@@ -676,8 +818,7 @@ struct AIMApp: App {
             MenuBarLabelView(model: model)
                 .onAppear {
                     delegate.registerOpenDashboard {
-                        openWindow(id: "dashboard")
-                        NSApp.activate(ignoringOtherApps: true)
+                        activateAndOpenDashboard()
                     }
                     GlobalHotkeyManager.shared.configure(enabled: model.state.settings.globalHotkeyEnabled) {
                         delegate.toggleDashboard()
@@ -688,14 +829,107 @@ struct AIMApp: App {
 
         Window("AIM", id: "dashboard") {
             DashboardView(model: model)
+                .onAppear {
+                    DockVisibilityCoordinator.shared.evaluate()
+                }
         }
         .windowStyle(.hiddenTitleBar)
-        .defaultSize(width: 1220, height: 820)
+        .defaultSize(width: 1280, height: 820)
+        .commands {
+            CommandGroup(replacing: .appSettings) {
+                Button("Réglages…") {
+                    activateAndOpenSettings()
+                }
+                .keyboardShortcut(",", modifiers: .command)
+            }
+            CommandMenu("Navigation") {
+                Button("Vue d'ensemble") {
+                    model.selectSidebar(.tab(.overview))
+                    activateAndOpenDashboard()
+                }
+                .keyboardShortcut("1", modifiers: .command)
+
+                Button("Clés & Crédits API") {
+                    model.selectSidebar(.tab(.apiKeys))
+                    activateAndOpenDashboard()
+                }
+                .keyboardShortcut("2", modifiers: .command)
+
+                Button("Échéances") {
+                    model.selectSidebar(.tab(.validities))
+                    activateAndOpenDashboard()
+                }
+                .keyboardShortcut("3", modifiers: .command)
+
+                Button("Mode passif") {
+                    model.selectSidebar(.tab(.projects))
+                    activateAndOpenDashboard()
+                }
+                .keyboardShortcut("4", modifiers: .command)
+
+                Button("Historique") {
+                    model.selectSidebar(.tab(.history))
+                    activateAndOpenDashboard()
+                }
+                .keyboardShortcut("5", modifiers: .command)
+
+                Button("Diagnostic") {
+                    model.selectSidebar(.tab(.diagnostics))
+                    activateAndOpenDashboard()
+                }
+                .keyboardShortcut("6", modifiers: .command)
+
+                Divider()
+
+                Button("Rechercher / Filtrer") {
+                    if model.dashboardSelection != .tab(.apiKeys) && model.dashboardSelection != .tab(.projects) {
+                        model.selectSidebar(.tab(.apiKeys))
+                    }
+                    model.searchFocusTrigger &+= 1
+                    activateAndOpenDashboard()
+                }
+                .keyboardShortcut("f", modifiers: .command)
+
+                Button("Actualiser tous les quotas") {
+                    model.refresh()
+                }
+                .keyboardShortcut("r", modifiers: .command)
+                .disabled(model.isRefreshing)
+            }
+        }
 
         Window("Réglages AIM", id: "settings") {
             SettingsView(model: model)
+                .onAppear {
+                    DockVisibilityCoordinator.shared.evaluate()
+                }
         }
-        .defaultSize(width: 720, height: 680)
-        .windowResizability(.contentSize)
+        .defaultSize(width: 780, height: 660)
+    }
+
+    private func activateAndOpenDashboard() {
+        NSApp.unhide(nil)
+        openWindow(id: "dashboard")
+        DispatchQueue.main.async {
+            DockVisibilityCoordinator.shared.evaluate()
+            if let win = NSApp.windows.first(where: { $0.title == "AIM" }) {
+                win.deminiaturize(nil)
+                win.makeKeyAndOrderFront(nil)
+            }
+            NSApp.activate(ignoringOtherApps: true)
+        }
+    }
+
+    private func activateAndOpenSettings() {
+        NSApp.unhide(nil)
+        openWindow(id: "settings")
+        DispatchQueue.main.async {
+            DockVisibilityCoordinator.shared.evaluate()
+            if let win = NSApp.windows.first(where: { $0.title == "Réglages AIM" }) {
+                win.deminiaturize(nil)
+                win.makeKeyAndOrderFront(nil)
+            }
+            NSApp.activate(ignoringOtherApps: true)
+        }
     }
 }

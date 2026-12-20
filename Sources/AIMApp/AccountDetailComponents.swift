@@ -210,7 +210,7 @@ struct AccountCardView: View {
     var onAdjust: ((Double) -> Void)? = nil
 
     private var cardAccent: Color? {
-        if account.worstHealth == .critical { return AIMPalette.critical }
+        if account.isExhausted || account.worstHealth == .critical { return AIMPalette.critical }
         if account.isUnderUsed { return AIMPalette.surplus }
         if account.worstHealth == .warm { return AIMPalette.warm }
         return nil
@@ -433,37 +433,38 @@ struct AccountCardView: View {
             onOpenAPIKeys?()
         } label: {
             InsetTile(accent: rem >= 50 ? AIMPalette.consoleBlue : nil, padding: 9, cornerRadius: 10) {
-                HStack(spacing: 8) {
-                    CircularCreditRing(remainingFraction: frac, tint: ringTint, size: 26, lineWidth: 3)
-                    VStack(alignment: .leading, spacing: 1.5) {
-                        HStack(spacing: 4) {
-                            Text("API offerts")
-                                .font(.system(size: 9.5, weight: .bold))
-                                .foregroundStyle(.secondary)
-                                .textCase(.uppercase)
-                            if let exp = promo?.expiresAt {
-                                Text(AIMFormat.validityCountdown(to: exp, now: Date()))
-                                    .font(.system(size: 9.5, weight: .bold, design: .rounded))
-                                    .foregroundStyle(validityTint(exp))
-                            }
-                        }
-                        HStack(alignment: .firstTextBaseline, spacing: 3) {
-                            Text(AIMFormat.amount(rem, unit: "USD"))
-                                .font(.system(size: 12.5, weight: .bold, design: .rounded))
-                                .monospacedDigit()
-                                .foregroundStyle(rem <= 1 ? AIMPalette.critical : .primary)
-                            Text("/ \(Int(grant.rounded())) $")
-                                .font(.system(size: 10))
-                                .foregroundStyle(.tertiary)
-                                .monospacedDigit()
-                        }
-                        Text("Dép. \(AIMFormat.amount(spent, unit: "USD"))\(apiPool?.purchasedCredit.map { " · +\(AIMFormat.amount($0.remainingUSD, unit: "USD"))" } ?? "")")
-                            .font(.system(size: 9.5))
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        CircularCreditRing(remainingFraction: frac, tint: ringTint, size: 17, lineWidth: 2.3)
+                        Text("API offerts")
+                            .font(.system(size: 10, weight: .bold))
                             .foregroundStyle(.secondary)
-                            .monospacedDigit()
+                            .textCase(.uppercase)
                             .lineLimit(1)
+                        Spacer(minLength: 2)
+                        if let exp = promo?.expiresAt {
+                            LiveValidityCountdownText(targetDate: exp)
+                                .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                                .foregroundStyle(validityTint(exp))
+                        }
                     }
-                    Spacer(minLength: 0)
+                    HStack(alignment: .firstTextBaseline, spacing: 3) {
+                        Text(AIMFormat.amount(rem, unit: nil))
+                            .font(.system(size: 13, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(rem <= 1 ? AIMPalette.critical : .primary)
+                        Text("/ \(Int(grant.rounded())) $")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.tertiary)
+                            .monospacedDigit()
+                    }
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                    Text("Dép. \(AIMFormat.amount(spent, unit: "USD"))\(apiPool?.purchasedCredit.map { " · +\(AIMFormat.amount($0.remainingUSD, unit: "USD"))" } ?? "")")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                        .lineLimit(1)
                 }
             }
         }
@@ -492,43 +493,48 @@ struct AccountCardView: View {
                 let rightLimit = parts.count > 1 ? "/ \(parts[1])" : nil
 
                 InsetTile(accent: frac >= 0.25 ? AIMPalette.anthropic : nil, padding: 9, cornerRadius: 10) {
-                    HStack(spacing: 8) {
-                        CircularCreditRing(remainingFraction: frac, tint: ringTint, size: 26, lineWidth: 3)
-                        VStack(alignment: .leading, spacing: 1.5) {
-                            HStack(spacing: 4) {
-                                Text("Claude Duet")
-                                    .font(.system(size: 9.5, weight: .bold))
-                                    .foregroundStyle(.secondary)
-                                    .textCase(.uppercase)
-                                if let validUntil {
-                                    Text(AIMFormat.validityCountdown(to: validUntil, now: Date()))
-                                        .font(.system(size: 9.5, weight: .bold, design: .rounded))
-                                        .foregroundStyle(validityTint(validUntil))
-                                }
-                            }
-                            HStack(alignment: .firstTextBaseline, spacing: 3) {
-                                Text(rightLimit != nil ? "\(leftAmount) $" : leftAmount)
-                                    .font(.system(size: 12.5, weight: .bold, design: .rounded))
-                                    .monospacedDigit()
-                                    .foregroundStyle(frac <= 0.02 ? AIMPalette.critical : .primary)
-                                if let rightLimit {
-                                    Text(rightLimit)
-                                        .font(.system(size: 10))
-                                        .foregroundStyle(.tertiary)
-                                        .monospacedDigit()
-                                }
-                            }
-                            let sub = [
-                                duet.detail,
-                                validUntil.map { "Reset \(AIMFormat.shortDate($0))" }
-                            ].compactMap { $0 }.joined(separator: " · ")
-                            Text(sub.isEmpty ? "Crédits hebdo Duet" : sub)
-                                .font(.system(size: 9.5))
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 6) {
+                            CircularCreditRing(remainingFraction: frac, tint: ringTint, size: 17, lineWidth: 2.3)
+                            Text("Claude Duet")
+                                .font(.system(size: 10, weight: .bold))
                                 .foregroundStyle(.secondary)
-                                .monospacedDigit()
+                                .textCase(.uppercase)
                                 .lineLimit(1)
+                            Spacer(minLength: 2)
+                            if let validUntil {
+                                LiveValidityCountdownText(targetDate: validUntil)
+                                    .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                                    .foregroundStyle(validityTint(validUntil))
+                            }
                         }
-                        Spacer(minLength: 0)
+                        HStack(alignment: .firstTextBaseline, spacing: 3) {
+                            Text(leftAmount.replacingOccurrences(of: " $", with: ""))
+                                .font(.system(size: 13, weight: .bold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundStyle(frac <= 0.02 ? AIMPalette.critical : .primary)
+                            if let rightLimit {
+                                Text(rightLimit)
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(.tertiary)
+                                    .monospacedDigit()
+                            } else {
+                                Text("$")
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(.tertiary)
+                            }
+                        }
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                        let sub = [
+                            duet.detail,
+                            validUntil.map { "Reset \(AIMFormat.shortDate($0))" }
+                        ].compactMap { $0 }.joined(separator: " · ")
+                        Text(sub.isEmpty ? "Crédits hebdo Duet" : sub)
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                            .lineLimit(1)
                     }
                 }
             } else {
@@ -610,8 +616,12 @@ struct AccountCardView: View {
 
     @ViewBuilder
     private var statusPill: some View {
-        if account.worstHealth == .critical {
-            PillBadge(text: "Saturé", color: AIMPalette.critical, filled: true)
+        if account.isExhausted {
+            PillBadge(text: "Épuisé", color: AIMPalette.critical, filled: true)
+        } else if account.worstHealth == .critical {
+            PillBadge(text: "Critique", color: AIMPalette.critical)
+        } else if account.isEndOfCycleOnPace {
+            PillBadge(text: "Fin de cycle", color: AIMPalette.warm)
         } else if account.isUnderUsed {
             PillBadge(text: "Sous-utilisé", color: AIMPalette.surplus)
         } else if account.worstHealth == .warm {

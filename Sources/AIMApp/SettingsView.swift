@@ -2,8 +2,50 @@ import SwiftUI
 import UniformTypeIdentifiers
 import AIMCore
 
+private enum SettingsPane: String, CaseIterable, Identifiable {
+    case general
+    case anthropic
+    case apiKeys
+    case budgets
+    case projects
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .general: return "Général"
+        case .anthropic: return "Anthropic"
+        case .apiKeys: return "Clés API"
+        case .budgets: return "Budgets & Outils"
+        case .projects: return "Projets & Passif"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .general: return "Apparence, barre des menus, fenêtre, alertes et auto-pilote"
+        case .anthropic: return "Profils Claude Code, organisations Console et suivi Duet"
+        case .apiKeys: return "Trousseau macOS pour Admin API, OpenAI, xAI, Gemini et ElevenLabs"
+        case .budgets: return "Budgets mensuels, OpenClaw, Mammouth AI et offres personnalisées"
+        case .projects: return "Dossier .env local, dépôts scannés et détection des tâches"
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .general: return "gearshape.fill"
+        case .anthropic: return "cpu"
+        case .apiKeys: return "key.horizontal.fill"
+        case .budgets: return "sparkles"
+        case .projects: return "folder.fill"
+        }
+    }
+}
+
 struct SettingsView: View {
+    @Environment(\.colorScheme) private var colorScheme
     @Bindable var model: AppModel
+    @State private var selectedPane: SettingsPane = .general
     @State private var importingFolder = false
     @State private var newRoot = ""
     @State private var newOfferName = ""
@@ -22,88 +64,229 @@ struct SettingsView: View {
 
     @State private var settingsFeedback: String?
     @State private var testingKey: String?
+    @State private var pendingRemoveProfile: AnthropicProfileConfig?
+    @State private var pendingClearSecret: SecretAccount?
 
     var body: some View {
-        VStack(spacing: 0) {
-            if let feedback = settingsFeedback {
-                HStack(spacing: 8) {
-                    Image(systemName: "info.circle.fill")
-                        .foregroundStyle(AIMPalette.healthy)
-                    Text(feedback)
-                        .font(.system(size: 12))
-                        .lineLimit(2)
-                    Spacer()
-                    Button { settingsFeedback = nil } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 10, weight: .semibold))
+        let t = AIMSurfaceTokens.resolve(colorScheme)
+        HStack(spacing: 0) {
+            settingsSidebar(tokens: t)
+            Rectangle().fill(t.hairline).frame(width: 1)
+            VStack(spacing: 0) {
+                paneHeader(tokens: t)
+                Rectangle().fill(t.hairline).frame(height: 1)
+                if let feedback = settingsFeedback {
+                    HStack(spacing: 8) {
+                        Image(systemName: "info.circle.fill")
+                            .foregroundStyle(AIMPalette.healthy)
+                        Text(feedback)
+                            .font(.system(size: 11.5, weight: .medium))
+                            .lineLimit(2)
+                        Spacer()
+                        Button { settingsFeedback = nil } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 10, weight: .semibold))
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.secondary)
                     }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 8)
+                    .background(AIMPalette.healthy.opacity(0.12))
+                    Rectangle().fill(t.hairline).frame(height: 1)
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 9)
-                .background(AIMPalette.healthy.opacity(0.12))
-                Divider()
-            }
 
-            TabView {
-                generalTab
-                    .tabItem { Label("Général", systemImage: "gearshape") }
-                anthropicTab
-                    .tabItem { Label("Anthropic", systemImage: "cpu") }
-                apiKeysTab
-                    .tabItem { Label("Clés API", systemImage: "key") }
-                budgetsTab
-                    .tabItem { Label("Budgets & Outils", systemImage: "sparkles") }
-                projectsTab
-                    .tabItem { Label("Projets & Passif", systemImage: "folder") }
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        switch selectedPane {
+                        case .general:
+                            generalTab
+                        case .anthropic:
+                            anthropicTab
+                        case .apiKeys:
+                            apiKeysTab
+                        case .budgets:
+                            budgetsTab
+                        case .projects:
+                            projectsTab
+                        }
+                    }
+                    .padding(18)
+                }
             }
-            .padding(16)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(width: 700, height: 660)
+        .background(t.canvas)
+        .frame(minWidth: 740, minHeight: 600)
         .preferredColorScheme(model.state.settings.appearance.colorScheme)
         .fileImporter(isPresented: $importingFolder, allowedContentTypes: [.folder]) { result in
             if case .success(let url) = result {
                 model.addRoot(url.path)
             }
         }
+        .confirmationDialog(
+            "Retirer le profil Anthropic « \(pendingRemoveProfile?.displayName ?? "") » ?",
+            isPresented: Binding(
+                get: { pendingRemoveProfile != nil },
+                set: { if !$0 { pendingRemoveProfile = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("Retirer le profil", role: .destructive) {
+                if let id = pendingRemoveProfile?.id {
+                    model.mutate { $0.anthropicProfiles.removeAll { $0.id == id } }
+                }
+                pendingRemoveProfile = nil
+            }
+            Button("Annuler", role: .cancel) {
+                pendingRemoveProfile = nil
+            }
+        } message: {
+            Text("Le dossier de configuration Claude Code sur le disque (\(pendingRemoveProfile?.configDir ?? "")) ne sera pas touché.")
+        }
+        .confirmationDialog(
+            "Effacer « \(pendingClearSecret?.title ?? "") » du Trousseau macOS ?",
+            isPresented: Binding(
+                get: { pendingClearSecret != nil },
+                set: { if !$0 { pendingClearSecret = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("Effacer du Trousseau", role: .destructive) {
+                if let secret = pendingClearSecret {
+                    Task { settingsFeedback = await model.clearSecret(secret) }
+                }
+                pendingClearSecret = nil
+            }
+            Button("Annuler", role: .cancel) {
+                pendingClearSecret = nil
+            }
+        }
+    }
+
+    // MARK: - Obsidian Settings Sidebar & Header
+
+    private func settingsSidebar(tokens t: AIMSurfaceTokens) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("RÉGLAGES")
+                .font(.system(size: 9.5, weight: .bold))
+                .foregroundStyle(.tertiary)
+                .tracking(0.9)
+                .padding(.horizontal, 12)
+                .padding(.top, 14)
+                .padding(.bottom, 4)
+
+            ForEach(SettingsPane.allCases) { pane in
+                let isSelected = selectedPane == pane
+                Button {
+                    withAnimation(.easeOut(duration: 0.14)) {
+                        selectedPane = pane
+                    }
+                } label: {
+                    HStack(spacing: 9) {
+                        Image(systemName: pane.symbolName)
+                            .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
+                            .foregroundStyle(isSelected ? AIMPalette.consoleBlue : .secondary)
+                            .frame(width: 18)
+                        Text(pane.title)
+                            .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
+                            .foregroundStyle(isSelected ? .primary : .secondary)
+                            .lineLimit(1)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7.5)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                            .fill(isSelected ? t.cardElevated : Color.clear)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                            .strokeBorder(isSelected ? t.topRim : Color.clear, lineWidth: 1)
+                    )
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+
+            Spacer()
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text("AIM v\(AIMVersion.current)")
+                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                Text("macOS 14+ · Stockage local")
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 12)
+            .padding(.bottom, 12)
+        }
+        .padding(.horizontal, 10)
+        .frame(width: 192)
+        .background(t.sidebar)
+    }
+
+    private func paneHeader(tokens t: AIMSurfaceTokens) -> some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(selectedPane.title)
+                    .font(.system(size: 15, weight: .bold))
+                Text(selectedPane.subtitle)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 12)
+        .background(t.sidebar.opacity(0.55))
     }
 
     // MARK: - General Tab
 
+    @ViewBuilder
     private var generalTab: some View {
-        Form {
-            Section("Apparence & données") {
-                Picker("Thème", selection: Binding(
-                    get: { model.state.settings.appearance },
-                    set: { v in model.mutate { $0.appearance = v } }
-                )) {
-                    ForEach(AppearanceMode.allCases, id: \.self) { mode in
-                        Text(mode.title).tag(mode)
+        SurfaceCard(padding: 14) {
+            VStack(alignment: .leading, spacing: 11) {
+                SectionTitleRow(title: "Apparence & Affichage")
+
+                HStack {
+                    Text("Thème")
+                        .font(.system(size: 12.5, weight: .medium))
+                    Spacer()
+                    Picker("Thème", selection: Binding(
+                        get: { model.state.settings.appearance },
+                        set: { v in model.mutate { $0.appearance = v } }
+                    )) {
+                        ForEach(AppearanceMode.allCases, id: \.self) { mode in
+                            Text(mode.title).tag(mode)
+                        }
                     }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .frame(width: 240)
                 }
-                .pickerStyle(.segmented)
 
-                Toggle("Mode démonstration", isOn: Binding(
-                    get: { model.state.settings.demoMode },
-                    set: { v in model.mutate { $0.demoMode = v } }
-                ))
+                Divider().opacity(0.35)
 
-                Toggle("Afficher l'e-mail des comptes", isOn: Binding(
+                Toggle("Afficher l'e-mail des comptes sur les cartes", isOn: Binding(
                     get: { model.state.settings.showIdentity },
                     set: { v in model.mutate { $0.showIdentity = v } }
                 ))
 
-                Toggle("Afficher les quotas 5 h (sessions courtes)", isOn: Binding(
+                Toggle("Afficher les quotas courts 5 h (sessions)", isOn: Binding(
                     get: { model.state.settings.showSessionWindows },
                     set: { v in model.mutate { $0.showSessionWindows = v } }
                 ))
-                Text("Désactivé par défaut pour privilégier les quotas hebdomadaires et mensuels (cartes, barre des menus, Top marges et mode passif).")
+                Text("Désactivé par défaut pour concentrer les cartes, la barre des menus et le mode passif sur les quotas hebdomadaires et mensuels.")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
 
+                Divider().opacity(0.35)
+
                 Stepper(
-                    "Actualisation toutes les \(model.state.settings.refreshMinutes) min",
+                    "Actualisation automatique toutes les \(model.state.settings.refreshMinutes) min",
                     value: Binding(
                         get: { model.state.settings.refreshMinutes },
                         set: { v in model.mutate { $0.refreshMinutes = v }; model.restartTimer() }
@@ -112,21 +295,58 @@ struct SettingsView: View {
                     step: 5
                 )
             }
+        }
 
-            Section("Système & Raccourci") {
-                Toggle("Lancer AIM au démarrage de macOS", isOn: Binding(
-                    get: { LaunchAtLoginManager.isEnabled },
-                    set: { v in
-                        if let err = LaunchAtLoginManager.setEnabled(v) {
-                            model.statusMessage = err
-                        } else {
-                            model.statusMessage = v ? "AIM s'ouvrira automatiquement au démarrage." : "Lancement au démarrage désactivé."
+        SurfaceCard(padding: 14) {
+            VStack(alignment: .leading, spacing: 11) {
+                SectionTitleRow(title: "Barre des menus & Fenêtre macOS")
+
+                HStack {
+                    Text("Badge à côté de la jauge")
+                        .font(.system(size: 12.5, weight: .medium))
+                    Spacer()
+                    Picker("Badge", selection: Binding(
+                        get: { model.state.settings.menuBarBadgeMode },
+                        set: { v in model.mutate { $0.menuBarBadgeMode = v } }
+                    )) {
+                        ForEach(MenuBarBadgeMode.allCases, id: \.self) { mode in
+                            Text(mode.title).tag(mode)
                         }
                     }
-                ))
-                .disabled(!LaunchAtLoginManager.isBundledApp)
+                    .labelsHidden()
+                    .frame(width: 220)
+                }
 
-                Text(LaunchAtLoginManager.statusDescription)
+                if model.state.settings.menuBarBadgeMode == .pinnedAccount && !model.state.activeAccounts.isEmpty {
+                    HStack {
+                        Text("Compte épinglé (aiguille & %)")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Picker("Compte épinglé", selection: Binding(
+                            get: { model.state.settings.pinnedMenuBarAccountID ?? model.state.activeAccounts.first?.accountID ?? "claude" },
+                            set: { v in model.mutate { $0.pinnedMenuBarAccountID = v } }
+                        )) {
+                            ForEach(model.state.activeAccounts) { acc in
+                                Text(acc.displayName).tag(acc.accountID)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 220)
+                    }
+                }
+
+                Text("Astuce : fais un clic droit sur n'importe quel compte dans le menu de la barre des menus pour l'épingler en un clic.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+
+                Divider().opacity(0.35)
+
+                Toggle("Afficher AIM dans le Dock et ⌘Tab quand une fenêtre est ouverte", isOn: Binding(
+                    get: { model.state.settings.showInDockWhenOpen },
+                    set: { v in model.mutate { $0.showInDockWhenOpen = v } }
+                ))
+                Text("Quand tu fermes le cockpit, AIM redevient discret dans la barre des menus uniquement.")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
 
@@ -137,12 +357,28 @@ struct SettingsView: View {
                         GlobalHotkeyManager.shared.setEnabled(v)
                     }
                 ))
-                Text("Fonctionne depuis n'importe quelle application macOS (AZERTY & QWERTY) sans autorisation Accessibilité.")
+
+                Toggle("Lancer AIM au démarrage de macOS", isOn: Binding(
+                    get: { LaunchAtLoginManager.isEnabled },
+                    set: { v in
+                        if let err = LaunchAtLoginManager.setEnabled(v) {
+                            settingsFeedback = err
+                        } else {
+                            settingsFeedback = v ? "AIM s'ouvrira automatiquement au démarrage." : "Lancement au démarrage désactivé."
+                        }
+                    }
+                ))
+                .disabled(!LaunchAtLoginManager.isBundledApp)
+                Text(LaunchAtLoginManager.statusDescription)
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
             }
+        }
 
-            Section("Alertes & mode passif") {
+        SurfaceCard(padding: 14) {
+            VStack(alignment: .leading, spacing: 11) {
+                SectionTitleRow(title: "Alertes & Seuils")
+
                 Toggle("Notifications macOS quand un quota approche son reset / expiration", isOn: Binding(
                     get: { model.state.settings.enableOpportunityNotifications },
                     set: { v in
@@ -170,8 +406,12 @@ struct SettingsView: View {
                     step: 5
                 )
             }
+        }
 
-            Section("Auto-pilote anti-gâchis") {
+        SurfaceCard(padding: 14) {
+            VStack(alignment: .leading, spacing: 11) {
+                SectionTitleRow(title: "Auto-pilote anti-gâchis")
+
                 Toggle("Activer l'auto-pilote anti-gâchis", isOn: Binding(
                     get: { model.state.settings.autopilot.enabled },
                     set: { v in
@@ -205,19 +445,30 @@ struct SettingsView: View {
                     set: { v in model.mutate { $0.autopilot.revealHotkeyWindow = v } }
                 ))
 
-                Text("Seules les tâches cochées « Auto » dans Mode passif peuvent être lancées (max \(model.state.settings.autopilot.maxLaunchesPerCycle) lancement par compte et par cycle de reset). Le prompt est envoyé automatiquement dans l'onglet sans écraser le presse-papiers.")
+                Text("Seules les tâches cochées « Auto » dans Mode passif peuvent être lancées (max \(model.state.settings.autopilot.maxLaunchesPerCycle) lancement par compte et par cycle). Le prompt est envoyé dans l'onglet sans écraser le presse-papiers.")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
             }
+        }
 
-            Section("Sessions") {
-                Picker("Terminal", selection: Binding(
-                    get: { model.state.settings.terminal },
-                    set: { v in model.mutate { $0.terminal = v } }
-                )) {
-                    ForEach(TerminalApp.allCases, id: \.self) { t in
-                        Text(t.title).tag(t)
+        SurfaceCard(padding: 14) {
+            VStack(alignment: .leading, spacing: 11) {
+                SectionTitleRow(title: "Terminal & Sessions")
+
+                HStack {
+                    Text("Terminal cible")
+                        .font(.system(size: 12.5, weight: .medium))
+                    Spacer()
+                    Picker("Terminal", selection: Binding(
+                        get: { model.state.settings.terminal },
+                        set: { v in model.mutate { $0.terminal = v } }
+                    )) {
+                        ForEach(TerminalApp.allCases, id: \.self) { term in
+                            Text(term.title).tag(term)
+                        }
                     }
+                    .labelsHidden()
+                    .frame(width: 180)
                 }
 
                 if model.state.settings.terminal == .iterm2 {
@@ -225,9 +476,6 @@ struct SettingsView: View {
                         get: { model.state.settings.itermOpenInHotkeyWindow },
                         set: { v in model.mutate { $0.itermOpenInHotkeyWindow = v } }
                     ))
-                    Text("Si une fenêtre Hotkey iTerm2 est active, ouvre un nouvel onglet dedans et la révèle (sinon un onglet dans la fenêtre courante).")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
                 }
 
                 Toggle("Injecter la clé API depuis le trousseau au lancement", isOn: Binding(
@@ -236,26 +484,40 @@ struct SettingsView: View {
                 ))
             }
         }
-        .formStyle(.grouped)
+
+        SurfaceCard(padding: 14) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Mode démonstration")
+                        .font(.system(size: 12.5, weight: .semibold))
+                    Text("Affiche des données fictives sans modifier ni écraser ton historique SQLite.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Toggle("", isOn: Binding(
+                    get: { model.state.settings.demoMode },
+                    set: { v in model.mutate { $0.demoMode = v } }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+            }
+        }
     }
 
     // MARK: - Anthropic Multi-Profile Tab
 
+    @ViewBuilder
     private var anthropicTab: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                Text("Chaque profil Anthropic regroupe son abonnement Claude Code (via CodexBar), son essai Claude Duet et ses crédits API. Un profil supplémentaire correspond à un autre dossier de configuration Claude Code (CLAUDE_CONFIG_DIR).")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
+        Text("Chaque profil Anthropic regroupe son abonnement Claude Code (via CodexBar), son suivi Claude Duet et ses crédits API. Un profil supplémentaire correspond à un autre dossier de configuration Claude Code (CLAUDE_CONFIG_DIR).")
+            .font(.system(size: 11.5))
+            .foregroundStyle(.secondary)
 
-                ForEach(model.state.settings.anthropicProfiles) { profile in
-                    anthropicProfileCard(profile)
-                }
-
-                addProfileCard
-            }
-            .padding(4)
+        ForEach(model.state.settings.anthropicProfiles) { profile in
+            anthropicProfileCard(profile)
         }
+
+        addProfileCard
     }
 
     private var addProfileCard: some View {
@@ -309,9 +571,8 @@ struct SettingsView: View {
                         .foregroundStyle(.secondary)
                     Spacer()
                     if model.state.settings.anthropicProfiles.count > 1 {
-                        Button("Retirer") {
-                            let id = profile.id
-                            model.mutate { $0.anthropicProfiles.removeAll { $0.id == id } }
+                        Button("Retirer…") {
+                            pendingRemoveProfile = profile
                         }
                         .buttonStyle(.borderless)
                         .foregroundStyle(AIMPalette.critical)
@@ -395,118 +656,114 @@ struct SettingsView: View {
 
     // MARK: - API Keys Tab
 
+    @ViewBuilder
     private var apiKeysTab: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                SurfaceCard(padding: 14) {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("Anthropic Admin API · par organisation (optionnel)")
-                            .font(.system(size: 13.5, weight: .semibold))
-                        Text("Les crédits offerts sont déjà lus depuis la Console Web via CodexBar (`claudeplatform`) et mis en cache par org. Ajouter une clé Admin (`sk-ant-admin…`) par org permet de lister automatiquement toutes les clés API, scopes et coûts en direct sans changer d'org dans le navigateur.")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
+        SurfaceCard(padding: 14) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Anthropic Admin API · par organisation (optionnel)")
+                    .font(.system(size: 13.5, weight: .semibold))
+                Text("Les crédits offerts sont déjà lus depuis la Console Web via CodexBar (`claudeplatform`) et mis en cache par org. Ajouter une clé Admin (`sk-ant-admin…`) par org permet de lister automatiquement toutes les clés API, scopes et coûts en direct sans changer d'org dans le navigateur.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
 
-                        ForEach(Array(model.state.settings.anthropicProfiles.enumerated()), id: \.element.id) { index, profile in
-                            if index > 0 { Divider().opacity(0.45) }
-                            VStack(alignment: .leading, spacing: 5) {
-                                Text(profileLabel(profile))
-                                    .font(.system(size: 11.5, weight: .semibold))
-                                secretControls(
-                                    account: profile.adminSecretAccount,
-                                    placeholder: "sk-ant-admin… (\(profile.resolvedOrganizationName))",
-                                    draft: anthropicDraftBinding(profile.adminSecretAccount)
-                                )
-                            }
-                        }
-                    }
-                }
-
-                SurfaceCard(padding: 14) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack {
-                            Text("API OpenAI (crédit payé)")
-                                .font(.system(size: 13.5, weight: .semibold))
-                            Spacer()
-                            PillBadge(text: "Pay-as-you-go", color: .secondary)
-                        }
-                        secretControls(account: .openai, placeholder: "OPENAI_API_KEY", draft: $openaiDraft)
-                        Divider().opacity(0.5)
-                        secretControls(account: .openaiAdmin, placeholder: "OPENAI_ADMIN_KEY (optionnelle, lecture des coûts mensuels)", draft: $openaiAdminDraft)
-                    }
-                }
-
-                SurfaceCard(padding: 14) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack {
-                            Text("API xAI & Management (crédit payé)")
-                                .font(.system(size: 13.5, weight: .semibold))
-                            Spacer()
-                            PillBadge(text: "Pay-as-you-go", color: .secondary)
-                        }
-                        secretControls(account: .xai, placeholder: "XAI_API_KEY", draft: $xaiDraft)
-                        Divider().opacity(0.5)
-                        secretControls(account: .xaiManagement, placeholder: "XAI_MANAGEMENT_KEY (optionnelle, solde prépayé auto)", draft: $xaiMgmtDraft)
-                        HStack {
-                            Text("Team ID xAI")
-                                .font(.system(size: 12))
-                                .foregroundStyle(.secondary)
-                            TextField("détecté auto ou saisi ici", text: Binding(
-                                get: { model.state.settings.xaiTeamID ?? "" },
-                                set: { v in model.mutate { $0.xaiTeamID = v.trimmingCharacters(in: .whitespaces).isEmpty ? nil : v } }
-                            ))
-                            .textFieldStyle(.roundedBorder)
-                        }
-                    }
-                }
-
-                SurfaceCard(padding: 14) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack {
-                            Text("API Gemini (Google AI Studio)")
-                                .font(.system(size: 13.5, weight: .semibold))
-                            Spacer()
-                            Picker("Palier", selection: Binding(
-                                get: { model.state.settings.geminiAPITier },
-                                set: { v in model.mutate { $0.geminiAPITier = v } }
-                            )) {
-                                Text("Auto").tag("auto")
-                                Text("Gratuit").tag("free")
-                                Text("Payant").tag("paid")
-                            }
-                            .labelsHidden()
-                            .frame(width: 110)
-                        }
-                        secretControls(account: .gemini, placeholder: "GEMINI_API_KEY", draft: $geminiDraft)
-                    }
-                }
-
-                SurfaceCard(padding: 14) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack {
-                            Text("API ElevenLabs (crédits mensuels en direct)")
-                                .font(.system(size: 13.5, weight: .semibold))
-                            Spacer()
-                            PillBadge(text: "Live", color: AIMPalette.surplus)
-                        }
-                        Text("Lit automatiquement le plan, les crédits restants et la date de renouvellement via `/v1/user/subscription` (`ELEVENLABS_API_KEY` ou `XI_API_KEY`).")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                        secretControls(account: .elevenLabs, placeholder: "ELEVENLABS_API_KEY", draft: $elevenLabsDraft)
-                    }
-                }
-
-                SurfaceCard(padding: 14) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("API Mammouth AI (optionnel)")
-                            .font(.system(size: 13.5, weight: .semibold))
-                        Text("Vérifie ta clé auprès de `api.mammouth.ai/v1/models` et active la carte Mammouth AI.")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                        secretControls(account: .mammouth, placeholder: "MAMMOUTH_API_KEY", draft: $mammouthDraft)
+                ForEach(Array(model.state.settings.anthropicProfiles.enumerated()), id: \.element.id) { index, profile in
+                    if index > 0 { Divider().opacity(0.45) }
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(profileLabel(profile))
+                            .font(.system(size: 11.5, weight: .semibold))
+                        secretControls(
+                            account: profile.adminSecretAccount,
+                            placeholder: "sk-ant-admin… (\(profile.resolvedOrganizationName))",
+                            draft: anthropicDraftBinding(profile.adminSecretAccount)
+                        )
                     }
                 }
             }
-            .padding(4)
+        }
+
+        SurfaceCard(padding: 14) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("API OpenAI (crédit payé)")
+                        .font(.system(size: 13.5, weight: .semibold))
+                    Spacer()
+                    PillBadge(text: "Pay-as-you-go", color: .secondary)
+                }
+                secretControls(account: .openai, placeholder: "OPENAI_API_KEY", draft: $openaiDraft)
+                Divider().opacity(0.5)
+                secretControls(account: .openaiAdmin, placeholder: "OPENAI_ADMIN_KEY (optionnelle, lecture des coûts mensuels)", draft: $openaiAdminDraft)
+            }
+        }
+
+        SurfaceCard(padding: 14) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("API xAI & Management (crédit payé)")
+                        .font(.system(size: 13.5, weight: .semibold))
+                    Spacer()
+                    PillBadge(text: "Pay-as-you-go", color: .secondary)
+                }
+                secretControls(account: .xai, placeholder: "XAI_API_KEY", draft: $xaiDraft)
+                Divider().opacity(0.5)
+                secretControls(account: .xaiManagement, placeholder: "XAI_MANAGEMENT_KEY (optionnelle, solde prépayé auto)", draft: $xaiMgmtDraft)
+                HStack {
+                    Text("Team ID xAI")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                    TextField("détecté auto ou saisi ici", text: Binding(
+                        get: { model.state.settings.xaiTeamID ?? "" },
+                        set: { v in model.mutate { $0.xaiTeamID = v.trimmingCharacters(in: .whitespaces).isEmpty ? nil : v } }
+                    ))
+                    .textFieldStyle(.roundedBorder)
+                }
+            }
+        }
+
+        SurfaceCard(padding: 14) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("API Gemini (Google AI Studio)")
+                        .font(.system(size: 13.5, weight: .semibold))
+                    Spacer()
+                    Picker("Palier", selection: Binding(
+                        get: { model.state.settings.geminiAPITier },
+                        set: { v in model.mutate { $0.geminiAPITier = v } }
+                    )) {
+                        Text("Auto").tag("auto")
+                        Text("Gratuit").tag("free")
+                        Text("Payant").tag("paid")
+                    }
+                    .labelsHidden()
+                    .frame(width: 110)
+                }
+                secretControls(account: .gemini, placeholder: "GEMINI_API_KEY", draft: $geminiDraft)
+            }
+        }
+
+        SurfaceCard(padding: 14) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("API ElevenLabs (crédits mensuels en direct)")
+                        .font(.system(size: 13.5, weight: .semibold))
+                    Spacer()
+                    PillBadge(text: "Live", color: AIMPalette.surplus)
+                }
+                Text("Lit automatiquement le plan, les crédits restants et la date de renouvellement via `/v1/user/subscription` (`ELEVENLABS_API_KEY` ou `XI_API_KEY`).")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                secretControls(account: .elevenLabs, placeholder: "ELEVENLABS_API_KEY", draft: $elevenLabsDraft)
+            }
+        }
+
+        SurfaceCard(padding: 14) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("API Mammouth AI (optionnel)")
+                    .font(.system(size: 13.5, weight: .semibold))
+                Text("Vérifie ta clé auprès de `api.mammouth.ai/v1/models` et active la carte Mammouth AI.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                secretControls(account: .mammouth, placeholder: "MAMMOUTH_API_KEY", draft: $mammouthDraft)
+            }
         }
     }
 
@@ -554,8 +811,8 @@ struct SettingsView: View {
                 .disabled(!origin.isConfigured || testingKey != nil)
 
                 if origin == .keychain {
-                    Button("Effacer") {
-                        Task { settingsFeedback = await model.clearSecret(account) }
+                    Button("Effacer…") {
+                        pendingClearSecret = account
                     }
                     .buttonStyle(.aimGhost)
                     .controlSize(.small)
@@ -566,135 +823,131 @@ struct SettingsView: View {
 
     // MARK: - Gemini & Budgets Tab
 
+    @ViewBuilder
     private var budgetsTab: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                budgetCard(
-                    title: "API Gemini · 100 $/mois",
-                    config: model.state.settings.geminiAPI,
-                    onChange: { next in model.mutate { $0.geminiAPI = next } },
-                    onStep: { delta in model.adjustBudget(accountID: ProviderKind.geminiAPI.accountID, provider: .geminiAPI, delta: delta) }
-                )
+        budgetCard(
+            title: "API Gemini · 100 $/mois",
+            config: model.state.settings.geminiAPI,
+            onChange: { next in model.mutate { $0.geminiAPI = next } },
+            onStep: { delta in model.adjustBudget(accountID: ProviderKind.geminiAPI.accountID, provider: .geminiAPI, delta: delta) }
+        )
 
-                SurfaceCard(padding: 14) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack {
-                            Text("Gemini · OpenClaw")
-                                .font(.system(size: 13.5, weight: .semibold))
-                            Spacer()
-                            Toggle("Afficher", isOn: Binding(
-                                get: { model.state.settings.geminiOpenClaw.enabled },
-                                set: { v in model.mutate { $0.geminiOpenClaw.enabled = v } }
-                            ))
-                            .controlSize(.small)
-                        }
-                        HStack(spacing: 10) {
-                            OptionalNumberField(
-                                title: "Utilisé (%)",
-                                value: Binding(
-                                    get: { model.state.settings.geminiOpenClaw.usedPercent },
-                                    set: { v in model.mutate { $0.geminiOpenClaw.usedPercent = v } }
-                                )
-                            )
-                            TextField("Sonde shell OpenClaw (JSON facultatif)", text: Binding(
-                                get: { model.state.settings.geminiOpenClaw.probeCommand ?? "" },
-                                set: { v in
-                                    let t = v.trimmingCharacters(in: .whitespacesAndNewlines)
-                                    model.mutate { $0.geminiOpenClaw.probeCommand = t.isEmpty ? nil : t }
-                                }
-                            ))
-                            .textFieldStyle(.roundedBorder)
-                            .font(.system(size: 11.5, design: .monospaced))
-                        }
-                    }
+        SurfaceCard(padding: 14) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("Gemini · OpenClaw")
+                        .font(.system(size: 13.5, weight: .semibold))
+                    Spacer()
+                    Toggle("Afficher", isOn: Binding(
+                        get: { model.state.settings.geminiOpenClaw.enabled },
+                        set: { v in model.mutate { $0.geminiOpenClaw.enabled = v } }
+                    ))
+                    .controlSize(.small)
                 }
-
-                SurfaceCard(padding: 14) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack {
-                            Text("Mammouth AI")
-                                .font(.system(size: 13.5, weight: .semibold))
-                            Spacer()
-                            Toggle("Afficher", isOn: Binding(
-                                get: { model.state.settings.mammouth.enabled },
-                                set: { v in model.mutate { $0.mammouth.enabled = v } }
-                            ))
-                            .controlSize(.small)
+                HStack(spacing: 10) {
+                    OptionalNumberField(
+                        title: "Utilisé (%)",
+                        value: Binding(
+                            get: { model.state.settings.geminiOpenClaw.usedPercent },
+                            set: { v in model.mutate { $0.geminiOpenClaw.usedPercent = v } }
+                        )
+                    )
+                    TextField("Sonde shell OpenClaw (JSON facultatif)", text: Binding(
+                        get: { model.state.settings.geminiOpenClaw.probeCommand ?? "" },
+                        set: { v in
+                            let trimmed = v.trimmingCharacters(in: .whitespacesAndNewlines)
+                            model.mutate { $0.geminiOpenClaw.probeCommand = trimmed.isEmpty ? nil : trimmed }
                         }
-                        HStack(spacing: 10) {
-                            Picker("Formule", selection: Binding(
-                                get: { model.state.settings.mammouth.planName },
-                                set: { v in model.mutate { $0.mammouth.planName = v } }
-                            )) {
-                                Text("Starter").tag("Starter")
-                                Text("Standard").tag("Standard")
-                                Text("Expert").tag("Expert")
-                                Text("API").tag("API")
-                            }
-                            .labelsHidden()
-                            .frame(width: 110)
-                            OptionalNumberField(
-                                title: "Utilisé (%)",
-                                value: Binding(
-                                    get: { model.state.settings.mammouth.usedPercent },
-                                    set: { v in model.mutate { $0.mammouth.usedPercent = v } }
-                                )
-                            )
-                            TextField("Sonde shell Mammouth (facultatif)", text: Binding(
-                                get: { model.state.settings.mammouth.probeCommand ?? "" },
-                                set: { v in
-                                    let t = v.trimmingCharacters(in: .whitespacesAndNewlines)
-                                    model.mutate { $0.mammouth.probeCommand = t.isEmpty ? nil : t }
-                                }
-                            ))
-                            .textFieldStyle(.roundedBorder)
-                            .font(.system(size: 11.5, design: .monospaced))
-                        }
-                    }
+                    ))
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 11.5, design: .monospaced))
                 }
+            }
+        }
 
-                budgetCard(
-                    title: "Crédits mensuels Gemini (AI Pro / Ultra)",
-                    config: model.state.settings.geminiMonthly,
-                    onChange: { next in model.mutate { $0.geminiMonthly = next } },
-                    onStep: { delta in model.adjustBudget(accountID: ProviderKind.geminiMonthlyCredits.accountID, provider: .geminiMonthlyCredits, delta: delta) }
-                )
-
-                budgetCard(
-                    title: "Budget API xAI (USD)",
-                    config: model.state.settings.xaiAPI,
-                    onChange: { next in model.mutate { $0.xaiAPI = next } },
-                    onStep: { delta in model.adjustBudget(accountID: ProviderKind.xaiAPI.accountID, provider: .xaiAPI, delta: delta) }
-                )
-
-                SurfaceCard(padding: 14) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Offres personnalisées")
-                            .font(.system(size: 13.5, weight: .semibold))
-                        HStack(spacing: 8) {
-                            TextField("Nom de l'offre", text: $newOfferName)
-                                .textFieldStyle(.roundedBorder)
-                            Button("Ajouter") {
-                                model.addOffer(named: newOfferName)
-                                newOfferName = ""
-                            }
-                            .buttonStyle(.aimProminent)
-                            .controlSize(.small)
-                            .disabled(newOfferName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        SurfaceCard(padding: 14) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("Mammouth AI")
+                        .font(.system(size: 13.5, weight: .semibold))
+                    Spacer()
+                    Toggle("Afficher", isOn: Binding(
+                        get: { model.state.settings.mammouth.enabled },
+                        set: { v in model.mutate { $0.mammouth.enabled = v } }
+                    ))
+                    .controlSize(.small)
+                }
+                HStack(spacing: 10) {
+                    Picker("Formule", selection: Binding(
+                        get: { model.state.settings.mammouth.planName },
+                        set: { v in model.mutate { $0.mammouth.planName = v } }
+                    )) {
+                        Text("Starter").tag("Starter")
+                        Text("Standard").tag("Standard")
+                        Text("Expert").tag("Expert")
+                        Text("API").tag("API")
+                    }
+                    .labelsHidden()
+                    .frame(width: 110)
+                    OptionalNumberField(
+                        title: "Utilisé (%)",
+                        value: Binding(
+                            get: { model.state.settings.mammouth.usedPercent },
+                            set: { v in model.mutate { $0.mammouth.usedPercent = v } }
+                        )
+                    )
+                    TextField("Sonde shell Mammouth (facultatif)", text: Binding(
+                        get: { model.state.settings.mammouth.probeCommand ?? "" },
+                        set: { v in
+                            let trimmed = v.trimmingCharacters(in: .whitespacesAndNewlines)
+                            model.mutate { $0.mammouth.probeCommand = trimmed.isEmpty ? nil : trimmed }
                         }
-                        ForEach(model.state.settings.customOffers) { offer in
-                            HStack {
-                                Text(offer.name).font(.system(size: 12.5, weight: .medium))
-                                Spacer()
-                                Button("Retirer") { model.removeOffer(offer.id) }
-                                    .buttonStyle(.borderless)
-                                    .foregroundStyle(AIMPalette.critical)
-                            }
-                        }
+                    ))
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 11.5, design: .monospaced))
+                }
+            }
+        }
+
+        budgetCard(
+            title: "Crédits mensuels Gemini (AI Pro / Ultra)",
+            config: model.state.settings.geminiMonthly,
+            onChange: { next in model.mutate { $0.geminiMonthly = next } },
+            onStep: { delta in model.adjustBudget(accountID: ProviderKind.geminiMonthlyCredits.accountID, provider: .geminiMonthlyCredits, delta: delta) }
+        )
+
+        budgetCard(
+            title: "Budget API xAI (USD)",
+            config: model.state.settings.xaiAPI,
+            onChange: { next in model.mutate { $0.xaiAPI = next } },
+            onStep: { delta in model.adjustBudget(accountID: ProviderKind.xaiAPI.accountID, provider: .xaiAPI, delta: delta) }
+        )
+
+        SurfaceCard(padding: 14) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Offres personnalisées")
+                    .font(.system(size: 13.5, weight: .semibold))
+                HStack(spacing: 8) {
+                    TextField("Nom de l'offre", text: $newOfferName)
+                        .textFieldStyle(.roundedBorder)
+                    Button("Ajouter") {
+                        model.addOffer(named: newOfferName)
+                        newOfferName = ""
+                    }
+                    .buttonStyle(.aimProminent)
+                    .controlSize(.small)
+                    .disabled(newOfferName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+                ForEach(model.state.settings.customOffers) { offer in
+                    HStack {
+                        Text(offer.name).font(.system(size: 12.5, weight: .medium))
+                        Spacer()
+                        Button("Retirer") { model.removeOffer(offer.id) }
+                            .buttonStyle(.borderless)
+                            .foregroundStyle(AIMPalette.critical)
                     }
                 }
             }
-            .padding(4)
         }
     }
 
@@ -741,7 +994,11 @@ struct SettingsView: View {
 
                 HStack(spacing: 8) {
                     Button("−10") { onStep(-10) }
+                        .buttonStyle(.aimGhost)
+                        .controlSize(.small)
                     Button("+10") { onStep(10) }
+                        .buttonStyle(.aimGhost)
+                        .controlSize(.small)
                     Spacer()
                     Toggle("Validité :", isOn: Binding(
                         get: { config.validUntil != nil },
@@ -753,16 +1010,14 @@ struct SettingsView: View {
                             .labelsHidden()
                     }
                 }
-                .buttonStyle(.aimGhost)
-                .controlSize(.small)
 
                 HStack(spacing: 8) {
                     TextField("Sonde shell facultative (JSON)", text: Binding(
                         get: { config.probeCommand ?? "" },
                         set: { v in
                             var c = config
-                            let t = v.trimmingCharacters(in: .whitespacesAndNewlines)
-                            c.probeCommand = t.isEmpty ? nil : t
+                            let trimmed = v.trimmingCharacters(in: .whitespacesAndNewlines)
+                            c.probeCommand = trimmed.isEmpty ? nil : trimmed
                             onChange(c)
                         }
                     ))
@@ -783,9 +1038,11 @@ struct SettingsView: View {
 
     // MARK: - Projects Tab
 
+    @ViewBuilder
     private var projectsTab: some View {
-        Form {
-            Section("Fichiers .env (lecture seule)") {
+        SurfaceCard(padding: 14) {
+            VStack(alignment: .leading, spacing: 9) {
+                SectionTitleRow(title: "Fichiers .env locaux (lecture seule)")
                 TextField("Dossier", text: Binding(
                     get: { model.state.settings.envDirectory },
                     set: { v in model.mutate { $0.envDirectory = v } }
@@ -796,30 +1053,52 @@ struct SettingsView: View {
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
             }
+        }
 
-            Section("Dossiers projets scannés (lecture seule)") {
+        SurfaceCard(padding: 14) {
+            VStack(alignment: .leading, spacing: 10) {
+                SectionTitleRow(title: "Dossiers projets scannés (lecture seule)")
                 if model.state.settings.projectRoots.isEmpty {
-                    Text("Aucun dossier configuré.").foregroundStyle(.secondary)
+                    Text("Aucun dossier configuré.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
                 } else {
                     ForEach(model.state.settings.projectRoots, id: \.self) { root in
                         HStack {
-                            Text(root).font(.system(size: 12, design: .monospaced))
+                            Image(systemName: "folder")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                            Text(root)
+                                .font(.system(size: 12, design: .monospaced))
                             Spacer()
                             Button("Retirer") { model.removeRoot(root) }
                                 .buttonStyle(.borderless)
                                 .foregroundStyle(AIMPalette.critical)
+                                .controlSize(.small)
                         }
                     }
                 }
-                HStack {
-                    TextField("~/Coding ou ~/Projects", text: $newRoot).textFieldStyle(.roundedBorder)
-                    Button("Ajouter") { model.addRoot(newRoot); newRoot = "" }
-                        .disabled(newRoot.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                HStack(spacing: 8) {
+                    TextField("~/Coding ou ~/Projects", text: $newRoot)
+                        .textFieldStyle(.roundedBorder)
+                    Button("Ajouter") {
+                        model.addRoot(newRoot)
+                        newRoot = ""
+                    }
+                    .buttonStyle(.aimProminent)
+                    .controlSize(.small)
+                    .disabled(newRoot.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
                     Button("Parcourir…") { importingFolder = true }
+                        .buttonStyle(.aimGhost)
+                        .controlSize(.small)
                 }
             }
+        }
 
-            Section("Scanner") {
+        SurfaceCard(padding: 14) {
+            VStack(alignment: .leading, spacing: 9) {
+                SectionTitleRow(title: "Scanner de backlog")
                 Toggle("Lire les issues GitHub ouvertes via `gh`", isOn: Binding(
                     get: { model.state.settings.includeGitHubIssues },
                     set: { v in model.mutate { $0.includeGitHubIssues = v } }
@@ -829,7 +1108,6 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
         }
-        .formStyle(.grouped)
     }
 }
 

@@ -201,4 +201,127 @@ final class SurplusAndStoreTests: XCTestCase {
         let second = await engine.refresh(now: now.addingTimeInterval(10 * 60))
         XCTAssertTrue(second.activeAccounts.contains(where: { $0.accountID == "grok" }), "Transient collector failure must retain recent live snapshot")
     }
+
+    func testQuotaHealthDistinguishesExhaustedFromEndOfCycleOnPace() {
+        let engine = SurplusEngine()
+
+        // 90% used with 1h left in a 7-day cycle (~99.4% elapsed) -> on pace (.warm, isEndOfCycleOnPace), NOT critical!
+        let endOfCycle = engine.metrics(
+            for: QuotaWindow(
+                kind: .weekly,
+                label: "Hebdo",
+                usedPercent: 90,
+                resetsAt: now.addingTimeInterval(3600),
+                windowSeconds: 7 * 86_400
+            ),
+            now: now
+        )
+        XCTAssertFalse(endOfCycle.isExhausted)
+        XCTAssertTrue(endOfCycle.isEndOfCycleOnPace)
+        XCTAssertEqual(endOfCycle.health, .warm)
+
+        // 92% used early in the week (~30% elapsed) -> genuinely critical!
+        let earlyBurn = engine.metrics(
+            for: QuotaWindow(
+                kind: .weekly,
+                label: "Hebdo",
+                usedPercent: 92,
+                resetsAt: now.addingTimeInterval(5 * 86_400),
+                windowSeconds: 7 * 86_400
+            ),
+            now: now
+        )
+        XCTAssertFalse(earlyBurn.isExhausted)
+        XCTAssertFalse(earlyBurn.isEndOfCycleOnPace)
+        XCTAssertEqual(earlyBurn.health, .critical)
+
+        // 100% used -> exhausted!
+        let exhausted = engine.metrics(
+            for: QuotaWindow(
+                kind: .weekly,
+                label: "Hebdo",
+                usedPercent: 100,
+                resetsAt: now.addingTimeInterval(24 * 3600),
+                windowSeconds: 7 * 86_400
+            ),
+            now: now
+        )
+        XCTAssertTrue(exhausted.isExhausted)
+        XCTAssertEqual(exhausted.health, .critical)
+        XCTAssertEqual(AIMFormat.amount(-0.001, unit: "USD"), "0 $")
+    }
+
+    func testTaskEditingDismissedSuggestionsAndBatchLocalKeyAssignment() async throws {
+        let engine = AIMEngine(
+            store: MemoryStore(),
+            secrets: MemorySecretStore(),
+            home: FileManager.default.temporaryDirectory.path
+        )
+        var state = await engine.addTask(
+            title: "Nettoyer tests",
+            details: "V1",
+            category: .improvements,
+            projectPath: nil,
+            effort: .small,
+            isPassive: true,
+            autoLaunch: false,
+            priority: .normal,
+            affinity: .auto,
+            now: now
+        )
+        let manual = try XCTUnwrap(state.suggestions.first(where: { $0.origin == "manual" }))
+        state = await engine.updateTask(
+            id: manual.id,
+            title: "Nettoyer tests unitaires",
+            details: "V2 détaillé",
+            category: .bugs,
+            projectPath: "/tmp/aim",
+            effort: .large,
+            isPassive: true,
+            autoLaunch: true,
+            priority: .high,
+            affinity: .claude,
+            now: now
+        )
+        let updated = try XCTUnwrap(state.suggestions.first(where: { $0.id == manual.id }))
+        XCTAssertEqual(updated.title, "Nettoyer tests unitaires")
+        XCTAssertEqual(updated.detail, "V2 détaillé")
+        XCTAssertEqual(updated.category, .bugs)
+        XCTAssertEqual(updated.effort, .large)
+        XCTAssertTrue(updated.autoLaunch)
+        XCTAssertEqual(updated.priority, .high)
+        XCTAssertEqual(updated.affinity, .claude)
+
+        // Batch local key assignment
+        state = await engine.assignLocalEnvKeys(candidateIDs: ["env|ANTHROPIC_API_KEY", "voxcut.env|ANTHROPIC_API_KEY"], toOrgID: "claude-enp", now: now)
+        XCTAssertEqual(state.settings.localKeyAssignments["env|ANTHROPIC_API_KEY"], "claude-enp")
+        XCTAssertEqual(state.settings.localKeyAssignments["voxcut.env|ANTHROPIC_API_KEY"], "claude-enp")
+
+        // SuggestionEngine dismissed IDs
+        let scan = ProjectScanResult(
+            projects: [
+                ProjectInsight(path: "/tmp/alpha", name: "alpha", branch: nil, dirtyFiles: [], lastCommitAt: now.addingTimeInterval(-20 * 86_400), markers: [], taskItems: [], issues: []),
+                ProjectInsight(path: "/tmp/beta", name: "beta", branch: nil, dirtyFiles: [], lastCommitAt: now.addingTimeInterval(-20 * 86_400), markers: [], taskItems: [], issues: [])
+            ],
+            notes: []
+        )
+        let filtered = SuggestionEngine.make(
+            scan: scan,
+            manuals: [],
+            reports: [],
+            ranking: [],
+            dismissedIDs: ["stalled:/tmp/alpha"],
+            now: now
+        )
+        XCTAssertFalse(filtered.contains(where: { $0.id == "stalled:/tmp/alpha" }))
+        XCTAssertTrue(filtered.contains(where: { $0.id == "stalled:/tmp/beta" }))
+
+        // Legacy AppSettings JSON decoding defaults new UI/GUI settings cleanly
+        let legacyJSON = Data(#"{"appearance":"dark","demoMode":false}"#.utf8)
+        let decoded = try JSONDecoder().decode(AppSettings.self, from: legacyJSON)
+        XCTAssertTrue(decoded.showInDockWhenOpen)
+        XCTAssertEqual(decoded.menuBarBadgeMode, .cliSurplus)
+        XCTAssertEqual(decoded.pinnedMenuBarAccountID, "claude")
+        XCTAssertTrue(decoded.dismissedSuggestionIDs.isEmpty)
+    }
 }

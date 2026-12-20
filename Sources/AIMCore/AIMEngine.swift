@@ -163,6 +163,19 @@ public actor AIMEngine {
     }
 
     @discardableResult
+    public func assignLocalEnvKeys(candidateIDs: [String], toOrgID: String?, now: Date = Date()) -> DashboardState {
+        updateSettings({ settings in
+            for id in candidateIDs {
+                if let toOrgID, !toOrgID.isEmpty {
+                    settings.localKeyAssignments[id] = toOrgID
+                } else {
+                    settings.localKeyAssignments.removeValue(forKey: id)
+                }
+            }
+        }, now: now)
+    }
+
+    @discardableResult
     public func adjustBudget(accountID: String, provider: ProviderKind, delta: Double, now: Date = Date()) -> DashboardState {
         var settings = loadSettingsSafe()
         switch provider {
@@ -337,6 +350,38 @@ public actor AIMEngine {
             createdAt: now
         )
         try? store.upsertTask(task)
+        return rebuild(now: now)
+    }
+
+    @discardableResult
+    public func updateTask(
+        id: String,
+        title: String,
+        details: String,
+        category: SuggestionCategory,
+        projectPath: String?,
+        effort: Effort,
+        isPassive: Bool,
+        autoLaunch: Bool,
+        priority: TaskPriority,
+        affinity: AccountAffinity,
+        now: Date = Date()
+    ) -> DashboardState {
+        let raw = id.hasPrefix("manual:") ? String(id.dropFirst("manual:".count)) : id
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return rebuild(now: now) }
+        if var task = (try? store.loadTasks())?.first(where: { $0.id == raw }) {
+            task.title = trimmed
+            task.details = details.trimmingCharacters(in: .whitespacesAndNewlines)
+            task.category = category
+            task.projectPath = projectPath
+            task.effort = effort
+            task.autoLaunch = autoLaunch
+            task.isPassive = isPassive || autoLaunch
+            task.priority = priority
+            task.affinity = affinity
+            try? store.upsertTask(task)
+        }
         return rebuild(now: now)
     }
 
@@ -531,6 +576,7 @@ public actor AIMEngine {
             manuals: tasks,
             reports: activeReports,
             ranking: ranking,
+            dismissedIDs: Set(settings.dismissedSuggestionIDs),
             now: now
         )
 

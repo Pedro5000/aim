@@ -873,6 +873,22 @@ public struct AutopilotRunRecord: Codable, Equatable, Sendable, Identifiable {
     }
 }
 
+public enum MenuBarBadgeMode: String, Codable, CaseIterable, Sendable {
+    case cliSurplus
+    case pinnedAccount
+    case alertsOnly
+    case iconOnly
+
+    public var title: String {
+        switch self {
+        case .cliSurplus: return "Marge CLI & urgences"
+        case .pinnedAccount: return "Compte épinglé (%)"
+        case .alertsOnly: return "Urgences uniquement"
+        case .iconOnly: return "Icône seule"
+        }
+    }
+}
+
 public struct AppSettings: Codable, Equatable, Sendable {
     public var appearance: AppearanceMode
     public var demoMode: Bool
@@ -880,6 +896,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var showIdentity: Bool
     public var showSessionWindows: Bool
     public var globalHotkeyEnabled: Bool
+    public var showInDockWhenOpen: Bool
+    public var menuBarBadgeMode: MenuBarBadgeMode
+    public var pinnedMenuBarAccountID: String?
+    public var dismissedSuggestionIDs: [String]
     public var refreshMinutes: Int
     public var terminal: TerminalApp
     public var itermOpenInHotkeyWindow: Bool
@@ -924,6 +944,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
             showIdentity: true,
             showSessionWindows: false,
             globalHotkeyEnabled: true,
+            showInDockWhenOpen: true,
+            menuBarBadgeMode: .cliSurplus,
+            pinnedMenuBarAccountID: "claude",
+            dismissedSuggestionIDs: [],
             refreshMinutes: 10,
             terminal: .iterm2,
             itermOpenInHotkeyWindow: true,
@@ -961,6 +985,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
         showIdentity: Bool = true,
         showSessionWindows: Bool = false,
         globalHotkeyEnabled: Bool = true,
+        showInDockWhenOpen: Bool = true,
+        menuBarBadgeMode: MenuBarBadgeMode = .cliSurplus,
+        pinnedMenuBarAccountID: String? = "claude",
+        dismissedSuggestionIDs: [String] = [],
         refreshMinutes: Int = 10,
         terminal: TerminalApp = .iterm2,
         itermOpenInHotkeyWindow: Bool = true,
@@ -995,6 +1023,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.showIdentity = showIdentity
         self.showSessionWindows = showSessionWindows
         self.globalHotkeyEnabled = globalHotkeyEnabled
+        self.showInDockWhenOpen = showInDockWhenOpen
+        self.menuBarBadgeMode = menuBarBadgeMode
+        self.pinnedMenuBarAccountID = pinnedMenuBarAccountID
+        self.dismissedSuggestionIDs = dismissedSuggestionIDs
         self.refreshMinutes = refreshMinutes
         self.terminal = terminal
         self.itermOpenInHotkeyWindow = itermOpenInHotkeyWindow
@@ -1038,6 +1070,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case appearance, demoMode, autoDemoFallback, showIdentity, showSessionWindows, globalHotkeyEnabled, refreshMinutes
+        case showInDockWhenOpen, menuBarBadgeMode, pinnedMenuBarAccountID, dismissedSuggestionIDs
         case terminal, itermOpenInHotkeyWindow, passAPIKeyToSession, grokSharesXWeeklyPool
         case projectRoots, includeGitHubIssues
         case underUsedMinElapsed, underUsedMinSurplus, rollingDays
@@ -1056,6 +1089,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
         showIdentity = try c.decodeIfPresent(Bool.self, forKey: .showIdentity) ?? d.showIdentity
         showSessionWindows = try c.decodeIfPresent(Bool.self, forKey: .showSessionWindows) ?? d.showSessionWindows
         globalHotkeyEnabled = try c.decodeIfPresent(Bool.self, forKey: .globalHotkeyEnabled) ?? d.globalHotkeyEnabled
+        showInDockWhenOpen = try c.decodeIfPresent(Bool.self, forKey: .showInDockWhenOpen) ?? d.showInDockWhenOpen
+        menuBarBadgeMode = try c.decodeIfPresent(MenuBarBadgeMode.self, forKey: .menuBarBadgeMode) ?? d.menuBarBadgeMode
+        pinnedMenuBarAccountID = try c.decodeIfPresent(String.self, forKey: .pinnedMenuBarAccountID) ?? d.pinnedMenuBarAccountID
+        dismissedSuggestionIDs = try c.decodeIfPresent([String].self, forKey: .dismissedSuggestionIDs) ?? d.dismissedSuggestionIDs
         refreshMinutes = try c.decodeIfPresent(Int.self, forKey: .refreshMinutes) ?? d.refreshMinutes
         terminal = try c.decodeIfPresent(TerminalApp.self, forKey: .terminal) ?? d.terminal
         itermOpenInHotkeyWindow = try c.decodeIfPresent(Bool.self, forKey: .itermOpenInHotkeyWindow) ?? d.itermOpenInHotkeyWindow
@@ -1111,11 +1148,27 @@ public enum QuotaHealth: String, Codable, Comparable, Sendable {
         lhs.severity < rhs.severity
     }
 
-    public static func evaluate(usedPercent: Double?, underUsed: Bool, hasSignal: Bool) -> QuotaHealth {
+    public static func evaluate(
+        usedPercent: Double?,
+        elapsedPercent: Double? = nil,
+        underUsed: Bool,
+        hasSignal: Bool
+    ) -> QuotaHealth {
         guard hasSignal, let usedPercent else { return .silent }
-        if usedPercent >= 90 { return .critical }
+        if usedPercent >= 99.5 { return .critical }
         if underUsed { return .surplus }
-        if usedPercent >= 75 { return .warm }
+        if usedPercent >= 90 {
+            if let elapsed = elapsedPercent, elapsed >= 85, usedPercent <= elapsed + 4 {
+                return .warm
+            }
+            return .critical
+        }
+        if usedPercent >= 75 {
+            if let elapsed = elapsedPercent, elapsed >= 80, usedPercent <= elapsed + 2 {
+                return .moderate
+            }
+            return .warm
+        }
         if usedPercent >= 50 { return .moderate }
         return .healthy
     }
@@ -1142,6 +1195,19 @@ public struct WindowMetrics: Equatable, Sendable, Identifiable {
     public var detail: String?
     public var summaryLine: String?
     public var health: QuotaHealth
+
+    public var isExhausted: Bool {
+        guard hasSignal, !isBlockedByParent else { return false }
+        if let rem = remainingPercent, rem <= 0.5 { return true }
+        if let used = usedPercent, used >= 99.5 { return true }
+        return false
+    }
+
+    public var isEndOfCycleOnPace: Bool {
+        guard hasSignal, !isExhausted, !isBlockedByParent,
+              let used = usedPercent, let elapsed = elapsedPercent else { return false }
+        return used >= 85 && elapsed >= 85 && used <= elapsed + 4
+    }
 
     public init(
         kind: WindowKind,
@@ -1292,6 +1358,24 @@ public struct AccountReport: Equatable, Sendable, Identifiable {
     public var launchURL: String?
     public var launchEnvironmentName: String?
     public var launchEnvOverrides: [String: String]
+
+    public var isExhausted: Bool {
+        let primaries = windows.filter {
+            !$0.isBlockedByParent && $0.hasSignal && (
+                $0.kind == .weekly || $0.kind == .daily || ($0.kind == .monthly && provider != .claudeProfile)
+            )
+        }
+        if !primaries.isEmpty {
+            return primaries.allSatisfy(\.isExhausted)
+        }
+        return headline?.isExhausted == true
+    }
+
+    public var isEndOfCycleOnPace: Bool {
+        guard !isExhausted else { return false }
+        return headline?.isEndOfCycleOnPace == true
+            || windows.contains(where: { ($0.kind == .weekly || $0.kind == .daily) && $0.isEndOfCycleOnPace })
+    }
 
     public init(
         accountID: String,

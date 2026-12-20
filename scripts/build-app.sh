@@ -118,7 +118,7 @@ if $INSTALL_MODE; then
   fi
   echo "Installé dans $DEST"
   if [[ "${2:-}" == "--background" ]]; then
-    open -g "$DEST"
+    open -g "$DEST" --args --background
   else
     open "$DEST"
   fi
