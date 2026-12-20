@@ -55,7 +55,7 @@ struct DiagnosticsView: View {
                                 NSPasteboard.general.setString("brew install --cask codexbar", forType: .string)
                                 model.statusMessage = "Commande `brew install --cask codexbar` copiée."
                             }
-                            .buttonStyle(.bordered)
+                            .buttonStyle(.aimGhost)
                             .controlSize(.small)
                         }
                     }
@@ -75,10 +75,10 @@ struct DiagnosticsView: View {
                             }
                             Spacer()
                             Button("Copier") { model.copyAgentExportPath() }
-                                .buttonStyle(.bordered)
+                                .buttonStyle(.aimGhost)
                                 .controlSize(.small)
                             Button("Finder") { model.revealAgentExportInFinder() }
-                                .buttonStyle(.bordered)
+                                .buttonStyle(.aimGhost)
                                 .controlSize(.small)
                         }
                         Divider().opacity(0.4)

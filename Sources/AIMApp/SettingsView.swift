@@ -274,7 +274,7 @@ struct SettingsView: View {
                         .textFieldStyle(.roundedBorder)
                         .font(.system(size: 12, design: .monospaced))
                     Button("Ajouter") { addProfile() }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(.aimProminent)
                         .controlSize(.small)
                         .disabled(AnthropicProfileConfig.makeProfile(id: newProfileID, organizationName: nil, configDir: nil) == nil)
                 }
@@ -533,7 +533,7 @@ struct SettingsView: View {
                     draft.wrappedValue = ""
                     Task { settingsFeedback = await model.saveSecret(account, value: val) }
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.aimProminent)
                 .controlSize(.small)
                 .disabled(draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
@@ -549,7 +549,7 @@ struct SettingsView: View {
                 } label: {
                     if testingKey == account.rawValue { ProgressView().controlSize(.small) } else { Text("Tester") }
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(.aimGhost)
                 .controlSize(.small)
                 .disabled(!origin.isConfigured || testingKey != nil)
 
@@ -557,7 +557,7 @@ struct SettingsView: View {
                     Button("Effacer") {
                         Task { settingsFeedback = await model.clearSecret(account) }
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.aimGhost)
                     .controlSize(.small)
                 }
             }
@@ -678,7 +678,7 @@ struct SettingsView: View {
                                 model.addOffer(named: newOfferName)
                                 newOfferName = ""
                             }
-                            .buttonStyle(.borderedProminent)
+                            .buttonStyle(.aimProminent)
                             .controlSize(.small)
                             .disabled(newOfferName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         }
@@ -753,7 +753,7 @@ struct SettingsView: View {
                             .labelsHidden()
                     }
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(.aimGhost)
                 .controlSize(.small)
 
                 HStack(spacing: 8) {
@@ -773,7 +773,7 @@ struct SettingsView: View {
                         let cmd = config.probeCommand ?? ""
                         Task { settingsFeedback = await model.testProbe(cmd) }
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.aimGhost)
                     .controlSize(.small)
                     .disabled((config.probeCommand ?? "").isEmpty)
                 }

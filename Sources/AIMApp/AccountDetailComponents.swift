@@ -188,7 +188,7 @@ struct OpportunityBannerStrip: View {
                         Label("Lancer", systemImage: "play.fill")
                             .font(.system(size: 10.5, weight: .semibold))
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.aimProminent)
                     .tint(color)
                     .controlSize(.mini)
                 }
@@ -362,7 +362,7 @@ struct AccountCardView: View {
                             Button("−10") { onAdjust(-10) }
                             Button("+10") { onAdjust(10) }
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.aimGhost)
                         .controlSize(.small)
                     }
 
@@ -370,7 +370,7 @@ struct AccountCardView: View {
                         Button(action: onEdit) {
                             Image(systemName: "pencil")
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.aimGhost)
                         .controlSize(.small)
                         .help("Modifier crédits, essai Duet et dates de validité")
                     }
@@ -389,14 +389,14 @@ struct AccountCardView: View {
                                 }
                             }
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.aimGhost)
                         .controlSize(.small)
                         .help("Voir les crédits API offerts et les clés liées")
                     }
 
                     if let onOpenDuet {
                         Button("Duet", action: onOpenDuet)
-                            .buttonStyle(.bordered)
+                            .buttonStyle(.aimGhost)
                             .controlSize(.small)
                             .help("Ouvrir Claude Duet")
                     }
@@ -409,7 +409,7 @@ struct AccountCardView: View {
                             systemImage: account.launchURL != nil ? "arrow.up.right.square" : "terminal"
                         )
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.aimProminent)
                     .tint(providerColor)
                     .controlSize(.small)
                 }

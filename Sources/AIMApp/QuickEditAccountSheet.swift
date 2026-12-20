@@ -113,7 +113,7 @@ private struct AnthropicProfileQuickEditor: View {
                     save()
                     onClose()
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.aimProminent)
                 .keyboardShortcut(.defaultAction)
             }
         }
@@ -192,7 +192,7 @@ private struct OpenClawQuickEditor: View {
                 Button("50 %") { usedPercent = 50 }
                 Button("100 % (épuisé)") { usedPercent = 100 }
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(.aimGhost)
             .controlSize(.small)
 
             HStack(spacing: 10) {
@@ -242,7 +242,7 @@ private struct OpenClawQuickEditor: View {
                     }
                     onClose()
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.aimProminent)
                 .keyboardShortcut(.defaultAction)
             }
         }
@@ -309,7 +309,7 @@ private struct GeminiAPIQuickEditor: View {
                     }
                     onClose()
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.aimProminent)
                 .keyboardShortcut(.defaultAction)
             }
         }
@@ -363,7 +363,7 @@ private struct MammouthQuickEditor: View {
                 Button("50 %") { usedPercent = 50 }
                 Button("100 %") { usedPercent = 100 }
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(.aimGhost)
             .controlSize(.small)
 
             Toggle("Date de renouvellement / reset", isOn: $hasReset)
@@ -402,7 +402,7 @@ private struct MammouthQuickEditor: View {
                     }
                     onClose()
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.aimProminent)
                 .keyboardShortcut(.defaultAction)
             }
         }

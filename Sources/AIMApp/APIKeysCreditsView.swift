@@ -249,14 +249,14 @@ struct APIKeysCreditsView: View {
                     } label: {
                         Label("Copier résumé", systemImage: "doc.on.doc")
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.aimProminent)
                     .tint(AIMPalette.surplus)
                     .controlSize(.small)
 
                     Button("Copier chemin") {
                         model.copyAgentExportPath()
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.aimGhost)
                     .controlSize(.small)
 
                     Button {
@@ -264,7 +264,7 @@ struct APIKeysCreditsView: View {
                     } label: {
                         Image(systemName: "folder")
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.aimGhost)
                     .controlSize(.small)
                     .help("Afficher quotas.json dans le Finder")
                 }
@@ -404,20 +404,20 @@ struct APIKeysCreditsView: View {
                         Button { addingKeyForPool = pool } label: {
                             Label("Clé", systemImage: "plus")
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.aimGhost)
                         .controlSize(.small)
 
                         Button { editingPoolCredits = pool } label: {
                             Image(systemName: "pencil")
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.aimGhost)
                         .controlSize(.small)
                         .help("Modifier le solde prépayé")
 
                         Button { onOpenSettings() } label: {
                             Image(systemName: "key")
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.aimGhost)
                         .controlSize(.small)
                         .help("Configurer la clé dans le Trousseau (Réglages)")
 
@@ -425,7 +425,7 @@ struct APIKeysCreditsView: View {
                             Button { NSWorkspace.shared.open(url) } label: {
                                 Image(systemName: "arrow.up.right.square")
                             }
-                            .buttonStyle(.bordered)
+                            .buttonStyle(.aimGhost)
                             .controlSize(.small)
                             .help("Ouvrir la console Billing")
                         }
@@ -565,7 +565,7 @@ struct APIKeysCreditsView: View {
                         } label: {
                             Label("Clé", systemImage: "plus")
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.aimGhost)
                         .controlSize(.small)
 
                         Button {
@@ -573,7 +573,7 @@ struct APIKeysCreditsView: View {
                         } label: {
                             Image(systemName: "pencil")
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.aimGhost)
                         .controlSize(.small)
                         .help("Modifier crédits offerts, solde prépayé et date de validité")
 
@@ -583,7 +583,7 @@ struct APIKeysCreditsView: View {
                             } label: {
                                 Image(systemName: "arrow.up.right.square")
                             }
-                            .buttonStyle(.bordered)
+                            .buttonStyle(.aimGhost)
                             .controlSize(.small)
                             .help("Ouvrir la console Billing / API Keys")
                         }
@@ -741,7 +741,7 @@ struct APIKeysCreditsView: View {
                                 .font(.system(size: 11.5))
                         }
                         Button("+ Ajouter une clé") { addingKeyForPool = pool }
-                            .buttonStyle(.bordered)
+                            .buttonStyle(.aimGhost)
                             .controlSize(.mini)
                     }
                     .padding(.horizontal, 16)
@@ -1104,7 +1104,7 @@ private struct APIKeyEditorSheet: View {
                     model.upsertAPIKey(record)
                     dismiss()
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.aimProminent)
                 .keyboardShortcut(.defaultAction)
                 .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
@@ -1202,7 +1202,7 @@ private struct PoolCreditsEditorSheet: View {
                     )
                     dismiss()
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.aimProminent)
                 .keyboardShortcut(.defaultAction)
             }
         }

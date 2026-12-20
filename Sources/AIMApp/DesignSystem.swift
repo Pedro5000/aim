@@ -512,3 +512,113 @@ enum MenuBarIconRenderer {
         return image
     }()
 }
+
+// MARK: - Buttons
+
+struct AIMButtonStyle: ButtonStyle {
+    enum Kind { case ghost, tinted, prominent }
+    var kind: Kind = .ghost
+
+    func makeBody(configuration: Configuration) -> some View {
+        AIMButtonBody(kind: kind, configuration: configuration)
+    }
+}
+
+extension ButtonStyle where Self == AIMButtonStyle {
+    static var aimGhost: AIMButtonStyle { AIMButtonStyle(kind: .ghost) }
+    static var aimTinted: AIMButtonStyle { AIMButtonStyle(kind: .tinted) }
+    static var aimProminent: AIMButtonStyle { AIMButtonStyle(kind: .prominent) }
+}
+
+private struct AIMButtonBody: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.controlSize) private var controlSize
+    @Environment(\.isEnabled) private var isEnabled
+    @State private var hovering = false
+    let kind: AIMButtonStyle.Kind
+    let configuration: ButtonStyleConfiguration
+
+    private var metrics: (font: CGFloat, h: CGFloat, v: CGFloat, radius: CGFloat) {
+        switch controlSize {
+        case .mini: return (10.5, 8, 3.5, 6.5)
+        case .small: return (11.5, 10, 4.5, 7.5)
+        default: return (13, 14, 6.5, 9)
+        }
+    }
+
+    private var foreground: AnyShapeStyle {
+        switch kind {
+        case .ghost: return AnyShapeStyle(Color.primary.opacity(0.88))
+        case .tinted: return AnyShapeStyle(.tint)
+        case .prominent: return AnyShapeStyle(Color.white)
+        }
+    }
+
+    var body: some View {
+        let t = AIMSurfaceTokens.resolve(colorScheme)
+        let dark = colorScheme == .dark
+        let m = metrics
+        let shape = RoundedRectangle(cornerRadius: m.radius, style: .continuous)
+        let pressed = configuration.isPressed
+
+        configuration.label
+            .font(.system(size: m.font, weight: kind == .ghost ? .medium : .semibold))
+            .lineLimit(1)
+            .foregroundStyle(foreground)
+            .shadow(color: kind == .prominent ? Color.black.opacity(0.28) : .clear, radius: 0.5, x: 0, y: 0.5)
+            .padding(.horizontal, m.h)
+            .padding(.vertical, m.v)
+            .background {
+                switch kind {
+                case .ghost:
+                    shape.fill(dark
+                        ? Color.white.opacity(hovering ? 0.12 : 0.065)
+                        : Color.black.opacity(hovering ? 0.085 : 0.045))
+                case .tinted:
+                    shape.fill(.tint).opacity(hovering ? 0.24 : 0.14)
+                case .prominent:
+                    ZStack {
+                        shape.fill(.tint)
+                            .blur(radius: 6)
+                            .opacity(hovering ? (dark ? 0.6 : 0.4) : (dark ? 0.36 : 0.22))
+                            .offset(y: 2)
+                        shape.fill(.tint)
+                        shape.fill(
+                            LinearGradient(
+                                colors: [Color.white.opacity(0.26), Color.white.opacity(0.0), Color.black.opacity(0.12)],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                    }
+                }
+            }
+            .overlay {
+                switch kind {
+                case .ghost:
+                    shape.strokeBorder(
+                        LinearGradient(colors: [t.topRim, t.bottomRim], startPoint: .top, endPoint: .bottom),
+                        lineWidth: 1
+                    )
+                case .tinted:
+                    shape.strokeBorder(.tint, lineWidth: 1).opacity(0.34)
+                case .prominent:
+                    shape.strokeBorder(
+                        LinearGradient(
+                            colors: [Color.white.opacity(0.42), Color.white.opacity(0.04)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                        lineWidth: 0.75
+                    )
+                }
+            }
+            .contentShape(shape)
+            .scaleEffect(pressed ? 0.965 : 1)
+            .brightness(pressed ? -0.07 : (hovering && kind != .ghost ? 0.04 : 0))
+            .opacity(isEnabled ? 1 : 0.45)
+            .onHover { hovering = $0 }
+            .animation(.easeOut(duration: 0.12), value: pressed)
+            .animation(.easeOut(duration: 0.15), value: hovering)
+    }
+}

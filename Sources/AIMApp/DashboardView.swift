@@ -299,7 +299,7 @@ struct DashboardView: View {
                             .font(.system(size: 10.5, weight: .medium))
                             .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.aimGhost)
                     .controlSize(.small)
                     .help("Copier le chemin de l'export JSON pour agents IA")
 
@@ -309,7 +309,7 @@ struct DashboardView: View {
                     } label: {
                         Image(systemName: "gearshape")
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.aimGhost)
                     .controlSize(.small)
                     .keyboardShortcut(",", modifiers: .command)
                     .help("Réglages (Cmd+,)")
@@ -605,7 +605,7 @@ struct DashboardView: View {
                         .font(.system(size: 11.5, weight: .medium))
                 }
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(.aimGhost)
             .controlSize(.small)
             .keyboardShortcut("r", modifiers: .command)
             .disabled(model.isRefreshing)

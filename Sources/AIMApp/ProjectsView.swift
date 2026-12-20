@@ -107,7 +107,7 @@ struct ProjectsView: View {
                 } label: {
                     Image(systemName: "slider.horizontal.3")
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(.aimGhost)
                 .controlSize(.small)
                 .help("Régler les seuils de l'auto-pilote")
 
@@ -174,11 +174,11 @@ struct ProjectsView: View {
                         .onSubmit { model.addDraftTask() }
 
                     Button("Ajouter en file") { model.addDraftTask() }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(.aimProminent)
                         .disabled(model.draftTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
                     Button("Lancer…") { model.prepareFreeformLaunch() }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.aimGhost)
                 }
 
                 TextField("Précision ou consigne pour l'agent (facultatif)", text: $model.draftDetail)
@@ -287,7 +287,7 @@ struct ProjectsView: View {
                         } label: {
                             Label("Auto", systemImage: item.autoLaunch ? "bolt.fill" : "bolt")
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.aimTinted)
                         .tint(item.autoLaunch ? AIMPalette.surplus : .secondary)
                         .controlSize(.small)
                         .help(item.autoLaunch ? "Désactiver l'auto-lancement" : "Autoriser l'auto-pilote sur cette tâche")
@@ -298,14 +298,14 @@ struct ProjectsView: View {
                             } label: {
                                 Image(systemName: "play.fill")
                             }
-                            .buttonStyle(.bordered)
+                            .buttonStyle(.aimTinted)
                             .tint(AIMPalette.surplus)
                             .controlSize(.small)
                             .help("Tester l'auto-pilote maintenant (ouvre l'onglet iTerm2 Hotkey et envoie le prompt)")
                         }
 
                         Button("Fait") { model.markDone(item.id) }
-                            .buttonStyle(.bordered)
+                            .buttonStyle(.aimGhost)
                             .controlSize(.small)
                     } else {
                         Button {
@@ -313,7 +313,7 @@ struct ProjectsView: View {
                         } label: {
                             Image(systemName: "pin")
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.aimGhost)
                         .controlSize(.small)
                         .help("Épingler en file mode passif prioritaire")
                     }
@@ -321,7 +321,7 @@ struct ProjectsView: View {
                     Button("Lancer…") {
                         model.prepareLaunch(suggestion: item, accountID: item.recommendedAccountID)
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.aimProminent)
                     .controlSize(.small)
                 }
             }
@@ -405,7 +405,7 @@ struct LaunchSheetView: View {
                 Button("Copier & Lancer") {
                     model.launch(draft)
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.aimProminent)
                 .keyboardShortcut(.defaultAction)
             }
         }

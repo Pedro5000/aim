@@ -437,7 +437,7 @@ struct MenuBarPopoverView: View {
                         model.copyAgentSummary()
                         triggerCopiedFlash()
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.aimProminent)
                     .tint(AIMPalette.surplus)
                     .controlSize(.mini)
 
@@ -445,7 +445,7 @@ struct MenuBarPopoverView: View {
                         model.copyAgentExportPath()
                         triggerCopiedFlash()
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.aimGhost)
                     .controlSize(.mini)
                 }
                 .padding(.horizontal, 10)
@@ -685,7 +685,7 @@ struct MenuBarPopoverView: View {
                                             model.launchDirectly(accountID: opp.accountID)
                                         }
                                     }
-                                    .buttonStyle(.borderedProminent)
+                                    .buttonStyle(.aimProminent)
                                     .tint(color)
                                     .controlSize(.mini)
                                 }
