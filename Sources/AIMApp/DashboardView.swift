@@ -97,7 +97,24 @@ struct DashboardView: View {
                 .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
                 .clipped()
         }
-        .background(t.canvas)
+        .background(
+            ZStack {
+                t.canvas
+                RadialGradient(
+                    colors: [t.canvasTopGlow.opacity(colorScheme == .dark ? 0.26 : 0.30), Color.clear],
+                    center: UnitPoint(x: 0.62, y: -0.08),
+                    startRadius: 0,
+                    endRadius: 720
+                )
+                RadialGradient(
+                    colors: [AIMPalette.anthropic.opacity(colorScheme == .dark ? 0.07 : 0.05), Color.clear],
+                    center: UnitPoint(x: 1.02, y: 1.02),
+                    startRadius: 0,
+                    endRadius: 560
+                )
+            }
+            .ignoresSafeArea()
+        )
         .frame(minWidth: 1080, minHeight: 700)
         .preferredColorScheme(model.state.settings.appearance.colorScheme)
         .sheet(item: $model.launchDraft) { draft in
