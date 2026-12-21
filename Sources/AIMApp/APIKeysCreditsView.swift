@@ -31,6 +31,16 @@ struct APIKeysCreditsView: View {
     @State private var pendingDeleteKey: APIKeyRecord?
     @FocusState private var isSearchFocused: Bool
 
+    private var unlinkedChatGPTAccounts: [AccountReport] {
+        let configuredLinked = Set(model.state.settings.effectiveOpenAIOrgs.compactMap(\.linkedAccountID))
+        let configuredIDs = Set(model.state.settings.effectiveOpenAIOrgs.map(\.id))
+        return model.state.activeAccounts.filter { acc in
+            guard acc.provider == .chatgptCodex else { return false }
+            let suggested = OpenAIOrgConfig.suggestedOrgID(forChatGPTAccountID: acc.accountID)
+            return !configuredLinked.contains(acc.accountID) && !configuredIDs.contains(suggested)
+        }
+    }
+
     private var unassignedLocalKeys: [LocalEnvKeyCandidate] {
         model.state.localEnvKeys.filter { ($0.assignedOrgID ?? "").isEmpty }
     }
@@ -75,6 +85,9 @@ struct APIKeysCreditsView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     heroSummaryRow
+                    if !unlinkedChatGPTAccounts.isEmpty {
+                        unlinkedOpenAIBenefitBanner
+                    }
                     if !unassignedLocalKeys.isEmpty {
                         unassignedLocalEnvBanner {
                             withAnimation(.easeInOut(duration: 0.25)) {
@@ -218,9 +231,12 @@ struct APIKeysCreditsView: View {
                         Text(totalPaidOnlyUSD > 0 ? AIMFormat.amount(totalPaidOnlyUSD, unit: "USD") : "\(configuredCount) / \(model.state.paidPools.count) actives")
                             .font(.system(size: 22, weight: .bold, design: .rounded))
                             .monospacedDigit()
-                        let extraNote = totalPurchasedOnPromoOrgsUSD >= 0.01
-                            ? " · +\(AIMFormat.amount(totalPurchasedOnPromoOrgsUSD, unit: "USD")) Anthropic"
-                            : ""
+                        let extraNote: String = {
+                            guard totalPurchasedOnPromoOrgsUSD >= 0.01 else { return "" }
+                            let families = Set(model.state.promotionalPools.filter { ($0.purchasedCredit?.remainingUSD ?? 0) >= 0.01 }.map(\.providerFamily))
+                            let suffix = families == ["anthropic"] ? "Anthropic" : (families == ["openai"] ? "OpenAI" : "pools offerts")
+                            return " · +\(AIMFormat.amount(totalPurchasedOnPromoOrgsUSD, unit: "USD")) \(suffix)"
+                        }()
                         Text(totalPaidOnlyUSD > 0 ? "\(configuredCount) / \(model.state.paidPools.count) configurées\(extraNote)" : "Prépayé xAI live\(extraNote)")
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
@@ -259,6 +275,36 @@ struct APIKeysCreditsView: View {
                 }
             }
             .frame(minWidth: 155, maxWidth: 195)
+        }
+    }
+
+    // MARK: - Unlinked ChatGPT Subscription Benefit Callout
+
+    private var unlinkedOpenAIBenefitBanner: some View {
+        SurfaceCard(accent: AIMPalette.consoleBlue, padding: 12) {
+            HStack(spacing: 12) {
+                ProviderIconBadge(symbol: "terminal", color: AIMPalette.consoleBlue, size: 30)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Compte\(unlinkedChatGPTAccounts.count > 1 ? "s" : "") ChatGPT supplémentaire\(unlinkedChatGPTAccounts.count > 1 ? "s" : "") détecté\(unlinkedChatGPTAccounts.count > 1 ? "s" : "")")
+                        .font(.system(size: 12.5, weight: .semibold))
+                    Text("Active l'organisation API liée pour suivre ses crédits mensuels d'abonnement séparément.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 8)
+                HStack(spacing: 6) {
+                    ForEach(unlinkedChatGPTAccounts) { acc in
+                        let suggestedID = OpenAIOrgConfig.suggestedOrgID(forChatGPTAccountID: acc.accountID)
+                        Button("+ \(acc.displayName)") {
+                            model.quickEditTarget = .openaiOrg(orgID: suggestedID, linkedAccountID: acc.accountID)
+                        }
+                        .buttonStyle(.aimTinted)
+                        .tint(AIMPalette.consoleBlue)
+                        .controlSize(.small)
+                    }
+                }
+            }
         }
     }
 
@@ -477,12 +523,12 @@ struct APIKeysCreditsView: View {
                         .buttonStyle(.aimGhost)
                         .controlSize(.small)
 
-                        Button { editingPoolCredits = pool } label: {
+                        Button { openPoolEditor(for: pool) } label: {
                             Image(systemName: "pencil")
                         }
                         .buttonStyle(.aimGhost)
                         .controlSize(.small)
-                        .help("Modifier le solde prépayé")
+                        .help(pool.providerFamily == "openai" ? "Configurer les crédits d'abonnement ChatGPT ou le solde prépayé" : "Modifier le solde prépayé")
 
                         Button { onOpenSettings() } label: {
                             Image(systemName: "key")
@@ -574,7 +620,7 @@ struct APIKeysCreditsView: View {
                 // 1. Organization Header Bar
                 HStack(alignment: .center, spacing: 11) {
                     ProviderIconBadge(
-                        symbol: pool.providerFamily == "anthropic" ? "cpu" : (pool.providerFamily == "gemini" ? "sparkles" : "bolt.horizontal.circle"),
+                        symbol: pool.providerFamily == "anthropic" ? "cpu" : (pool.providerFamily == "gemini" ? "sparkles" : (pool.providerFamily == "openai" ? "terminal" : "bolt.horizontal.circle")),
                         color: familyColor,
                         size: 32
                     )
@@ -807,7 +853,7 @@ struct APIKeysCreditsView: View {
                             .font(.system(size: 11.5))
                             .foregroundStyle(.secondary)
                         Spacer()
-                        if pool.providerFamily == "anthropic" && !pool.hasAdminKey {
+                        if (pool.providerFamily == "anthropic" || pool.providerFamily == "openai") && !pool.hasAdminKey {
                             Button("Connecter Admin API…") { onOpenSettings() }
                                 .buttonStyle(.link)
                                 .font(.system(size: 11.5))
@@ -858,6 +904,8 @@ struct APIKeysCreditsView: View {
         if pool.providerFamily == "anthropic",
            model.state.settings.anthropicProfiles.contains(where: { $0.id == pool.orgID }) {
             model.quickEditTarget = .anthropicProfile(pool.orgID)
+        } else if pool.providerFamily == "openai" {
+            model.quickEditTarget = .openaiOrg(orgID: pool.orgID, linkedAccountID: pool.profileID)
         } else if pool.orgID == ProviderKind.geminiAPI.accountID {
             model.quickEditTarget = .geminiAPI
         } else {
@@ -1222,12 +1270,22 @@ private struct APIKeyEditorSheet: View {
                 keyHint = e.keyHint
                 scope = e.scope
                 localEnvFile = e.localEnvFile ?? ""
-                localEnvVar = e.localEnvVar ?? "ANTHROPIC_API_KEY"
+                localEnvVar = e.localEnvVar ?? defaultEnvVar(for: orgID)
                 costUSD = e.costUSD
                 if let c = e.createdAt { hasCreatedAt = true; createdAt = c } else { hasCreatedAt = false }
                 if let x = e.expiresAt { hasExpiresAt = true; expiresAt = x } else { hasExpiresAt = false }
+            } else {
+                localEnvVar = defaultEnvVar(for: orgID)
             }
         }
+    }
+
+    private func defaultEnvVar(for orgID: String) -> String {
+        let low = orgID.lowercased()
+        if low.hasPrefix("openai") { return "OPENAI_API_KEY" }
+        if low.hasPrefix("gemini") || low.hasPrefix("google") { return "GEMINI_API_KEY" }
+        if low.hasPrefix("xai") { return "XAI_API_KEY" }
+        return "ANTHROPIC_API_KEY"
     }
 }
 

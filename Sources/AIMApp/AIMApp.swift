@@ -216,6 +216,22 @@ final class AppModel {
         }
     }
 
+    func upsertOpenAIOrg(_ org: OpenAIOrgConfig) {
+        Task {
+            self.state = await engine.upsertOpenAIOrg(org)
+            self.secretOrigins = await engine.secretOrigins()
+            self.statusMessage = "Organisation OpenAI « \(org.displayName) » enregistrée."
+        }
+    }
+
+    func deleteOpenAIOrg(id: String) {
+        Task {
+            self.state = await engine.deleteOpenAIOrg(id: id)
+            self.secretOrigins = await engine.secretOrigins()
+            self.statusMessage = "Organisation OpenAI « \(id) » retirée."
+        }
+    }
+
     func upsertAPIKey(_ record: APIKeyRecord) {
         Task {
             self.state = await engine.upsertAPIKey(record)
@@ -492,6 +508,12 @@ final class AppModel {
     func editTarget(for account: AccountReport) -> QuickEditTarget? {
         switch account.provider {
         case .claudeProfile: return .anthropicProfile(account.accountID)
+        case .chatgptCodex:
+            let matched = state.settings.effectiveOpenAIOrgs.first(where: {
+                $0.linkedAccountID == account.accountID || $0.id == account.accountID
+            })
+            let orgID = matched?.id ?? OpenAIOrgConfig.suggestedOrgID(forChatGPTAccountID: account.accountID)
+            return .openaiOrg(orgID: orgID, linkedAccountID: account.accountID)
         case .geminiOpenClaw: return .openClaw
         case .geminiAPI: return .geminiAPI
         case .mammouth: return .mammouth

@@ -29,14 +29,38 @@ public struct SecretAccount: Hashable, Sendable, Identifiable {
         return suffix.isEmpty ? .anthropic : SecretAccount(rawValue: "anthropic-\(suffix)")
     }
 
-    /// Every slot the app reads for the given Anthropic profiles, primary first.
-    public static func all(profiles: [AnthropicProfileConfig]) -> [SecretAccount] {
+    public static func openaiAPI(orgID: String) -> SecretAccount {
+        let suffix = openaiOrgSuffix(orgID)
+        if suffix.isEmpty { return .openai }
+        if suffix == "admin" || suffix.hasPrefix("admin-") {
+            return SecretAccount(rawValue: "openai-key-\(suffix)")
+        }
+        return SecretAccount(rawValue: "openai-\(suffix)")
+    }
+
+    public static func openaiAdmin(orgID: String) -> SecretAccount {
+        let suffix = openaiOrgSuffix(orgID)
+        return suffix.isEmpty ? .openaiAdmin : SecretAccount(rawValue: "openai-admin-\(suffix)")
+    }
+
+    /// Every slot the app reads for the given Anthropic profiles and OpenAI organizations, primary first.
+    public static func all(
+        profiles: [AnthropicProfileConfig],
+        openaiOrgs: [OpenAIOrgConfig] = []
+    ) -> [SecretAccount] {
         var out: [SecretAccount] = [.anthropic]
         for profile in profiles {
             let account = anthropicAdmin(profileID: profile.id)
             if !out.contains(account) { out.append(account) }
         }
-        out.append(contentsOf: [.openai, .openaiAdmin, .xai, .xaiManagement, .gemini, .elevenLabs, .mammouth])
+        out.append(contentsOf: [.openai, .openaiAdmin])
+        for org in openaiOrgs {
+            let apiSlot = openaiAPI(orgID: org.id)
+            if !out.contains(apiSlot) { out.append(apiSlot) }
+            let adminSlot = openaiAdmin(orgID: org.id)
+            if !out.contains(adminSlot) { out.append(adminSlot) }
+        }
+        out.append(contentsOf: [.xai, .xaiManagement, .gemini, .elevenLabs, .mammouth])
         return out
     }
 
@@ -48,6 +72,14 @@ public struct SecretAccount: Hashable, Sendable, Identifiable {
         return trimmed
     }
 
+    /// `openai-api` / `openai` -> "", `openai-openclaw` -> "openclaw", `work` -> "work".
+    static func openaiOrgSuffix(_ orgID: String) -> String {
+        let trimmed = orgID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if trimmed.isEmpty || trimmed == "openai" || trimmed == "openai-api" { return "" }
+        if trimmed.hasPrefix("openai-") { return String(trimmed.dropFirst("openai-".count)) }
+        return trimmed
+    }
+
     /// Suffix of an Anthropic Admin slot ("" for the primary one), nil for other providers.
     public var anthropicSuffix: String? {
         if rawValue == "anthropic" { return "" }
@@ -55,7 +87,25 @@ public struct SecretAccount: Hashable, Sendable, Identifiable {
         return nil
     }
 
+    /// Suffix of an OpenAI Admin slot ("" for `openai-admin`), nil for other slots.
+    public var openaiAdminSuffix: String? {
+        if rawValue == "openai-admin" { return "" }
+        if rawValue.hasPrefix("openai-admin-") { return String(rawValue.dropFirst("openai-admin-".count)) }
+        return nil
+    }
+
+    /// Suffix of an OpenAI standard API key slot ("" for `openai`), nil for other slots.
+    public var openaiKeySuffix: String? {
+        if rawValue == "openai" { return "" }
+        if openaiAdminSuffix != nil { return nil }
+        if rawValue.hasPrefix("openai-key-") { return String(rawValue.dropFirst("openai-key-".count)) }
+        if rawValue.hasPrefix("openai-") { return String(rawValue.dropFirst("openai-".count)) }
+        return nil
+    }
+
     public var isAnthropicAdmin: Bool { anthropicSuffix != nil }
+    public var isOpenAIAdmin: Bool { openaiAdminSuffix != nil }
+    public var isOpenAIKey: Bool { openaiKeySuffix != nil }
 
     public var environmentNames: [String] {
         if let suffix = anthropicSuffix {
@@ -63,9 +113,17 @@ public struct SecretAccount: Hashable, Sendable, Identifiable {
             let envSuffix = suffix.uppercased().map { $0.isLetter || $0.isNumber ? String($0) : "_" }.joined()
             return ["ANTHROPIC_ADMIN_KEY_\(envSuffix)"]
         }
+        if let suffix = openaiAdminSuffix {
+            if suffix.isEmpty { return ["OPENAI_ADMIN_KEY"] }
+            let envSuffix = suffix.uppercased().map { $0.isLetter || $0.isNumber ? String($0) : "_" }.joined()
+            return ["OPENAI_ADMIN_KEY_\(envSuffix)"]
+        }
+        if let suffix = openaiKeySuffix {
+            if suffix.isEmpty { return ["OPENAI_API_KEY"] }
+            let envSuffix = suffix.uppercased().map { $0.isLetter || $0.isNumber ? String($0) : "_" }.joined()
+            return ["OPENAI_API_KEY_\(envSuffix)"]
+        }
         switch rawValue {
-        case "openai": return ["OPENAI_API_KEY"]
-        case "openai-admin": return ["OPENAI_ADMIN_KEY"]
         case "xai": return ["XAI_API_KEY"]
         case "xai-management": return ["XAI_MANAGEMENT_KEY"]
         case "gemini": return ["GEMINI_API_KEY", "GOOGLE_API_KEY"]
@@ -77,9 +135,9 @@ public struct SecretAccount: Hashable, Sendable, Identifiable {
 
     public var primaryEnvironmentName: String {
         if isAnthropicAdmin { return "ANTHROPIC_API_KEY" }
+        if isOpenAIAdmin { return "OPENAI_ADMIN_KEY" }
+        if isOpenAIKey { return "OPENAI_API_KEY" }
         switch rawValue {
-        case "openai": return "OPENAI_API_KEY"
-        case "openai-admin": return "OPENAI_ADMIN_KEY"
         case "xai": return "XAI_API_KEY"
         case "xai-management": return "XAI_MANAGEMENT_KEY"
         case "gemini": return "GEMINI_API_KEY"
@@ -93,9 +151,13 @@ public struct SecretAccount: Hashable, Sendable, Identifiable {
         if let suffix = anthropicSuffix {
             return suffix.isEmpty ? "Clé Admin Anthropic (claude)" : "Clé Admin Anthropic (claude-\(suffix))"
         }
+        if let suffix = openaiAdminSuffix {
+            return suffix.isEmpty ? "Clé Admin OpenAI" : "Clé Admin OpenAI (openai-\(suffix))"
+        }
+        if let suffix = openaiKeySuffix {
+            return suffix.isEmpty ? "Clé API OpenAI" : "Clé API OpenAI (openai-\(suffix))"
+        }
         switch rawValue {
-        case "openai": return "Clé API OpenAI"
-        case "openai-admin": return "Clé Admin OpenAI"
         case "xai": return "Clé API xAI"
         case "xai-management": return "Clé Management xAI"
         case "gemini": return "Clé API Gemini"
@@ -109,8 +171,10 @@ public struct SecretAccount: Hashable, Sendable, Identifiable {
 public struct ResolvedSecrets: Equatable, Sendable {
     /// Anthropic Admin keys keyed by slot (`anthropic`, `anthropic-work`, …).
     public var anthropicAdmin: [String: String]
-    public var openai: String?
-    public var openaiAdmin: String?
+    /// OpenAI API keys keyed by slot (`openai`, `openai-openclaw`, …).
+    public var openaiKeys: [String: String]
+    /// OpenAI Admin keys keyed by slot (`openai-admin`, `openai-admin-openclaw`, …).
+    public var openaiAdmins: [String: String]
     public var xai: String?
     public var xaiManagement: String?
     public var gemini: String?
@@ -122,6 +186,8 @@ public struct ResolvedSecrets: Equatable, Sendable {
         anthropicAdmin: [String: String] = [:],
         openai: String? = nil,
         openaiAdmin: String? = nil,
+        openaiKeys: [String: String] = [:],
+        openaiAdmins: [String: String] = [:],
         xai: String? = nil,
         xaiManagement: String? = nil,
         gemini: String? = nil,
@@ -131,8 +197,15 @@ public struct ResolvedSecrets: Equatable, Sendable {
         var admin = anthropicAdmin
         if let anthropic { admin[SecretAccount.anthropic.rawValue] = anthropic }
         self.anthropicAdmin = admin
-        self.openai = openai
-        self.openaiAdmin = openaiAdmin
+
+        var oKeys = openaiKeys
+        if let openai { oKeys[SecretAccount.openai.rawValue] = openai }
+        self.openaiKeys = oKeys
+
+        var oAdmins = openaiAdmins
+        if let openaiAdmin { oAdmins[SecretAccount.openaiAdmin.rawValue] = openaiAdmin }
+        self.openaiAdmins = oAdmins
+
         self.xai = xai
         self.xaiManagement = xaiManagement
         self.gemini = gemini
@@ -141,11 +214,14 @@ public struct ResolvedSecrets: Equatable, Sendable {
     }
 
     public var anthropic: String? { anthropicAdmin[SecretAccount.anthropic.rawValue] }
+    public var openai: String? { openaiKeys[SecretAccount.openai.rawValue] }
+    public var openaiAdmin: String? { openaiAdmins[SecretAccount.openaiAdmin.rawValue] }
 
     public func value(for account: SecretAccount) -> String? {
+        if account.isOpenAIKey { return openaiKeys[account.rawValue] }
+        if account.isOpenAIAdmin { return openaiAdmins[account.rawValue] }
+        if account.isAnthropicAdmin { return anthropicAdmin[account.rawValue] }
         switch account {
-        case .openai: return openai
-        case .openaiAdmin: return openaiAdmin
         case .xai: return xai
         case .xaiManagement: return xaiManagement
         case .gemini: return gemini
@@ -157,6 +233,14 @@ public struct ResolvedSecrets: Equatable, Sendable {
 
     public func anthropicAdminKey(for profileID: String) -> String? {
         anthropicAdmin[SecretAccount.anthropicAdmin(profileID: profileID).rawValue]
+    }
+
+    public func openaiKey(for orgID: String) -> String? {
+        openaiKeys[SecretAccount.openaiAPI(orgID: orgID).rawValue]
+    }
+
+    public func openaiAdminKey(for orgID: String) -> String? {
+        openaiAdmins[SecretAccount.openaiAdmin(orgID: orgID).rawValue]
     }
 }
 
@@ -270,20 +354,33 @@ public enum SecretResolver {
     public static func resolve(
         store: SecretStoring,
         profiles: [AnthropicProfileConfig] = AnthropicProfileConfig.defaultProfiles,
+        openaiOrgs: [OpenAIOrgConfig] = [],
         environment: [String: String] = ProcessInfo.processInfo.environment,
         sharedEnvPath: String? = defaultSharedEnvPath()
     ) -> ResolvedSecrets {
         let envFile = sharedEnvPath.flatMap(parseDotEnv(at:)) ?? [:]
         var admin: [String: String] = [:]
-        for account in SecretAccount.all(profiles: profiles) where account.isAnthropicAdmin {
-            if let value = lookup(account, store: store, environment: environment, envFile: envFile).value {
-                admin[account.rawValue] = value
+        var oKeys: [String: String] = [:]
+        var oAdmins: [String: String] = [:]
+        for account in SecretAccount.all(profiles: profiles, openaiOrgs: openaiOrgs) {
+            if account.isAnthropicAdmin {
+                if let value = lookup(account, store: store, environment: environment, envFile: envFile).value {
+                    admin[account.rawValue] = value
+                }
+            } else if account.isOpenAIKey {
+                if let value = lookup(account, store: store, environment: environment, envFile: envFile).value {
+                    oKeys[account.rawValue] = value
+                }
+            } else if account.isOpenAIAdmin {
+                if let value = lookup(account, store: store, environment: environment, envFile: envFile).value {
+                    oAdmins[account.rawValue] = value
+                }
             }
         }
         return ResolvedSecrets(
             anthropicAdmin: admin,
-            openai: lookup(.openai, store: store, environment: environment, envFile: envFile).value,
-            openaiAdmin: lookup(.openaiAdmin, store: store, environment: environment, envFile: envFile).value,
+            openaiKeys: oKeys,
+            openaiAdmins: oAdmins,
             xai: lookup(.xai, store: store, environment: environment, envFile: envFile).value,
             xaiManagement: lookup(.xaiManagement, store: store, environment: environment, envFile: envFile).value,
             gemini: lookup(.gemini, store: store, environment: environment, envFile: envFile).value,

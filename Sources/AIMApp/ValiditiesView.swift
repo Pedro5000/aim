@@ -219,6 +219,13 @@ struct ValiditiesView: View {
                         .buttonStyle(.aimGhost)
                         .controlSize(.small)
                 }
+            } else if notice.kind == .creditRenewal,
+                      model.state.apiPools.contains(where: { $0.orgID == notice.accountID }) {
+                Button("Clés API") {
+                    model.selectSidebar(.tab(.apiKeys))
+                }
+                .buttonStyle(.aimGhost)
+                .controlSize(.small)
             }
         }
         .padding(.horizontal, 14)

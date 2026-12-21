@@ -1758,20 +1758,85 @@ public enum OpenAIAPIParser {
     }
 
     public static func parseOrganizationCosts(_ data: Data) -> (spendUSD: Double, hasEntries: Bool, nextPage: String?)? {
+        guard let page = parseCostsPage(data, projects: [:]) else { return nil }
+        return (page.spendUSD, page.hasEntries, page.nextPage)
+    }
+
+    public static func parseProjects(_ data: Data) -> [String: String] {
+        guard let root = JSON.parse(data), let items = root["data"]?.array else { return [:] }
+        var out: [String: String] = [:]
+        for item in items {
+            let status = (item["status"]?.string ?? "active").lowercased()
+            guard status != "archived" else { continue }
+            guard let id = item["id"]?.string, !id.isEmpty else { continue }
+            let name = item["name"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines)
+            out[id] = (name?.isEmpty == false) ? name! : id
+        }
+        return out
+    }
+
+    public static func parseCostsPage(
+        _ data: Data,
+        projects: [String: String]
+    ) -> (spendUSD: Double, byProject: [String: Double], hasEntries: Bool, nextPage: String?)? {
         guard let root = JSON.parse(data), let buckets = root["data"]?.array else { return nil }
         var total = 0.0
+        var byProject: [String: Double] = [:]
         var hasEntries = false
         for bucket in buckets {
             for item in bucket["results"]?.array ?? [] {
-                if let amount = item["amount"]?["value"]?.double ?? item["amount"]?.double {
-                    total += amount
-                    hasEntries = true
+                let rawAmount: Double? = item["amount"]?["value"]?.double
+                    ?? item["amount"]?["value"]?.string.flatMap(Double.init)
+                    ?? item["amount"]?.double
+                guard let amount = rawAmount else { continue }
+                total += amount
+                hasEntries = true
+                if let pid = item["project_id"]?.string, !pid.isEmpty {
+                    let scope = projects[pid] ?? pid
+                    byProject[scope, default: 0] += amount
+                } else {
+                    byProject["Default", default: 0] += amount
                 }
             }
         }
         let hasMore = root["has_more"]?.bool ?? false
-        let nextPage = hasMore ? root["next_page"]?.string : nil
-        return (total, hasEntries, nextPage)
+        let nextPage = (hasMore ? root["next_page"]?.string : nil) ?? root["next_page"]?.string
+        return (total, byProject, hasEntries, nextPage)
+    }
+
+    public static func parseProjectAPIKeys(
+        _ data: Data,
+        orgID: String,
+        orgName: String,
+        accountEmail: String?,
+        projectName: String,
+        projectCostUSD: Double?
+    ) -> [APIKeyRecord] {
+        guard let root = JSON.parse(data), let items = root["data"]?.array else { return [] }
+        var out: [APIKeyRecord] = []
+        for item in items {
+            guard let id = item["id"]?.string, !id.isEmpty else { continue }
+            let rawName = item["name"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let name = (rawName?.isEmpty == false) ? rawName! : id
+            let hint = item["redacted_value"]?.string ?? ""
+            let created: Date? = item["created_at"]?.double.flatMap { ts in
+                ts > 1_000_000_000 ? Date(timeIntervalSince1970: ts) : nil
+            } ?? AIMDateParser.parse(item["created_at"])
+            out.append(APIKeyRecord(
+                id: "openai-admin:\(id)",
+                orgID: orgID,
+                name: name,
+                keyHint: hint,
+                linkedAccount: orgName,
+                linkedEmail: accountEmail,
+                scope: projectName,
+                status: "active",
+                createdAt: created,
+                costUSD: projectCostUSD,
+                source: "admin-api"
+            ))
+        }
+        return out
     }
 }
 

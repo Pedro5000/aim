@@ -3,6 +3,7 @@ import AIMCore
 
 enum QuickEditTarget: Identifiable {
     case anthropicProfile(String)
+    case openaiOrg(orgID: String, linkedAccountID: String?)
     case openClaw
     case geminiAPI
     case mammouth
@@ -10,6 +11,7 @@ enum QuickEditTarget: Identifiable {
     var id: String {
         switch self {
         case .anthropicProfile(let id): return "anthropic:\(id)"
+        case .openaiOrg(let orgID, _): return "openai:\(orgID)"
         case .openClaw: return "openclaw"
         case .geminiAPI: return "gemini-api"
         case .mammouth: return "mammouth"
@@ -31,6 +33,8 @@ struct QuickEditAccountSheet: View {
             switch target {
             case .anthropicProfile(let profileID):
                 AnthropicProfileQuickEditor(model: model, profileID: profileID, onClose: { dismiss() })
+            case .openaiOrg(let orgID, let linkedAccountID):
+                OpenAIOrgQuickEditor(model: model, orgID: orgID, linkedAccountID: linkedAccountID, onClose: { dismiss() })
             case .openClaw:
                 OpenClawQuickEditor(model: model, onClose: { dismiss() })
             case .geminiAPI:
@@ -40,7 +44,7 @@ struct QuickEditAccountSheet: View {
             }
         }
         .padding(20)
-        .frame(width: 500)
+        .frame(width: 515)
         .background(t.canvas)
         .preferredColorScheme(model.state.settings.appearance.colorScheme)
     }
@@ -529,5 +533,291 @@ private struct MammouthQuickEditor: View {
             apiRemaining = m.apiCredits.manualBalance
             probeCommand = m.probeCommand ?? ""
         }
+    }
+}
+
+private struct OpenAIOrgQuickEditor: View {
+    var model: AppModel
+    var orgID: String
+    var linkedAccountID: String?
+    var onClose: () -> Void
+
+    @State private var displayName = ""
+    @State private var organizationName = ""
+    @State private var emailHint = ""
+    @State private var benefitEnabled = true
+    @State private var recurringMonthlyUSD: Double? = 100
+    @State private var cycleLimitUSD: Double? = 100
+    @State private var mode: ManualBudgetMode = .balance
+    @State private var balanceUSD: Double? = 100
+    @State private var spendUSD: Double? = 0
+    @State private var purchasedUSD: Double?
+    @State private var hasDateGranted = false
+    @State private var dateGranted = Date()
+    @State private var hasValidUntil = true
+    @State private var validUntil = ResetCalendar.startOfNextMonth(after: Date())
+    @State private var hasPurchasedExpiry = false
+    @State private var purchasedExpiresAt = Date().addingTimeInterval(365 * 86_400)
+
+    private var linkedAccount: AccountReport? {
+        guard let id = resolvedLinkedAccountID else { return nil }
+        return model.state.activeAccounts.first(where: { $0.accountID == id })
+    }
+
+    private var resolvedLinkedAccountID: String? {
+        if let linkedAccountID, !linkedAccountID.isEmpty { return linkedAccountID }
+        if let existing = model.state.settings.effectiveOpenAIOrgs.first(where: { $0.id == orgID })?.linkedAccountID {
+            return existing
+        }
+        return orgID == ProviderKind.openaiAPI.accountID ? ProviderKind.chatgptCodex.accountID : nil
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Organisation & Crédits API OpenAI")
+                    .font(.system(size: 16, weight: .semibold))
+                HStack(spacing: 6) {
+                    Text(orgID)
+                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                    if let acc = linkedAccount {
+                        Text("· lié à \(acc.displayName)\(acc.planLabel.map { " (\($0))" } ?? "")")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+
+            SurfaceCard(padding: 13) {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("Nom affiché").font(.system(size: 11)).foregroundStyle(.secondary)
+                            TextField("API OpenAI", text: $displayName)
+                                .textFieldStyle(.roundedBorder)
+                        }
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("Organisation Platform").font(.system(size: 11)).foregroundStyle(.secondary)
+                            TextField("Personal, Studio…", text: $organizationName)
+                                .textFieldStyle(.roundedBorder)
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("E-mail du compte (facultatif)").font(.system(size: 11)).foregroundStyle(.secondary)
+                        TextField("compte@exemple.com", text: $emailHint)
+                            .textFieldStyle(.roundedBorder)
+                    }
+                }
+            }
+
+            SurfaceCard(padding: 13) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Toggle("Avantage abonnement ChatGPT lié (crédits API mensuels)", isOn: $benefitEnabled)
+                        .font(.system(size: 12.5, weight: .semibold))
+
+                    if benefitEnabled {
+                        Text("Les crédits non utilisés expirent à chaque renouvellement mensuel sans report (consommés avant le prépayé, hors Codex via clé API).")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+
+                        HStack(spacing: 6) {
+                            Text("Palier :")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                            ForEach([100.0, 200.0, 500.0], id: \.self) { tier in
+                                Button("\(Int(tier)) $/mois") {
+                                    let oldTier = recurringMonthlyUSD
+                                    recurringMonthlyUSD = tier
+                                    if cycleLimitUSD == nil || cycleLimitUSD == oldTier {
+                                        cycleLimitUSD = tier
+                                    }
+                                    if balanceUSD == nil || balanceUSD == oldTier {
+                                        balanceUSD = tier
+                                    }
+                                }
+                                .buttonStyle(.aimGhost)
+                                .controlSize(.small)
+                            }
+                            Spacer()
+                            OptionalNumberField(title: "Mensuel plein ($)", value: $recurringMonthlyUSD)
+                                .frame(width: 115)
+                        }
+
+                        Picker("Mode", selection: $mode) {
+                            ForEach(ManualBudgetMode.allCases, id: \.self) { m in
+                                Text(m.title).tag(m)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+
+                        HStack(spacing: 10) {
+                            OptionalNumberField(title: "Offerts ce cycle ($)", value: $cycleLimitUSD)
+                            if mode == .balance {
+                                OptionalNumberField(title: "Restants ($)", value: $balanceUSD)
+                            } else {
+                                OptionalNumberField(title: "Dépensé ($)", value: $spendUSD)
+                            }
+                            OptionalNumberField(title: "Prépayé acheté ($)", value: $purchasedUSD)
+                        }
+
+                        HStack(spacing: 14) {
+                            Toggle("Accordé le", isOn: $hasDateGranted)
+                            if hasDateGranted {
+                                DatePicker("", selection: $dateGranted, displayedComponents: .date)
+                                    .labelsHidden()
+                            }
+                            Spacer()
+                            Toggle("Expire / renouvelle le", isOn: $hasValidUntil)
+                            if hasValidUntil {
+                                DatePicker("", selection: $validUntil, displayedComponents: .date)
+                                    .labelsHidden()
+                            }
+                        }
+                        .controlSize(.small)
+
+                        if (purchasedUSD ?? 0) > 0 {
+                            HStack(spacing: 10) {
+                                Toggle("Expiration du prépayé :", isOn: $hasPurchasedExpiry)
+                                if hasPurchasedExpiry {
+                                    DatePicker("", selection: $purchasedExpiresAt, displayedComponents: .date)
+                                        .labelsHidden()
+                                }
+                                Spacer()
+                            }
+                            .controlSize(.small)
+                        }
+                    } else {
+                        Text("Organisation suivie uniquement en crédit prépayé (pay-as-you-go), hors crédits offerts à écouler.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                        OptionalNumberField(title: "Solde prépayé acheté ($)", value: $purchasedUSD)
+                    }
+                }
+            }
+
+            HStack {
+                Button("Annuler") { onClose() }
+                    .buttonStyle(.aimGhost)
+                    .keyboardShortcut(.cancelAction)
+                Spacer()
+                Button("Enregistrer") {
+                    save()
+                    onClose()
+                }
+                .buttonStyle(.aimProminent)
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .onAppear { load() }
+    }
+
+    private func load() {
+        let existing = model.state.settings.effectiveOpenAIOrgs.first(where: { $0.id == orgID })
+        let pool = model.state.apiPools.first(where: { $0.orgID == orgID })
+        let inferredTier = OpenAIOrgConfig.inferredMonthlyTierUSD(fromPlanLabel: linkedAccount?.planLabel)
+
+        if let existing {
+            displayName = existing.displayName
+            organizationName = existing.organizationName ?? ""
+            emailHint = existing.emailHint ?? linkedAccount?.accountEmail ?? ""
+            benefitEnabled = existing.hasPromotionalCredits
+            recurringMonthlyUSD = existing.recurringMonthlyUSD ?? existing.apiBudget.monthlyLimit ?? inferredTier
+            cycleLimitUSD = existing.apiBudget.monthlyLimit ?? recurringMonthlyUSD
+            mode = existing.apiBudget.mode
+            if existing.hasPromotionalCredits {
+                balanceUSD = pool?.promotionalCredit?.remainingUSD ?? existing.apiBudget.manualBalance ?? cycleLimitUSD
+                spendUSD = pool?.promotionalCredit?.spentUSD ?? existing.apiBudget.manualSpend ?? 0
+                purchasedUSD = existing.apiBudget.purchasedBalanceUSD ?? pool?.purchasedCredit?.remainingUSD
+            } else {
+                balanceUSD = inferredTier
+                spendUSD = 0
+                purchasedUSD = existing.apiBudget.purchasedBalanceUSD ?? existing.apiBudget.manualBalance ?? pool?.purchasedCredit?.remainingUSD
+            }
+            if let dg = existing.apiBudget.dateGranted {
+                hasDateGranted = true
+                dateGranted = dg
+            }
+            if let exp = pool?.promotionalCredit?.expiresAt, pool?.promotionalCredit?.isEstimated == false {
+                hasValidUntil = true
+                validUntil = exp
+            } else if let v = existing.apiBudget.validUntil {
+                hasValidUntil = true
+                validUntil = v
+            } else {
+                hasValidUntil = false
+            }
+            if let pExp = existing.apiBudget.purchasedExpiresAt ?? pool?.purchasedCredit?.expiresAt {
+                hasPurchasedExpiry = true
+                purchasedExpiresAt = pExp
+            }
+        } else {
+            displayName = orgID == ProviderKind.openaiAPI.accountID ? "API OpenAI" : orgID
+            organizationName = linkedAccount.map { "OpenAI · \($0.displayName)" } ?? "OpenAI Platform"
+            emailHint = linkedAccount?.accountEmail ?? ""
+            benefitEnabled = true
+            recurringMonthlyUSD = inferredTier
+            cycleLimitUSD = inferredTier
+            mode = .balance
+            balanceUSD = inferredTier
+            spendUSD = 0
+            purchasedUSD = nil
+            hasDateGranted = true
+            dateGranted = Date()
+            hasValidUntil = false
+        }
+    }
+
+    private func save() {
+        let trimmedDisplay = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalDisplay = trimmedDisplay.isEmpty ? (orgID == ProviderKind.openaiAPI.accountID ? "API OpenAI" : orgID) : trimmedDisplay
+        let trimmedOrg = organizationName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedEmail = emailHint.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let grantDate: Date? = (benefitEnabled && hasDateGranted) ? dateGranted : nil
+        let expDate: Date? = (benefitEnabled && hasValidUntil) ? validUntil : nil
+        let purchExpDate: Date? = ((purchasedUSD ?? 0) > 0 && hasPurchasedExpiry) ? purchasedExpiresAt : nil
+        let tier = benefitEnabled ? (recurringMonthlyUSD ?? cycleLimitUSD ?? 100) : nil
+        let cycleCap = benefitEnabled ? (cycleLimitUSD ?? tier ?? 100) : nil
+
+        let budget: ManualBudgetConfig
+        if benefitEnabled {
+            budget = ManualBudgetConfig(
+                monthlyLimit: cycleCap,
+                mode: mode,
+                manualBalance: mode == .balance ? (balanceUSD ?? cycleCap) : nil,
+                manualSpend: mode == .spend ? (spendUSD ?? 0) : nil,
+                unit: "USD",
+                resetsAt: expDate,
+                dateGranted: grantDate,
+                validUntil: expDate,
+                purchasedBalanceUSD: purchasedUSD,
+                purchasedExpiresAt: purchExpDate
+            )
+        } else {
+            budget = ManualBudgetConfig(
+                monthlyLimit: nil,
+                mode: .balance,
+                manualBalance: purchasedUSD,
+                manualSpend: nil,
+                unit: "USD",
+                purchasedBalanceUSD: purchasedUSD,
+                purchasedExpiresAt: purchExpDate
+            )
+        }
+
+        let updated = OpenAIOrgConfig(
+            id: orgID,
+            displayName: finalDisplay,
+            organizationName: trimmedOrg.isEmpty ? nil : trimmedOrg,
+            emailHint: trimmedEmail.isEmpty ? nil : trimmedEmail,
+            linkedAccountID: resolvedLinkedAccountID,
+            subscriptionBenefitEnabled: benefitEnabled,
+            recurringMonthlyUSD: tier,
+            apiBudget: budget
+        )
+        model.upsertOpenAIOrg(updated)
     }
 }

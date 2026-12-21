@@ -816,7 +816,9 @@ struct DashboardView: View {
                                 spacing: 14
                             ) {
                                 ForEach(section.accounts) { account in
-                                    let matchingPool = model.state.apiPools.first(where: { $0.orgID == account.accountID })
+                                    let matchingPool = model.state.apiPools.first(where: {
+                                        $0.orgID == account.accountID || $0.profileID == account.accountID
+                                    })
                                     AccountCardView(
                                         account: account,
                                         apiPool: matchingPool,

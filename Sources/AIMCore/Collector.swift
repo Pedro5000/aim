@@ -97,10 +97,12 @@ public final class QuotaCoordinator: Sendable {
                 return Part(snapshots: snaps, diagnostics: [diag], billings: [])
             }
 
-            // 6b. OpenAI API paid key validation (/v1/models) & optional org costs
-            group.addTask {
-                let (billings, diags) = await self.collectOpenAIAPI(settings: settings, secrets: secrets, now: now)
-                return Part(snapshots: [], diagnostics: diags, billings: billings)
+            // 6b. OpenAI API organizations (/v1/models validation & optional Admin API /v1/organization/costs + keys)
+            for org in settings.effectiveOpenAIOrgs {
+                group.addTask {
+                    let (billing, diag) = await self.collectOpenAIOrg(org: org, secrets: secrets, now: now)
+                    return Part(snapshots: [], diagnostics: diag.map { [$0] } ?? [], billings: billing.map { [$0] } ?? [])
+                }
             }
 
             // 7. xAI API & Management prepaid balance
@@ -141,9 +143,11 @@ public final class QuotaCoordinator: Sendable {
         }
 
         let profileIDs = settings.anthropicProfiles.map(\.id)
+        let openaiOrgIDs = settings.effectiveOpenAIOrgs.map(\.id)
         let order = profileIDs + ["claudeplatform"] + profileIDs.map { "anthropic-admin-\($0)" } + [
             "agy", "gemini-web", "googledeveloper", "gemini-api", "probe-openclaw",
-            "codexbar-codex", "local-codex", "openai-api",
+            "codexbar-codex", "local-codex"
+        ] + openaiOrgIDs + [
             "grok", "xai-api", "elevenlabs", "mammouth"
         ]
         allDiagnostics.sort { a, b in
@@ -166,10 +170,15 @@ public final class QuotaCoordinator: Sendable {
             let (_, _, diag) = await collectAnthropicAdminAPI(profile: profile, key: key, now: now)
             return diag?.message ?? "Aucune réponse."
         }
+        if account.isOpenAIKey || account.isOpenAIAdmin {
+            let orgs = settings.effectiveOpenAIOrgs
+            let org = orgs.first(where: { $0.apiKeySecretAccount == account || $0.adminSecretAccount == account })
+                ?? orgs.first
+                ?? OpenAIOrgConfig.defaultOrgs[0]
+            let (_, diag) = await collectOpenAIOrg(org: org, secrets: secrets, now: now)
+            return diag?.message ?? "Aucune clé OpenAI configurée pour \(org.displayName)."
+        }
         switch account {
-        case .openai, .openaiAdmin:
-            let (_, diags) = await collectOpenAIAPI(settings: settings, secrets: secrets, now: now)
-            return diags.first?.message ?? "Aucune clé OpenAI configurée."
         case .xai, .xaiManagement:
             let (_, _, diags) = await collectXAI(settings: settings, secrets: secrets, home: FileManager.default.homeDirectoryForCurrentUser.path, now: now)
             return diags.first?.message ?? "Aucune clé xAI configurée."
@@ -665,14 +674,20 @@ public final class QuotaCoordinator: Sendable {
         )
     }
 
-    private func collectOpenAIAPI(settings: AppSettings, secrets: ResolvedSecrets, now: Date) async -> ([CachedPlatformBilling], [CollectorDiagnostic]) {
-        let key = secrets.openai?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let adminKey = secrets.openaiAdmin?.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard (key?.isEmpty == false) || (adminKey?.isEmpty == false) else { return ([], []) }
+    private func collectOpenAIOrg(
+        org: OpenAIOrgConfig,
+        secrets: ResolvedSecrets,
+        now: Date
+    ) async -> (CachedPlatformBilling?, CollectorDiagnostic?) {
+        let key = secrets.openaiKey(for: org.id)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let adminKey = secrets.openaiAdminKey(for: org.id)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (key?.isEmpty == false) || (adminKey?.isEmpty == false) else { return (nil, nil) }
 
         let start = Date()
         var modelCount: Int?
-        var monthlySpend: Double?
+        var cycleSpend: Double?
+        var projectCosts: [String: Double] = [:]
+        var fetchedKeys: [APIKeyRecord] = []
         var hadError = false
         var messages: [String] = []
 
@@ -688,52 +703,159 @@ public final class QuotaCoordinator: Sendable {
             }
         }
 
+        let cycle: (start: Date, end: Date, isEstimated: Bool, rolledOver: Bool) = org.hasPromotionalCredits
+            ? ResetCalendar.monthlyBillingCycle(
+                anchor: org.apiBudget.validUntil ?? org.apiBudget.resetsAt,
+                dateGranted: org.apiBudget.dateGranted,
+                now: now
+            )
+            : (ResetCalendar.startOfMonth(containing: now), ResetCalendar.startOfNextMonth(after: now), true, false)
+
         if let adminKey, !adminKey.isEmpty {
-            let monthStart = Int(ResetCalendar.startOfMonth(containing: now).timeIntervalSince1970)
-            var components = URLComponents(string: "https://api.openai.com/v1/organization/costs")
-            components?.queryItems = [
-                URLQueryItem(name: "start_time", value: "\(monthStart)"),
-                URLQueryItem(name: "bucket_width", value: "1d"),
-                URLQueryItem(name: "limit", value: "31")
-            ]
-            if let url = components?.url {
-                let resp = await http.get(url: url, headers: ["Authorization": "Bearer \(adminKey)", "accept": "application/json"], timeout: 12)
-                if resp.error == nil, (200..<300).contains(resp.status),
-                   let parsed = OpenAIAPIParser.parseOrganizationCosts(resp.body) {
-                    monthlySpend = parsed.spendUSD
-                    messages.append("Dépense ce mois : \(AIMFormat.amount(parsed.spendUSD, unit: "USD"))")
+            let authHeaders = ["Authorization": "Bearer \(adminKey)", "accept": "application/json"]
+
+            // 1. Optional Projects lookup (`/v1/organization/projects`)
+            var projects: [String: String] = [:]
+            if let projURL = URL(string: "https://api.openai.com/v1/organization/projects?limit=100") {
+                let pResp = await http.get(url: projURL, headers: authHeaders, timeout: 10)
+                if pResp.error == nil, (200..<300).contains(pResp.status) {
+                    projects = OpenAIAPIParser.parseProjects(pResp.body)
                 }
+            }
+
+            // 2. Costs over active credit cycle (`/v1/organization/costs`)
+            let startUnix = Int(cycle.start.timeIntervalSince1970)
+            var totalSpend = 0.0
+            var anyPageRead = false
+            var pageToken: String? = nil
+            var pagesFetched = 0
+
+            while pagesFetched < 4 {
+                var components = URLComponents(string: "https://api.openai.com/v1/organization/costs")
+                var items = [
+                    URLQueryItem(name: "start_time", value: "\(startUnix)"),
+                    URLQueryItem(name: "bucket_width", value: "1d"),
+                    URLQueryItem(name: "group_by", value: "project_id"),
+                    URLQueryItem(name: "limit", value: "31")
+                ]
+                if let pageToken { items.append(URLQueryItem(name: "page", value: pageToken)) }
+                components?.queryItems = items
+                guard let url = components?.url else { break }
+
+                let resp = await http.get(url: url, headers: authHeaders, timeout: 12)
+                pagesFetched += 1
+                if let err = resp.error {
+                    hadError = true; messages.append("Admin API OpenAI injoignable : \(err)")
+                    break
+                }
+                if resp.status == 401 || resp.status == 403 {
+                    hadError = true; messages.append("Clé Admin OpenAI refusée (HTTP \(resp.status)).")
+                    break
+                }
+                guard (200..<300).contains(resp.status),
+                      let parsed = OpenAIAPIParser.parseCostsPage(resp.body, projects: projects) else {
+                    break
+                }
+                anyPageRead = true
+                totalSpend += parsed.spendUSD
+                for (proj, val) in parsed.byProject {
+                    projectCosts[proj, default: 0] += val
+                }
+                if let next = parsed.nextPage, !next.isEmpty {
+                    pageToken = next
+                } else {
+                    break
+                }
+            }
+
+            if anyPageRead {
+                cycleSpend = totalSpend
+                let label = org.hasPromotionalCredits ? "Dépense du cycle" : "Dépense ce mois"
+                messages.append("\(label) : \(AIMFormat.amount(totalSpend, unit: "USD"))")
+            }
+
+            // 3. Optional Project API Keys (`/v1/organization/projects/{id}/api_keys`)
+            for (projID, projName) in projects.sorted(by: { $0.value < $1.value }).prefix(8) {
+                guard let enc = projID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
+                      let keysURL = URL(string: "https://api.openai.com/v1/organization/projects/\(enc)/api_keys?limit=100") else {
+                    continue
+                }
+                let kResp = await http.get(url: keysURL, headers: authHeaders, timeout: 10)
+                if kResp.error == nil, (200..<300).contains(kResp.status) {
+                    let parsedKeys = OpenAIAPIParser.parseProjectAPIKeys(
+                        kResp.body,
+                        orgID: org.id,
+                        orgName: org.resolvedOrganizationName,
+                        accountEmail: org.emailHint,
+                        projectName: projName,
+                        projectCostUSD: projectCosts[projName]
+                    )
+                    fetchedKeys.append(contentsOf: parsedKeys)
+                }
+            }
+            if !fetchedKeys.isEmpty {
+                messages.append("\(fetchedKeys.count) clé(s) projet")
             }
         }
 
-        var billings: [CachedPlatformBilling] = []
-        if modelCount != nil || monthlySpend != nil {
-            let statusNote = modelCount.map { "Clé active · \($0) modèles" } ?? "Clé OpenAI active"
-            let purch = settings.openaiAPI.manualBalance.map { PurchasedCreditInfo(remainingUSD: $0) }
-                ?? settings.openaiAPI.purchasedBalanceUSD.map { PurchasedCreditInfo(remainingUSD: $0) }
-            billings.append(CachedPlatformBilling(
-                orgID: ProviderKind.openaiAPI.accountID,
-                organizationName: "OpenAI API",
+        var billing: CachedPlatformBilling?
+        if modelCount != nil || cycleSpend != nil || !fetchedKeys.isEmpty {
+            let statusNote = modelCount.map { "Clé active · \($0) modèles" }
+                ?? (!fetchedKeys.isEmpty ? "Admin API · \(fetchedKeys.count) clé(s)" : "Clé OpenAI active")
+            let purchAmount = org.hasPromotionalCredits
+                ? org.apiBudget.purchasedBalanceUSD
+                : (org.apiBudget.purchasedBalanceUSD ?? org.apiBudget.manualBalance)
+            let purchExp = org.hasPromotionalCredits
+                ? org.apiBudget.purchasedExpiresAt
+                : (org.apiBudget.purchasedExpiresAt ?? org.apiBudget.validUntil)
+            let purch = purchAmount.map { PurchasedCreditInfo(remainingUSD: $0, expiresAt: purchExp) }
+
+            var promo: PromotionalCreditInfo?
+            if org.hasPromotionalCredits, let spend = cycleSpend {
+                let granted = cycle.rolledOver
+                    ? (org.recurringMonthlyUSD ?? org.apiBudget.monthlyLimit ?? 100.0)
+                    : (org.apiBudget.monthlyLimit ?? org.recurringMonthlyUSD ?? 100.0)
+                let cappedSpend = min(granted, max(0, spend))
+                promo = PromotionalCreditInfo(
+                    name: "Crédits API (abonnement ChatGPT)",
+                    grantedUSD: granted,
+                    remainingUSD: max(0, granted - cappedSpend),
+                    spentUSD: cappedSpend,
+                    dateGranted: cycle.rolledOver ? cycle.start : org.apiBudget.dateGranted,
+                    expiresAt: cycle.end,
+                    appliesTo: "API OpenAI (Responses, Agents, Images, Realtime · hors Codex via clé API)",
+                    isEstimated: cycle.isEstimated
+                )
+            }
+
+            billing = CachedPlatformBilling(
+                orgID: org.id,
+                organizationName: org.resolvedOrganizationName,
                 accountEmail: statusNote,
                 capturedAt: now,
                 source: AIMSource.openaiAPI,
-                promotionalCredit: nil,
+                promotionalCredit: promo,
                 purchasedCredit: purch,
-                totalBalanceUSD: purch?.remainingUSD,
-                monthlySpendUSD: monthlySpend
-            ))
+                totalBalanceUSD: promo.map { $0.remainingUSD + (purch?.remainingUSD ?? 0) } ?? purch?.remainingUSD,
+                monthlySpendUSD: cycleSpend,
+                adminKeys: fetchedKeys,
+                workspaceCosts: projectCosts
+            )
         }
 
+        let diagTitle = org.hasPromotionalCredits
+            ? "API OpenAI · \(org.displayName) (crédits offerts)"
+            : (org.id == ProviderKind.openaiAPI.accountID ? "API OpenAI (payée)" : "API OpenAI · \(org.displayName)")
         let diag = CollectorDiagnostic(
-            id: "openai-api",
-            name: "API OpenAI (payée)",
-            status: hadError ? .error : (billings.isEmpty ? .empty : .ok),
-            snapshotCount: billings.count,
+            id: org.id,
+            name: diagTitle,
+            status: hadError ? .error : (billing == nil ? .empty : .ok),
+            snapshotCount: billing == nil ? 0 : 1,
             durationMs: elapsedMs(since: start),
             message: messages.isEmpty ? "Clé OpenAI vérifiée." : messages.joined(separator: " · "),
             checkedAt: now
         )
-        return (billings, [diag])
+        return (billing, diag)
     }
 
     private func collectXAI(settings: AppSettings, secrets: ResolvedSecrets, home: String, now: Date) async -> ([AccountSnapshot], [CachedPlatformBilling], [CollectorDiagnostic]) {

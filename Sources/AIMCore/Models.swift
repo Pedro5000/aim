@@ -98,7 +98,7 @@ public enum ProviderKind: String, Codable, CaseIterable, Sendable {
         case .geminiMonthlyCredits: return "Crédits mensuels Google AI Pro / Ultra"
         case .geminiAPI: return "Google AI Studio (100 $/mois · GEMINI_API_KEY)"
         case .chatgptCodex: return "Abonnement ChatGPT & Codex CLI"
-        case .openaiAPI: return "Clé API OpenAI (crédit prépayé)"
+        case .openaiAPI: return "Organisations API OpenAI (crédits offerts & prépayé)"
         case .grok: return "Forfait hebdomadaire Grok / Grok Build"
         case .grokExternal: return "Modèles externes et pay-as-you-go"
         case .xaiAPI: return "Clé API xAI (crédit prépayé)"
@@ -233,7 +233,7 @@ public enum ProviderFamily: String, Codable, CaseIterable, Hashable, Identifiabl
         switch self {
         case .anthropic: return "Comptes Claude, Fable, essais Duet et crédits API offerts"
         case .gemini: return "Antigravity, Gemini Web, OpenClaw et crédits API Google"
-        case .openai: return "ChatGPT / Codex et clé API prépayée OpenAI"
+        case .openai: return "ChatGPT / Codex, crédits API offerts et clés OpenAI"
         case .xai: return "Grok / Grok Build et solde prépayé xAI"
         case .other: return "ElevenLabs, Mammouth AI et offres complémentaires"
         }
@@ -557,6 +557,7 @@ public struct ManualBudgetConfig: Codable, Equatable, Sendable {
     public var dateGranted: Date?
     public var validUntil: Date?
     public var purchasedBalanceUSD: Double?
+    public var purchasedExpiresAt: Date?
     public var probeCommand: String?
 
     public init(
@@ -569,6 +570,7 @@ public struct ManualBudgetConfig: Codable, Equatable, Sendable {
         dateGranted: Date? = nil,
         validUntil: Date? = nil,
         purchasedBalanceUSD: Double? = nil,
+        purchasedExpiresAt: Date? = nil,
         probeCommand: String? = nil
     ) {
         self.monthlyLimit = monthlyLimit
@@ -580,6 +582,7 @@ public struct ManualBudgetConfig: Codable, Equatable, Sendable {
         self.dateGranted = dateGranted
         self.validUntil = validUntil
         self.purchasedBalanceUSD = purchasedBalanceUSD
+        self.purchasedExpiresAt = purchasedExpiresAt
         self.probeCommand = probeCommand
     }
 
@@ -698,6 +701,130 @@ public struct AnthropicProfileConfig: Codable, Equatable, Sendable, Identifiable
             configDir: (dir?.isEmpty == false) ? dir! : "~/.\(id)",
             codexBarSource: "cli",
             usesClaudePlatformWeb: false
+        )
+    }
+}
+
+/// Configuration for an OpenAI Platform organization. Supports multiple accounts/orgs
+/// (each optionally linked to a ChatGPT Pro / Business subscription granting monthly expiring API credits).
+public struct OpenAIOrgConfig: Codable, Equatable, Sendable, Identifiable {
+    public var id: String                       // "openai-api", "openai-openclaw", "openai-work", …
+    public var displayName: String              // "API OpenAI", "openai-openclaw", …
+    public var organizationName: String?        // OpenAI Platform org name ("Personal", …)
+    public var emailHint: String?               // optional account email hint
+    public var linkedAccountID: String?         // "chatgpt-codex", "chatgpt-openclaw", …
+    public var subscriptionBenefitEnabled: Bool // true when ChatGPT subscription API credit benefit is linked
+    public var recurringMonthlyUSD: Double?     // full monthly tier grant (100 / 200 / 500) used after prorated first cycle rolls over
+    public var apiBudget: ManualBudgetConfig    // current cycle grant (`monthlyLimit`), remaining/spend, `dateGranted`, `validUntil`, `purchasedBalanceUSD`
+
+    public var hasPromotionalCredits: Bool {
+        subscriptionBenefitEnabled || (apiBudget.monthlyLimit ?? 0) > 0
+    }
+
+    public var resolvedOrganizationName: String {
+        if let org = organizationName?.trimmingCharacters(in: .whitespacesAndNewlines), !org.isEmpty {
+            return org
+        }
+        return id == ProviderKind.openaiAPI.accountID ? "OpenAI Platform" : displayName
+    }
+
+    public var apiKeySecretAccount: SecretAccount {
+        SecretAccount.openaiAPI(orgID: id)
+    }
+
+    public var adminSecretAccount: SecretAccount {
+        SecretAccount.openaiAdmin(orgID: id)
+    }
+
+    public init(
+        id: String,
+        displayName: String,
+        organizationName: String? = nil,
+        emailHint: String? = nil,
+        linkedAccountID: String? = nil,
+        subscriptionBenefitEnabled: Bool = false,
+        recurringMonthlyUSD: Double? = nil,
+        apiBudget: ManualBudgetConfig = ManualBudgetConfig(unit: "USD")
+    ) {
+        self.id = id
+        self.displayName = displayName
+        self.organizationName = organizationName
+        self.emailHint = emailHint
+        self.linkedAccountID = linkedAccountID
+        self.subscriptionBenefitEnabled = subscriptionBenefitEnabled
+        self.recurringMonthlyUSD = recurringMonthlyUSD
+        self.apiBudget = apiBudget
+    }
+
+    public static func primary(from legacyBudget: ManualBudgetConfig = ManualBudgetConfig(unit: "USD")) -> OpenAIOrgConfig {
+        let hasPromo = (legacyBudget.monthlyLimit ?? 0) > 0
+        return OpenAIOrgConfig(
+            id: ProviderKind.openaiAPI.accountID,
+            displayName: "API OpenAI",
+            organizationName: "OpenAI Platform",
+            linkedAccountID: ProviderKind.chatgptCodex.accountID,
+            subscriptionBenefitEnabled: hasPromo,
+            recurringMonthlyUSD: hasPromo ? legacyBudget.monthlyLimit : nil,
+            apiBudget: legacyBudget
+        )
+    }
+
+    public static var defaultOrgs: [OpenAIOrgConfig] {
+        [primary()]
+    }
+
+    /// Suggested organization ID for a secondary `chatgptCodex` account (`chatgpt-openclaw` -> `openai-openclaw`).
+    public static func suggestedOrgID(forChatGPTAccountID accountID: String) -> String {
+        if accountID == ProviderKind.chatgptCodex.accountID {
+            return ProviderKind.openaiAPI.accountID
+        }
+        if accountID.hasPrefix("chatgpt-") {
+            let suffix = String(accountID.dropFirst("chatgpt-".count))
+            if !suffix.isEmpty && suffix != "codex" {
+                return "openai-\(suffix)"
+            }
+        }
+        return "openai-\(accountID)"
+    }
+
+    public static func inferredMonthlyTierUSD(fromPlanLabel planLabel: String?) -> Double {
+        let low = (planLabel ?? "").lowercased()
+        if low.contains("500") { return 500 }
+        if low.contains("pro") && !low.contains("lite") { return 200 }
+        return 100
+    }
+
+    public static func makeOrg(
+        id rawID: String,
+        organizationName: String?,
+        emailHint: String? = nil,
+        linkedAccountID: String? = nil,
+        subscriptionBenefitEnabled: Bool = true,
+        monthlyUSD: Double? = 100
+    ) -> OpenAIOrgConfig? {
+        var id = rawID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !id.isEmpty, id.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }) else { return nil }
+        if !id.lowercased().hasPrefix("openai") {
+            id = "openai-\(id)"
+        }
+        let org = organizationName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let email = emailHint?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let linked = linkedAccountID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let grant = subscriptionBenefitEnabled ? (monthlyUSD ?? 100) : nil
+        return OpenAIOrgConfig(
+            id: id,
+            displayName: id == ProviderKind.openaiAPI.accountID ? "API OpenAI" : id,
+            organizationName: (org?.isEmpty == false) ? org : nil,
+            emailHint: (email?.isEmpty == false) ? email : nil,
+            linkedAccountID: (linked?.isEmpty == false) ? linked : nil,
+            subscriptionBenefitEnabled: subscriptionBenefitEnabled,
+            recurringMonthlyUSD: grant,
+            apiBudget: ManualBudgetConfig(
+                monthlyLimit: grant,
+                mode: .balance,
+                manualBalance: grant,
+                unit: "USD"
+            )
         )
     }
 }
@@ -916,8 +1043,9 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var expiryWarningDays: Int
     public var autopilot: AutopilotConfig
 
-    // Multi-account Anthropic + Gemini family + OpenAI / xAI paid keys + Mammouth
+    // Multi-account Anthropic + Gemini family + multi-org OpenAI + xAI paid keys + Mammouth
     public var anthropicProfiles: [AnthropicProfileConfig]
+    public var openaiOrgs: [OpenAIOrgConfig]
     public var geminiOpenClaw: OpenClawQuotaConfig
     public var geminiMonthly: ManualBudgetConfig
     public var geminiAPI: ManualBudgetConfig
@@ -935,6 +1063,23 @@ public struct AppSettings: Codable, Equatable, Sendable {
 
     /// Folder of `.env` files read for key hints; its `env` file is also a fallback secret source.
     public var envDirectory: String
+
+    /// Returns configured OpenAI orgs, merging any legacy `openaiAPI` balance onto the primary org if needed.
+    public var effectiveOpenAIOrgs: [OpenAIOrgConfig] {
+        var list = openaiOrgs.isEmpty ? [OpenAIOrgConfig.primary(from: openaiAPI)] : openaiOrgs
+        let emptyBudget = ManualBudgetConfig(unit: "USD")
+        if let idx = list.firstIndex(where: { $0.id == ProviderKind.openaiAPI.accountID }),
+           !list[idx].hasPromotionalCredits,
+           list[idx].apiBudget == emptyBudget,
+           openaiAPI != emptyBudget {
+            list[idx].apiBudget = openaiAPI
+            if (openaiAPI.monthlyLimit ?? 0) > 0 {
+                list[idx].subscriptionBenefitEnabled = true
+                list[idx].recurringMonthlyUSD = list[idx].recurringMonthlyUSD ?? openaiAPI.monthlyLimit
+            }
+        }
+        return list
+    }
 
     public static var `default`: AppSettings {
         AppSettings(
@@ -962,6 +1107,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
             expiryWarningDays: 5,
             autopilot: AutopilotConfig(),
             anthropicProfiles: AnthropicProfileConfig.defaultProfiles,
+            openaiOrgs: OpenAIOrgConfig.defaultOrgs,
             geminiOpenClaw: OpenClawQuotaConfig(),
             geminiMonthly: ManualBudgetConfig(unit: "crédits"),
             geminiAPI: ManualBudgetConfig(monthlyLimit: 100, mode: .balance, manualBalance: 100, unit: "USD"),
@@ -1003,6 +1149,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         expiryWarningDays: Int = 5,
         autopilot: AutopilotConfig = AutopilotConfig(),
         anthropicProfiles: [AnthropicProfileConfig] = AnthropicProfileConfig.defaultProfiles,
+        openaiOrgs: [OpenAIOrgConfig]? = nil,
         geminiOpenClaw: OpenClawQuotaConfig = OpenClawQuotaConfig(),
         geminiMonthly: ManualBudgetConfig = ManualBudgetConfig(unit: "crédits"),
         geminiAPI: ManualBudgetConfig = ManualBudgetConfig(monthlyLimit: 100, mode: .balance, manualBalance: 100, unit: "USD"),
@@ -1041,6 +1188,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.expiryWarningDays = expiryWarningDays
         self.autopilot = autopilot
         self.anthropicProfiles = anthropicProfiles
+        self.openaiOrgs = (openaiOrgs?.isEmpty == false) ? openaiOrgs! : [OpenAIOrgConfig.primary(from: openaiAPI)]
         self.geminiOpenClaw = geminiOpenClaw
         self.geminiMonthly = geminiMonthly
         self.geminiAPI = geminiAPI
@@ -1075,7 +1223,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         case projectRoots, includeGitHubIssues
         case underUsedMinElapsed, underUsedMinSurplus, rollingDays
         case enableOpportunityNotifications, expiryWarningDays, autopilot
-        case anthropicProfiles, geminiOpenClaw, geminiMonthly, geminiAPI, geminiAPITier, geminiPaidAPI
+        case anthropicProfiles, openaiOrgs, geminiOpenClaw, geminiMonthly, geminiAPI, geminiAPITier, geminiPaidAPI
         case openaiAPI, xaiAPI, xaiTeamID, mammouth, customOffers, manualAPIKeys, localKeyAssignments
         case envDirectory
     }
@@ -1112,7 +1260,13 @@ public struct AppSettings: Codable, Equatable, Sendable {
         geminiAPI = try c.decodeIfPresent(ManualBudgetConfig.self, forKey: .geminiAPI) ?? d.geminiAPI
         geminiAPITier = try c.decodeIfPresent(String.self, forKey: .geminiAPITier) ?? d.geminiAPITier
         geminiPaidAPI = try c.decodeIfPresent(ManualBudgetConfig.self, forKey: .geminiPaidAPI) ?? d.geminiPaidAPI
-        openaiAPI = try c.decodeIfPresent(ManualBudgetConfig.self, forKey: .openaiAPI) ?? d.openaiAPI
+        let decodedOpenAI = try c.decodeIfPresent(ManualBudgetConfig.self, forKey: .openaiAPI) ?? d.openaiAPI
+        openaiAPI = decodedOpenAI
+        if let decodedOrgs = try c.decodeIfPresent([OpenAIOrgConfig].self, forKey: .openaiOrgs), !decodedOrgs.isEmpty {
+            openaiOrgs = decodedOrgs
+        } else {
+            openaiOrgs = [OpenAIOrgConfig.primary(from: decodedOpenAI)]
+        }
         xaiAPI = try c.decodeIfPresent(ManualBudgetConfig.self, forKey: .xaiAPI) ?? d.xaiAPI
         xaiTeamID = try c.decodeIfPresent(String.self, forKey: .xaiTeamID)
         mammouth = try c.decodeIfPresent(MammouthConfig.self, forKey: .mammouth) ?? d.mammouth

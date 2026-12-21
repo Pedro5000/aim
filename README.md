@@ -24,8 +24,8 @@ Application native **macOS 14+ (Apple Silicon)** vivant dans la barre des menus 
 - **API Gemini · 100 $/mois & Google Cloud Credits** : validation `/v1beta/models`, détection des clés locales (dossier `.env` configuré), suivi sur plafond 100 $/mois et lecture live `codexbar --provider googledeveloper`.
 
 ### OpenAI, xAI / Grok & Autres outils
-- **ChatGPT / Codex** (`codexbar --provider codex` avec repli `~/.codex/sessions`) : quota Hebdo en direct, solde de crédits et **crédit de réinitialisation complète gratuit** avec sa date d'expiration.
-- **API OpenAI** (section *Clés payées*) : validation live `/v1/models` (`OPENAI_API_KEY`), dépenses mensuelles optionnelles via `/v1/organization/costs` (`OPENAI_ADMIN_KEY`), détection locale `.env` et suivi du solde prépayé.
+- **ChatGPT / Codex** (`codexbar --provider codex` avec repli `~/.codex/sessions`, et comptes secondaires OpenClaw) : quota Hebdo en direct, solde de crédits et **crédit de réinitialisation complète gratuit** avec sa date d'expiration.
+- **Organisations API OpenAI (multi-comptes, crédits abonnement & prépayé)** : chaque compte ChatGPT Pro / Business peut rattacher son organisation API (`openai-api`, `openai-openclaw`…) avec suivi des **crédits mensuels d'abonnement expirants** (1er mois au prorata, renouvellement mensuel automatique sans report, hors Codex via clé API) séparés du **solde prépayé acheté**, validation `/v1/models` (`OPENAI_API_KEY` / `OPENAI_API_KEY_<SUFFIXE>`), lecture automatique des dépenses du cycle et des clés projets via `/v1/organization/costs` et `/v1/organization/projects` (`OPENAI_ADMIN_KEY` / `OPENAI_ADMIN_KEY_<SUFFIXE>`), échéances et export dans `api_credit_pools` de `quotas.json`.
 - **Grok / Grok Build** (`grok usage --json`) : quota Hebdo, plan, suivi `payAsYouGo` et calcul de marge.
 - **API xAI** (section *Clés payées*) : validation live (`XAI_API_KEY`), solde prépayé Management API (`XAI_MANAGEMENT_KEY`) et budget mensuel.
 - **ElevenLabs** : lecture en direct via `/v1/user/subscription` (`ELEVENLABS_API_KEY` ou `XI_API_KEY`) — plan, crédits restants et date exacte de renouvellement.

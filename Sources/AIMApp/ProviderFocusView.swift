@@ -307,7 +307,9 @@ struct ProviderFocusView: View {
                     spacing: 14
                 ) {
                     ForEach(filteredAccounts) { account in
-                        let matchingPool = model.state.apiPools.first(where: { $0.orgID == account.accountID })
+                        let matchingPool = model.state.apiPools.first(where: {
+                            $0.orgID == account.accountID || $0.profileID == account.accountID
+                        })
                         AccountCardView(
                             account: account,
                             apiPool: matchingPool,

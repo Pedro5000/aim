@@ -51,11 +51,13 @@ struct SettingsView: View {
     @State private var newOfferName = ""
 
     @State private var anthropicDrafts: [String: String] = [:]
+    @State private var openaiDrafts: [String: String] = [:]
     @State private var newProfileID = ""
     @State private var newProfileOrg = ""
     @State private var newProfileDir = ""
-    @State private var openaiDraft = ""
-    @State private var openaiAdminDraft = ""
+    @State private var newOpenAIOrgID = ""
+    @State private var newOpenAIOrgName = ""
+    @State private var newOpenAIBenefit = true
     @State private var xaiDraft = ""
     @State private var xaiMgmtDraft = ""
     @State private var geminiDraft = ""
@@ -65,6 +67,7 @@ struct SettingsView: View {
     @State private var settingsFeedback: String?
     @State private var testingKey: String?
     @State private var pendingRemoveProfile: AnthropicProfileConfig?
+    @State private var pendingRemoveOpenAIOrg: OpenAIOrgConfig?
     @State private var pendingClearSecret: SecretAccount?
 
     var body: some View {
@@ -143,6 +146,26 @@ struct SettingsView: View {
             }
         } message: {
             Text("Le dossier de configuration Claude Code sur le disque (\(pendingRemoveProfile?.configDir ?? "")) ne sera pas touché.")
+        }
+        .confirmationDialog(
+            "Retirer l'organisation OpenAI « \(pendingRemoveOpenAIOrg?.displayName ?? "") » ?",
+            isPresented: Binding(
+                get: { pendingRemoveOpenAIOrg != nil },
+                set: { if !$0 { pendingRemoveOpenAIOrg = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("Retirer l'organisation", role: .destructive) {
+                if let id = pendingRemoveOpenAIOrg?.id {
+                    model.deleteOpenAIOrg(id: id)
+                }
+                pendingRemoveOpenAIOrg = nil
+            }
+            Button("Annuler", role: .cancel) {
+                pendingRemoveOpenAIOrg = nil
+            }
+        } message: {
+            Text("Aucune clé distante ni fichier .env local n'est modifié.")
         }
         .confirmationDialog(
             "Effacer « \(pendingClearSecret?.title ?? "") » du Trousseau macOS ?",
@@ -682,16 +705,22 @@ struct SettingsView: View {
         }
 
         SurfaceCard(padding: 14) {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Text("API OpenAI (crédit payé)")
+            VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Organisations API OpenAI · crédits abonnement ChatGPT & prépayé")
                         .font(.system(size: 13.5, weight: .semibold))
-                    Spacer()
-                    PillBadge(text: "Pay-as-you-go", color: .secondary)
+                    Text("Chaque compte ChatGPT Pro / Business peut lier une organisation API pour recevoir ses crédits mensuels expirants (sans report, consommés avant le prépayé, hors Codex via clé API). Une clé Admin (`sk-admin-…`) par organisation lit automatiquement les dépenses du cycle et les clés projets.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
                 }
-                secretControls(account: .openai, placeholder: "OPENAI_API_KEY", draft: $openaiDraft)
-                Divider().opacity(0.5)
-                secretControls(account: .openaiAdmin, placeholder: "OPENAI_ADMIN_KEY (optionnelle, lecture des coûts mensuels)", draft: $openaiAdminDraft)
+
+                ForEach(Array(model.state.settings.effectiveOpenAIOrgs.enumerated()), id: \.element.id) { index, org in
+                    if index > 0 { Divider().opacity(0.45) }
+                    openaiOrgSettingsSection(org)
+                }
+
+                Divider().opacity(0.45)
+                addOpenAIOrgControls
             }
         }
 
@@ -777,6 +806,236 @@ struct SettingsView: View {
             get: { anthropicDrafts[account.rawValue] ?? "" },
             set: { anthropicDrafts[account.rawValue] = $0 }
         )
+    }
+
+    private func openaiDraftBinding(_ account: SecretAccount) -> Binding<String> {
+        Binding(
+            get: { openaiDrafts[account.rawValue] ?? "" },
+            set: { openaiDrafts[account.rawValue] = $0 }
+        )
+    }
+
+    private var unlinkedChatGPTAccountsForSettings: [AccountReport] {
+        let orgs = model.state.settings.effectiveOpenAIOrgs
+        let linked = Set(orgs.compactMap(\.linkedAccountID))
+        let ids = Set(orgs.map(\.id))
+        return model.state.activeAccounts.filter { acc in
+            guard acc.provider == .chatgptCodex else { return false }
+            let suggested = OpenAIOrgConfig.suggestedOrgID(forChatGPTAccountID: acc.accountID)
+            return !linked.contains(acc.accountID) && !ids.contains(suggested)
+        }
+    }
+
+    private func openaiOrgSettingsSection(_ org: OpenAIOrgConfig) -> some View {
+        let apiSlot = org.apiKeySecretAccount
+        let adminSlot = org.adminSecretAccount
+        let apiEnvName = apiSlot.environmentNames.first ?? "OPENAI_API_KEY"
+        let adminEnvName = adminSlot.environmentNames.first ?? "OPENAI_ADMIN_KEY"
+
+        return VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 8) {
+                Text(org.displayName)
+                    .font(.system(size: 12.5, weight: .semibold))
+                Text(org.resolvedOrganizationName)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                PillBadge(
+                    text: org.hasPromotionalCredits ? "Crédits abonnement" : "Pay-as-you-go",
+                    color: org.hasPromotionalCredits ? AIMPalette.consoleBlue : .secondary
+                )
+                Spacer()
+                Toggle("Avantage ChatGPT", isOn: Binding(
+                    get: { org.hasPromotionalCredits },
+                    set: { enabled in
+                        updateOpenAIOrg(org.id) { item in
+                            item.subscriptionBenefitEnabled = enabled
+                            if enabled {
+                                let tier = item.recurringMonthlyUSD ?? 100
+                                item.recurringMonthlyUSD = tier
+                                if (item.apiBudget.monthlyLimit ?? 0) <= 0 {
+                                    item.apiBudget.monthlyLimit = tier
+                                    if item.apiBudget.manualBalance == nil {
+                                        item.apiBudget.manualBalance = tier
+                                    }
+                                }
+                            } else {
+                                item.apiBudget.monthlyLimit = nil
+                            }
+                        }
+                    }
+                ))
+                .controlSize(.small)
+
+                if org.id != ProviderKind.openaiAPI.accountID {
+                    Button("Retirer…") {
+                        pendingRemoveOpenAIOrg = org
+                    }
+                    .buttonStyle(.borderless)
+                    .foregroundStyle(AIMPalette.critical)
+                    .controlSize(.small)
+                }
+            }
+
+            if org.hasPromotionalCredits {
+                HStack(spacing: 10) {
+                    OptionalNumberField(
+                        title: "Mensuel plein ($)",
+                        value: Binding(
+                            get: { org.recurringMonthlyUSD ?? org.apiBudget.monthlyLimit },
+                            set: { v in updateOpenAIOrg(org.id) { $0.recurringMonthlyUSD = v } }
+                        )
+                    )
+                    OptionalNumberField(
+                        title: "Offerts ce cycle ($)",
+                        value: Binding(
+                            get: { org.apiBudget.monthlyLimit },
+                            set: { v in updateOpenAIOrg(org.id) { $0.apiBudget.monthlyLimit = v } }
+                        )
+                    )
+                    OptionalNumberField(
+                        title: org.apiBudget.mode == .balance ? "Restants ($)" : "Dépensé ($)",
+                        value: Binding(
+                            get: { org.apiBudget.mode == .balance ? org.apiBudget.manualBalance : org.apiBudget.manualSpend },
+                            set: { v in
+                                updateOpenAIOrg(org.id) {
+                                    if $0.apiBudget.mode == .balance { $0.apiBudget.manualBalance = v } else { $0.apiBudget.manualSpend = v }
+                                }
+                            }
+                        )
+                    )
+                    OptionalNumberField(
+                        title: "Prépayé ($)",
+                        value: Binding(
+                            get: { org.apiBudget.purchasedBalanceUSD },
+                            set: { v in updateOpenAIOrg(org.id) { $0.apiBudget.purchasedBalanceUSD = v } }
+                        )
+                    )
+                }
+
+                HStack(spacing: 12) {
+                    Toggle("Expire / renouvelle le :", isOn: Binding(
+                        get: { org.apiBudget.validUntil != nil },
+                        set: { on in
+                            updateOpenAIOrg(org.id) {
+                                $0.apiBudget.validUntil = on ? ResetCalendar.startOfNextMonth(after: Date()) : nil
+                            }
+                        }
+                    ))
+                    .controlSize(.small)
+                    if let exp = org.apiBudget.validUntil {
+                        DatePicker("", selection: Binding(
+                            get: { exp },
+                            set: { d in updateOpenAIOrg(org.id) { $0.apiBudget.validUntil = d } }
+                        ), displayedComponents: .date)
+                        .labelsHidden()
+                        .controlSize(.small)
+                    }
+                    Spacer()
+                }
+            } else {
+                HStack(spacing: 10) {
+                    OptionalNumberField(
+                        title: "Solde prépayé acheté ($)",
+                        value: Binding(
+                            get: { org.apiBudget.purchasedBalanceUSD ?? org.apiBudget.manualBalance },
+                            set: { v in
+                                updateOpenAIOrg(org.id) {
+                                    $0.apiBudget.purchasedBalanceUSD = v
+                                    $0.apiBudget.manualBalance = v
+                                }
+                            }
+                        )
+                    )
+                    .frame(maxWidth: 200)
+                    Spacer()
+                }
+            }
+
+            secretControls(
+                account: apiSlot,
+                placeholder: "\(apiEnvName) (\(org.resolvedOrganizationName))",
+                draft: openaiDraftBinding(apiSlot)
+            )
+            secretControls(
+                account: adminSlot,
+                placeholder: "\(adminEnvName) (optionnelle, coûts du cycle & clés projets)",
+                draft: openaiDraftBinding(adminSlot)
+            )
+        }
+    }
+
+    private var addOpenAIOrgControls: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if !unlinkedChatGPTAccountsForSettings.isEmpty {
+                HStack(spacing: 8) {
+                    Text("Comptes ChatGPT détectés :")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    ForEach(unlinkedChatGPTAccountsForSettings) { acc in
+                        let suggestedID = OpenAIOrgConfig.suggestedOrgID(forChatGPTAccountID: acc.accountID)
+                        let tier = OpenAIOrgConfig.inferredMonthlyTierUSD(fromPlanLabel: acc.planLabel)
+                        Button("+ Ajouter pour \(acc.displayName) (\(Int(tier)) $/mois)") {
+                            if let created = OpenAIOrgConfig.makeOrg(
+                                id: suggestedID,
+                                organizationName: "OpenAI · \(acc.displayName)",
+                                emailHint: acc.accountEmail,
+                                linkedAccountID: acc.accountID,
+                                subscriptionBenefitEnabled: true,
+                                monthlyUSD: tier
+                            ) {
+                                model.upsertOpenAIOrg(created)
+                            }
+                        }
+                        .buttonStyle(.aimTinted)
+                        .tint(AIMPalette.consoleBlue)
+                        .controlSize(.small)
+                    }
+                }
+            }
+
+            Text("Ajouter une organisation OpenAI")
+                .font(.system(size: 12, weight: .semibold))
+            HStack(spacing: 8) {
+                TextField("Identifiant (ex. openai-openclaw)", text: $newOpenAIOrgID)
+                    .textFieldStyle(.roundedBorder)
+                TextField("Nom de l'organisation (facultatif)", text: $newOpenAIOrgName)
+                    .textFieldStyle(.roundedBorder)
+                Toggle("100 $/mois inclus", isOn: $newOpenAIBenefit)
+                    .controlSize(.small)
+                Button("Ajouter") { addOpenAIOrg() }
+                    .buttonStyle(.aimProminent)
+                    .controlSize(.small)
+                    .disabled(OpenAIOrgConfig.makeOrg(id: newOpenAIOrgID, organizationName: nil) == nil)
+            }
+        }
+    }
+
+    private func addOpenAIOrg() {
+        guard let created = OpenAIOrgConfig.makeOrg(
+            id: newOpenAIOrgID,
+            organizationName: newOpenAIOrgName,
+            subscriptionBenefitEnabled: newOpenAIBenefit,
+            monthlyUSD: 100
+        ) else { return }
+        if model.state.settings.effectiveOpenAIOrgs.contains(where: { $0.id == created.id }) {
+            settingsFeedback = "L'organisation « \(created.id) » existe déjà."
+            return
+        }
+        model.upsertOpenAIOrg(created)
+        newOpenAIOrgID = ""
+        newOpenAIOrgName = ""
+    }
+
+    private func updateOpenAIOrg(_ id: String, _ body: @escaping @Sendable (inout OpenAIOrgConfig) -> Void) {
+        model.mutate { settings in
+            var list = settings.effectiveOpenAIOrgs
+            guard let idx = list.firstIndex(where: { $0.id == id }) else { return }
+            body(&list[idx])
+            settings.openaiOrgs = list
+            if id == ProviderKind.openaiAPI.accountID {
+                settings.openaiAPI = list[idx].apiBudget
+            }
+        }
     }
 
     private func secretControls(account: SecretAccount, placeholder: String, draft: Binding<String>) -> some View {

@@ -291,12 +291,14 @@ struct AccountCardView: View {
                     }
                 }
 
-                // Sleek 2-column Sub-Tile Grid for Anthropic Profiles (Promotional API Credits + Claude Duet)
+                // Sleek Sub-Tiles for Promotional API Credits (+ Claude Duet on Anthropic profiles)
                 if account.provider == .claudeProfile {
                     HStack(spacing: 8) {
                         anthropicPromoMiniTile
                         anthropicDuetMiniTile
                     }
+                } else if account.provider == .chatgptCodex, apiPool?.promotionalCredit != nil {
+                    anthropicPromoMiniTile
                 }
 
                 // Deduplicated Validity Chips (subscription renewal / free reset credits / purchased prepaid)
@@ -375,7 +377,10 @@ struct AccountCardView: View {
                         .help("Modifier crédits, essai Duet et dates de validité")
                     }
 
-                    if let onOpenAPIKeys, account.provider == .claudeProfile || account.provider == .geminiAPI {
+                    if let onOpenAPIKeys,
+                       account.provider == .claudeProfile
+                        || account.provider == .geminiAPI
+                        || (account.provider == .chatgptCodex && apiPool?.promotionalCredit != nil) {
                         Button {
                             onOpenAPIKeys()
                         } label: {

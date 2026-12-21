@@ -199,6 +199,14 @@ public actor AIMEngine {
             settings.geminiMonthly.adjustRemaining(by: delta)
         case .xaiAPI:
             settings.xaiAPI.adjustRemaining(by: delta)
+        case .openaiAPI:
+            settings.openaiOrgs = settings.effectiveOpenAIOrgs
+            if let idx = settings.openaiOrgs.firstIndex(where: { $0.id == accountID }) {
+                settings.openaiOrgs[idx].apiBudget.adjustRemaining(by: delta)
+                if settings.openaiOrgs[idx].id == ProviderKind.openaiAPI.accountID {
+                    settings.openaiAPI = settings.openaiOrgs[idx].apiBudget
+                }
+            }
         case .geminiAPI:
             settings.geminiAPI.adjustRemaining(by: delta)
         case .geminiOpenClaw:
@@ -247,11 +255,32 @@ public actor AIMEngine {
             settings.geminiPaidAPI.manualBalance = purchasedUSD
             settings.geminiPaidAPI.purchasedBalanceUSD = purchasedUSD
             settings.geminiPaidAPI.validUntil = expiresAt
-        } else if orgID == ProviderKind.openaiAPI.accountID {
-            settings.openaiAPI.mode = .balance
-            settings.openaiAPI.manualBalance = purchasedUSD
-            settings.openaiAPI.purchasedBalanceUSD = purchasedUSD
-            settings.openaiAPI.validUntil = expiresAt
+        } else if settings.effectiveOpenAIOrgs.contains(where: { $0.id == orgID }) || orgID == ProviderKind.openaiAPI.accountID {
+            settings.openaiOrgs = settings.effectiveOpenAIOrgs
+            if let idx = settings.openaiOrgs.firstIndex(where: { $0.id == orgID }) {
+                if let grantedUSD, grantedUSD > 0 {
+                    settings.openaiOrgs[idx].subscriptionBenefitEnabled = true
+                    if settings.openaiOrgs[idx].recurringMonthlyUSD == nil {
+                        settings.openaiOrgs[idx].recurringMonthlyUSD = grantedUSD
+                    }
+                    settings.openaiOrgs[idx].apiBudget.monthlyLimit = grantedUSD
+                    settings.openaiOrgs[idx].apiBudget.mode = .balance
+                    settings.openaiOrgs[idx].apiBudget.manualBalance = remainingUSD ?? grantedUSD
+                    settings.openaiOrgs[idx].apiBudget.dateGranted = dateGranted
+                    settings.openaiOrgs[idx].apiBudget.validUntil = expiresAt
+                    settings.openaiOrgs[idx].apiBudget.purchasedBalanceUSD = purchasedUSD
+                } else {
+                    settings.openaiOrgs[idx].subscriptionBenefitEnabled = false
+                    settings.openaiOrgs[idx].apiBudget.monthlyLimit = nil
+                    settings.openaiOrgs[idx].apiBudget.mode = .balance
+                    settings.openaiOrgs[idx].apiBudget.manualBalance = purchasedUSD
+                    settings.openaiOrgs[idx].apiBudget.purchasedBalanceUSD = purchasedUSD
+                    settings.openaiOrgs[idx].apiBudget.validUntil = expiresAt
+                }
+                if orgID == ProviderKind.openaiAPI.accountID {
+                    settings.openaiAPI = settings.openaiOrgs[idx].apiBudget
+                }
+            }
         } else if orgID == ProviderKind.xaiAPI.accountID {
             settings.xaiAPI.monthlyLimit = grantedUSD
             settings.xaiAPI.mode = .balance
@@ -262,16 +291,23 @@ public actor AIMEngine {
         }
         if var cached = platformCache[orgID] {
             if let grantedUSD, let remainingUSD {
+                let isOpenAI = settings.openaiOrgs.contains(where: { $0.id == orgID })
                 cached.promotionalCredit = PromotionalCreditInfo(
-                    name: cached.promotionalCredit?.name ?? "API credit (Ultra)",
+                    name: cached.promotionalCredit?.name ?? (isOpenAI ? "Crédits API (abonnement ChatGPT)" : "API credit (Ultra)"),
                     grantedUSD: grantedUSD,
                     remainingUSD: remainingUSD,
                     spentUSD: max(0, grantedUSD - remainingUSD),
                     dateGranted: dateGranted,
                     expiresAt: expiresAt,
-                    appliesTo: cached.promotionalCredit?.appliesTo ?? "Agent SDK, API, Batch API, Playground",
+                    appliesTo: cached.promotionalCredit?.appliesTo ?? (
+                        isOpenAI
+                            ? "API OpenAI (Responses, Agents, Images, Realtime · hors Codex via clé API)"
+                            : "Agent SDK, API, Batch API, Playground"
+                    ),
                     isEstimated: expiresAt == nil
                 )
+            } else if grantedUSD == nil {
+                cached.promotionalCredit = nil
             }
             if let purchasedUSD {
                 cached.purchasedCredit = PurchasedCreditInfo(
@@ -290,6 +326,36 @@ public actor AIMEngine {
         return state
     }
 
+    @discardableResult
+    public func upsertOpenAIOrg(_ org: OpenAIOrgConfig, now: Date = Date()) -> DashboardState {
+        updateSettings({ settings in
+            var list = settings.effectiveOpenAIOrgs
+            if let idx = list.firstIndex(where: { $0.id == org.id }) {
+                list[idx] = org
+            } else {
+                list.append(org)
+            }
+            settings.openaiOrgs = list
+            if org.id == ProviderKind.openaiAPI.accountID {
+                settings.openaiAPI = org.apiBudget
+            }
+        }, now: now)
+    }
+
+    @discardableResult
+    public func deleteOpenAIOrg(id: String, now: Date = Date()) -> DashboardState {
+        guard id != ProviderKind.openaiAPI.accountID else { return rebuild(now: now) }
+        platformCache.removeValue(forKey: id)
+        try? store.savePlatformCache(platformCache)
+        return updateSettings({ settings in
+            settings.openaiOrgs = settings.effectiveOpenAIOrgs.filter { $0.id != id }
+            settings.manualAPIKeys.removeAll { $0.orgID == id }
+            for (k, v) in settings.localKeyAssignments where v == id {
+                settings.localKeyAssignments.removeValue(forKey: k)
+            }
+        }, now: now)
+    }
+
     public func saveSecret(_ account: SecretAccount, value: String?) throws {
         try secrets.write(account, value: value)
     }
@@ -298,7 +364,7 @@ public actor AIMEngine {
         let settings = loadSettingsSafe()
         let envPath = settings.sharedEnvFilePath(home: home)
         var out: [SecretAccount: SecretOrigin] = [:]
-        for account in SecretAccount.all(profiles: settings.anthropicProfiles) {
+        for account in SecretAccount.all(profiles: settings.anthropicProfiles, openaiOrgs: settings.effectiveOpenAIOrgs) {
             out[account] = SecretResolver.origin(store: secrets, account: account, sharedEnvPath: envPath)
         }
         return out
@@ -308,6 +374,7 @@ public actor AIMEngine {
         SecretResolver.resolve(
             store: secrets,
             profiles: settings.anthropicProfiles,
+            openaiOrgs: settings.effectiveOpenAIOrgs,
             sharedEnvPath: settings.sharedEnvFilePath(home: home)
         )
     }
@@ -590,6 +657,31 @@ public actor AIMEngine {
                 }
             }
         }
+        // Also surface expiring promotional API credit pools (e.g. OpenAI subscription credits, Google Cloud credits)
+        // that do not already emit a `.creditRenewal` notice through an `AccountReport`.
+        for pool in apiPools where pool.billingKind == .promotional {
+            guard let promo = pool.promotionalCredit, let exp = promo.expiresAt else { continue }
+            let alreadyCovered = allValidities.contains {
+                $0.kind == .creditRenewal && ($0.accountID == pool.orgID || (pool.profileID != nil && $0.accountID == pool.profileID))
+            }
+            guard !alreadyCovered else { continue }
+            let noticeID = "\(pool.orgID)|api-credit"
+            if seenValIDs.insert(noticeID).inserted {
+                let accountTitle = (pool.organizationName != pool.displayName && !pool.organizationName.isEmpty)
+                    ? "\(pool.displayName) · \(pool.organizationName)"
+                    : pool.displayName
+                allValidities.append(ValidityNotice(
+                    id: noticeID,
+                    accountID: pool.orgID,
+                    accountName: accountTitle,
+                    title: promo.name,
+                    kind: .creditRenewal,
+                    date: exp,
+                    remainingSummary: "\(AIMFormat.amount(promo.remainingUSD, unit: "USD")) / \(AIMFormat.amount(promo.grantedUSD, unit: "USD")) restants",
+                    isEstimated: promo.isEstimated
+                ))
+            }
+        }
         allValidities.sort { $0.date < $1.date }
 
         let opportunities = OpportunityEngine.detect(
@@ -659,9 +751,12 @@ public actor AIMEngine {
                     if let note = item.accountEmail { existing.accountEmail = note }
                     existing.capturedAt = item.capturedAt
                     existing.source = item.source
+                    if let promo = item.promotionalCredit { existing.promotionalCredit = promo }
                     if let purch = item.purchasedCredit { existing.purchasedCredit = purch }
                     if let tot = item.totalBalanceUSD { existing.totalBalanceUSD = tot }
                     if let ms = item.monthlySpendUSD { existing.monthlySpendUSD = ms }
+                    if !item.adminKeys.isEmpty { existing.adminKeys = item.adminKeys }
+                    if !item.workspaceCosts.isEmpty { existing.workspaceCosts = item.workspaceCosts }
                 }
                 platformCache[item.orgID] = existing
             } else {
@@ -909,24 +1004,74 @@ public actor AIMEngine {
             ))
         }
 
-        // 4. Paid / Prepaid API Keys (OpenAI, xAI, Gemini) — kept strictly separate from expiring promotional credits!
-        // OpenAI API (paid prepaid)
-        do {
-            let cached = platformCache[ProviderKind.openaiAPI.accountID]
-            let cfg = settings.openaiAPI
-            let paidBalance = cfg.purchasedBalanceUSD ?? cfg.manualBalance ?? cached?.purchasedCredit?.remainingUSD
-            let purch = paidBalance.map { PurchasedCreditInfo(remainingUSD: $0, expiresAt: cfg.validUntil) }
-            var openaiKeys: [APIKeyRecord] = settings.manualAPIKeys.filter { $0.orgID == ProviderKind.openaiAPI.accountID }
-            var seen = Set(openaiKeys.map { $0.keyHint.lowercased() })
-            for cand in updatedLocals where cand.providerFamily == "openai" && (cand.assignedOrgID == nil || cand.assignedOrgID == ProviderKind.openaiAPI.accountID) {
+        // 4. OpenAI API Organizations — promotional (ChatGPT Pro / Business monthly benefit) or paid prepaid
+        let openaiOrgs = settings.effectiveOpenAIOrgs
+        for org in openaiOrgs {
+            let cached = platformCache[org.id]
+            let cfg = org.apiBudget
+            let orgName = org.resolvedOrganizationName
+            let linkedEmail = org.emailHint
+                ?? org.linkedAccountID.flatMap { linkedID in
+                    lastCollectorSnapshots.first(where: { $0.accountID == linkedID })?.accountEmail
+                }
+            let hasAdmin = (resolvedSecrets.openaiAdminKey(for: org.id)?.isEmpty == false)
+            let hasDirectKey = (resolvedSecrets.openaiKey(for: org.id)?.isEmpty == false)
+
+            // Merge keys: OpenAI Admin API project keys + manual keys + assigned local `.env` keys
+            var openaiKeys: [APIKeyRecord] = []
+            var seen = Set<String>()
+            let openaiLocalIndices = updatedLocals.indices.filter { updatedLocals[$0].providerFamily == "openai" }
+
+            for var adminK in cached?.adminKeys ?? [] {
+                var matchedLocalIdx: Int?
+                if let fp = adminK.matchFingerprint {
+                    matchedLocalIdx = openaiLocalIndices.first { idx in
+                        let probe = APIKeyRecord(orgID: org.id, name: "", keyHint: updatedLocals[idx].keyHint)
+                        guard let cfp = probe.matchFingerprint else { return false }
+                        return cfp.prefix == fp.prefix && cfp.suffix == fp.suffix
+                    }
+                }
+                if matchedLocalIdx == nil {
+                    let cleanAdmin = adminK.keyHint.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let suffix4 = String(cleanAdmin.suffix(4))
+                    if cleanAdmin.hasPrefix("sk-") && suffix4.count == 4 && !suffix4.contains("*") {
+                        let suffixMatches = openaiLocalIndices.filter { idx in
+                            updatedLocals[idx].keyHint.hasSuffix(suffix4)
+                        }
+                        if suffixMatches.count == 1 {
+                            matchedLocalIdx = suffixMatches[0]
+                        }
+                    }
+                }
+                if let idx = matchedLocalIdx {
+                    adminK.localEnvFile = updatedLocals[idx].filePath
+                    adminK.localEnvVar = updatedLocals[idx].envVar
+                    updatedLocals[idx].assignedOrgID = org.id
+                }
+                openaiKeys.append(adminK)
+                if !adminK.keyHint.isEmpty { seen.insert(adminK.keyHint.lowercased()) }
+            }
+
+            for manualK in settings.manualAPIKeys where manualK.orgID == org.id {
+                var k = manualK
+                if k.linkedAccount == nil { k.linkedAccount = orgName }
+                if k.linkedEmail == nil { k.linkedEmail = linkedEmail }
+                if k.keyHint.isEmpty || seen.insert(k.keyHint.lowercased()).inserted {
+                    openaiKeys.append(k)
+                }
+            }
+
+            let isPrimaryOpenAI = org.id == ProviderKind.openaiAPI.accountID
+            for cand in updatedLocals where cand.providerFamily == "openai" && (cand.assignedOrgID == org.id || (isPrimaryOpenAI && cand.assignedOrgID == nil)) {
                 if seen.insert(cand.keyHint.lowercased()).inserted {
                     openaiKeys.append(APIKeyRecord(
                         id: "local:\(cand.id)",
-                        orgID: ProviderKind.openaiAPI.accountID,
+                        orgID: org.id,
                         name: cand.suggestedKeyName,
                         keyHint: cand.keyHint,
-                        linkedAccount: "OpenAI Platform",
-                        scope: "Pay-as-you-go",
+                        linkedAccount: orgName,
+                        linkedEmail: linkedEmail,
+                        scope: org.hasPromotionalCredits ? "Crédits abonnement" : "Pay-as-you-go",
                         status: "active",
                         createdAt: cand.modifiedAt,
                         localEnvFile: cand.filePath,
@@ -935,29 +1080,110 @@ public actor AIMEngine {
                     ))
                 }
             }
-            let hasKey = resolvedSecrets.openai != nil || !openaiKeys.isEmpty
-            let statusText: String = {
-                if let s = cached?.accountEmail, !s.isEmpty { return s }
-                return hasKey ? "Clé détectée · en attente de vérification" : "Ajoute OPENAI_API_KEY dans Réglages ou dans ton dossier .env"
+
+            let hasKey = hasDirectKey || hasAdmin || !openaiKeys.isEmpty
+            let cachedStatusNote: String? = {
+                guard let raw = cached?.accountEmail, !raw.isEmpty, !raw.contains("@") else { return nil }
+                return raw
             }()
-            pools.append(APICreditPoolReport(
-                orgID: ProviderKind.openaiAPI.accountID,
-                billingKind: .paidPrepaid,
-                providerFamily: "openai",
-                displayName: "API OpenAI",
-                organizationName: "OpenAI Platform",
-                promotionalCredit: nil,
-                purchasedCredit: purch,
-                totalBalanceUSD: paidBalance,
-                monthlySpendUSD: cached?.monthlySpendUSD ?? cfg.manualSpend,
-                syncedAt: cached?.capturedAt,
-                isLive: cached != nil,
-                sourceLabel: cached != nil ? "API OpenAI" : (hasKey ? "Clé locale" : "Non configurée"),
-                statusSummary: statusText,
-                hasAdminKey: resolvedSecrets.openaiAdmin != nil,
-                keys: openaiKeys,
-                consoleURL: "https://platform.openai.com/settings/organization/billing/overview"
-            ))
+
+            if org.hasPromotionalCredits {
+                let cycle = ResetCalendar.monthlyBillingCycle(
+                    anchor: cfg.validUntil ?? cfg.resetsAt,
+                    dateGranted: cfg.dateGranted,
+                    now: now
+                )
+                let granted = cycle.rolledOver
+                    ? (org.recurringMonthlyUSD ?? cfg.monthlyLimit ?? 100.0)
+                    : (cfg.monthlyLimit ?? org.recurringMonthlyUSD ?? 100.0)
+
+                let rem: Double
+                let spent: Double
+                let hasFreshLiveSpend = cached?.monthlySpendUSD != nil && (cached?.capturedAt ?? .distantPast) >= cycle.start
+                if hasFreshLiveSpend, let liveSpend = cached?.monthlySpendUSD {
+                    spent = min(granted, max(0, liveSpend))
+                    rem = max(0, granted - spent)
+                } else if cycle.rolledOver {
+                    spent = 0
+                    rem = granted
+                } else if cfg.mode == .balance {
+                    rem = min(granted, max(0, cfg.manualBalance ?? granted))
+                    spent = max(0, granted - rem)
+                } else {
+                    spent = min(granted, max(0, cfg.manualSpend ?? 0))
+                    rem = max(0, granted - spent)
+                }
+
+                let promo = PromotionalCreditInfo(
+                    name: "Crédits API (abonnement ChatGPT)",
+                    grantedUSD: granted,
+                    remainingUSD: rem,
+                    spentUSD: spent,
+                    dateGranted: cycle.rolledOver ? cycle.start : cfg.dateGranted,
+                    expiresAt: cycle.end,
+                    appliesTo: "API OpenAI (Responses, Agents, Images, Realtime · hors Codex via clé API)",
+                    isEstimated: cycle.isEstimated
+                )
+                let purchased = cfg.purchasedBalanceUSD.map {
+                    PurchasedCreditInfo(remainingUSD: $0, expiresAt: cfg.purchasedExpiresAt)
+                } ?? cached?.purchasedCredit
+                let totalBal = rem + (purchased?.remainingUSD ?? 0)
+                let isLive = cached != nil && (hasFreshLiveSpend || hasDirectKey)
+                let srcLabel: String = {
+                    if hasFreshLiveSpend { return "Admin API OpenAI" }
+                    if cached != nil { return "Clé vérifiée + suivi" }
+                    return "Suivi manuel"
+                }()
+
+                pools.append(APICreditPoolReport(
+                    orgID: org.id,
+                    profileID: org.linkedAccountID,
+                    billingKind: .promotional,
+                    providerFamily: "openai",
+                    displayName: org.displayName,
+                    organizationName: orgName,
+                    accountEmail: settings.showIdentity ? linkedEmail : nil,
+                    promotionalCredit: promo,
+                    purchasedCredit: purchased,
+                    totalBalanceUSD: totalBal,
+                    monthlySpendUSD: hasFreshLiveSpend ? cached?.monthlySpendUSD : spent,
+                    syncedAt: cached?.capturedAt ?? now,
+                    isLive: isLive,
+                    sourceLabel: srcLabel,
+                    statusSummary: cachedStatusNote,
+                    hasAdminKey: hasAdmin,
+                    keys: openaiKeys,
+                    consoleURL: "https://platform.openai.com/settings/organization/billing/credit-grants"
+                ))
+            } else {
+                let paidBalance = cfg.purchasedBalanceUSD ?? cfg.manualBalance ?? cached?.purchasedCredit?.remainingUSD
+                let purch = paidBalance.map { PurchasedCreditInfo(remainingUSD: $0, expiresAt: cfg.validUntil) }
+                let statusText: String = {
+                    if let cachedStatusNote { return cachedStatusNote }
+                    let envName = org.apiKeySecretAccount.environmentNames.first ?? "OPENAI_API_KEY"
+                    return hasKey ? "Clé détectée · en attente de vérification" : "Ajoute \(envName) dans Réglages ou dans ton dossier .env"
+                }()
+                pools.append(APICreditPoolReport(
+                    orgID: org.id,
+                    profileID: org.linkedAccountID,
+                    billingKind: .paidPrepaid,
+                    providerFamily: "openai",
+                    displayName: org.displayName,
+                    organizationName: orgName,
+                    accountEmail: settings.showIdentity ? linkedEmail : nil,
+                    promotionalCredit: nil,
+                    purchasedCredit: purch,
+                    totalBalanceUSD: paidBalance,
+                    monthlySpendUSD: cached?.monthlySpendUSD ?? cfg.manualSpend,
+                    syncedAt: cached?.capturedAt,
+                    isLive: cached != nil,
+                    sourceLabel: cached != nil ? "API OpenAI" : (hasKey ? "Clé locale" : "Non configurée"),
+                    statusSummary: statusText,
+                    hasAdminKey: hasAdmin,
+                    keys: openaiKeys,
+                    consoleURL: "https://platform.openai.com/settings/organization/billing/overview"
+                ))
+            }
         }
 
         // xAI API (paid prepaid)

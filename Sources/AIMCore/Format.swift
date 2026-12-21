@@ -261,6 +261,40 @@ public enum ResetCalendar {
         let start = startOfMonth(containing: date, calendar: calendar)
         return calendar.date(byAdding: .month, value: 1, to: start) ?? date.addingTimeInterval(30 * 24 * 3600)
     }
+
+    /// Resolves the active monthly subscription cycle `(start, end, isEstimated, rolledOver)` from an anchor renewal/expiry date.
+    /// When `anchor` has passed (`anchor <= now`), advances month-by-month so monthly subscription API credits renew automatically.
+    public static func monthlyBillingCycle(
+        anchor: Date?,
+        dateGranted: Date? = nil,
+        now: Date,
+        calendar: Calendar = .current
+    ) -> (start: Date, end: Date, isEstimated: Bool, rolledOver: Bool) {
+        guard let anchor else {
+            let start = dateGranted.flatMap { $0 <= now ? $0 : nil } ?? startOfMonth(containing: now, calendar: calendar)
+            let end = startOfNextMonth(after: now, calendar: calendar)
+            return (start, end, true, false)
+        }
+        if anchor > now {
+            let naturalStart = calendar.date(byAdding: .month, value: -1, to: anchor) ?? anchor.addingTimeInterval(-30 * 86_400)
+            let start: Date
+            if let granted = dateGranted, granted > naturalStart && granted <= now {
+                start = granted
+            } else {
+                start = naturalStart
+            }
+            return (start, anchor, false, false)
+        }
+        var months = 1
+        var prev = anchor
+        var next = calendar.date(byAdding: .month, value: months, to: anchor) ?? anchor.addingTimeInterval(30 * 86_400)
+        while next <= now && months < 120 {
+            prev = next
+            months += 1
+            next = calendar.date(byAdding: .month, value: months, to: anchor) ?? next.addingTimeInterval(30 * 86_400)
+        }
+        return (prev, next, false, true)
+    }
 }
 
 public enum QuotaMath {

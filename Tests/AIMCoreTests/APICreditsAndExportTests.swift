@@ -1009,4 +1009,165 @@ struct APICreditsAndExportTests {
         let wrongMatch = CodexBarParser.parseClaudeProfile(data: Data(json.utf8), profile: p2, sourceTag: AIMSource.codexbarCLI, home: "/tmp", now: fixedNow)
         #expect(wrongMatch == nil)
     }
+
+    @Test("Multi-account OpenAI subscription API credits support prorated first cycle, monthly rollover, validities, and Admin API spend")
+    func testMultiAccountOpenAISubscriptionCreditsAndRollover() async throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("aim-openai-multi-\(UUID().uuidString)")
+        let envDir = tmpDir.appendingPathComponent(".config/aim")
+        try FileManager.default.createDirectory(at: envDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        try "OPENAI_API_KEY=sk-proj-primary1111111111111111111111ekIA\n".write(
+            to: envDir.appendingPathComponent("env"),
+            atomically: true,
+            encoding: .utf8
+        )
+        try "OPENAI_API_KEY=sk-proj-second22222222222222222222222ufgA\n".write(
+            to: envDir.appendingPathComponent("worker.env"),
+            atomically: true,
+            encoding: .utf8
+        )
+
+        let cycle1End = fixedNow.addingTimeInterval(4 * 86_400)   // Dec 23, 2026 (prorated first cycle)
+        let grantedAt = fixedNow.addingTimeInterval(-12 * 3600)   // Linked today mid-cycle
+        let cycle2End = fixedNow.addingTimeInterval(18 * 86_400)
+
+        let orgPrimary = OpenAIOrgConfig(
+            id: "openai-api",
+            displayName: "API OpenAI",
+            organizationName: "Personal Org",
+            emailHint: "primary@example.com",
+            linkedAccountID: "chatgpt-codex",
+            subscriptionBenefitEnabled: true,
+            recurringMonthlyUSD: 100,
+            apiBudget: ManualBudgetConfig(
+                monthlyLimit: 18.0,          // Prorated first-month grant
+                mode: .balance,
+                manualBalance: 18.0,
+                unit: "USD",
+                dateGranted: grantedAt,
+                validUntil: cycle1End,
+                purchasedBalanceUSD: 6.04,   // Separate prepaid balance
+                purchasedExpiresAt: fixedNow.addingTimeInterval(285 * 86_400)
+            )
+        )
+        let orgSecondary = OpenAIOrgConfig(
+            id: "openai-openclaw",
+            displayName: "openai-openclaw",
+            organizationName: "Secondary Org",
+            emailHint: "secondary@acme.example",
+            linkedAccountID: "chatgpt-openclaw",
+            subscriptionBenefitEnabled: true,
+            recurringMonthlyUSD: 100,
+            apiBudget: ManualBudgetConfig(
+                monthlyLimit: 100.0,
+                mode: .balance,
+                manualBalance: 85.0,
+                unit: "USD",
+                dateGranted: fixedNow.addingTimeInterval(-12 * 86_400),
+                validUntil: cycle2End
+            )
+        )
+
+        // Verify per-org SecretAccount slot naming and resolution
+        #expect(orgPrimary.apiKeySecretAccount.rawValue == "openai")
+        #expect(orgPrimary.adminSecretAccount.rawValue == "openai-admin")
+        #expect(orgSecondary.apiKeySecretAccount.rawValue == "openai-openclaw")
+        #expect(orgSecondary.adminSecretAccount.rawValue == "openai-admin-openclaw")
+        #expect(orgSecondary.adminSecretAccount.environmentNames == ["OPENAI_ADMIN_KEY_OPENCLAW"])
+
+        let secretStore = MemorySecretStore(initial: [
+            .openaiAdmin: "sk-admin-primary",
+            SecretAccount.openaiAPI(orgID: "openai-openclaw"): "sk-proj-sec"
+        ])
+
+        final class StartTimeBox: @unchecked Sendable { var value: String? }
+        let capturedStartTime = StartTimeBox()
+        let http = MockHTTP { url, headers in
+            let auth = headers["Authorization"] ?? ""
+            if url.path == "/v1/organization/projects" && auth.contains("sk-admin-primary") {
+                return HTTPResponse(status: 200, body: Data(#"{"data":[{"id":"proj_1","name":"Default project","status":"active"}]}"#.utf8))
+            }
+            if url.path == "/v1/organization/costs" && auth.contains("sk-admin-primary") {
+                let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+                capturedStartTime.value = comps?.queryItems?.first(where: { $0.name == "start_time" })?.value
+                return HTTPResponse(
+                    status: 200,
+                    body: Data(#"{"data":[{"results":[{"amount":{"value":3.50},"project_id":"proj_1"}]}],"has_more":false}"#.utf8)
+                )
+            }
+            if url.path == "/v1/organization/projects/proj_1/api_keys" {
+                return HTTPResponse(
+                    status: 200,
+                    body: Data(#"{"data":[{"id":"key_1","name":"main-key","redacted_value":"sk-proj-******ekIA","created_at":1790000000}]}"#.utf8)
+                )
+            }
+            if url.path == "/v1/models" {
+                return HTTPResponse(status: 200, body: Data(#"{"data":[{"id":"gpt-5"},{"id":"o4-mini"}]}"#.utf8))
+            }
+            return HTTPResponse(status: 404, body: Data())
+        }
+
+        let memStore = MemoryStore()
+        var settings = AppSettings.default
+        settings.autoDemoFallback = false
+        settings.openaiOrgs = [orgPrimary, orgSecondary]
+        settings.localKeyAssignments["worker.env|OPENAI_API_KEY"] = "openai-openclaw"
+        try memStore.saveSettings(settings)
+
+        let exportPath = tmpDir.appendingPathComponent("quotas.json").path
+        let engine = AIMEngine(
+            store: memStore,
+            secrets: secretStore,
+            coordinator: QuotaCoordinator(runner: StubRunner(), http: http),
+            scanner: ProjectScanner(),
+            home: tmpDir.path,
+            agentExportPath: exportPath
+        )
+
+        let state = await engine.refresh(now: fixedNow)
+
+        // Costs query must start at `dateGranted` (mid-cycle link), not start of calendar month
+        #expect(capturedStartTime.value == "\(Int(grantedAt.timeIntervalSince1970))")
+
+        let primaryPool = state.promotionalPools.first(where: { $0.orgID == "openai-api" })
+        let secondaryPool = state.promotionalPools.first(where: { $0.orgID == "openai-openclaw" })
+        #expect(primaryPool != nil)
+        #expect(secondaryPool != nil)
+
+        // Primary org: 18.00 prorated grant - 3.50 live Admin API spend = 14.50 remaining, + 6.04 separate prepaid
+        #expect(abs((primaryPool?.promotionalGrantedUSD ?? 0) - 18.0) < 0.01)
+        #expect(abs((primaryPool?.promotionalSpentUSD ?? 0) - 3.5) < 0.01)
+        #expect(abs((primaryPool?.promotionalRemainingUSD ?? 0) - 14.5) < 0.01)
+        #expect(abs((primaryPool?.purchasedCredit?.remainingUSD ?? 0) - 6.04) < 0.01)
+        #expect(primaryPool?.purchasedCredit?.expiresAt != nil)
+        #expect(primaryPool?.promotionalCredit?.appliesTo?.contains("Codex") == true)
+        #expect(primaryPool?.keys.first?.localEnvFile == "~/.config/aim/env")
+
+        // Secondary org: 85.00 manual remaining / 100.00 granted, with worker.env key attached
+        #expect(abs((secondaryPool?.promotionalRemainingUSD ?? 0) - 85.0) < 0.01)
+        #expect(secondaryPool?.keys.contains(where: { $0.localEnvFile == "~/.config/aim/worker.env" }) == true)
+
+        // Both expiring OpenAI pools appear in Validities and OpenAI ProviderFocusSummary
+        #expect(state.validities.contains(where: { $0.accountID == "openai-api" && $0.kind == .creditRenewal }))
+        #expect(state.validities.contains(where: { $0.accountID == "openai-openclaw" && $0.kind == .creditRenewal }))
+        let openAIFocus = state.providerFocus(for: .openai, now: fixedNow)
+        #expect(openAIFocus.promotionalPools.count == 2)
+        #expect(abs(openAIFocus.promotionalRemainingUSD - 99.5) < 0.01)
+
+        // Exported quotas.json places both in `api_credit_pools` (not `paid_api_keys`) and picks earliest-expiring `openai-api`
+        let payload = AgentSnapshotExporter.buildPayload(from: state, now: fixedNow)
+        #expect(payload.api_credit_pools.contains(where: { $0.org_id == "openai-api" }))
+        #expect(payload.api_credit_pools.contains(where: { $0.org_id == "openai-openclaw" }))
+        #expect(!payload.paid_api_keys.contains(where: { $0.org_id == "openai-api" }))
+        #expect(payload.recommended_api_credit?.org_id == "openai-api")
+
+        // Fast-forward 6 days past `cycle1End`: prorated 18 $ cycle expires and automatically renews to full 100 $/month!
+        let afterRenewal = fixedNow.addingTimeInterval(6 * 86_400)
+        let renewedState = await engine.preview(now: afterRenewal)
+        let renewedPrimary = renewedState.promotionalPools.first(where: { $0.orgID == "openai-api" })
+        #expect(abs((renewedPrimary?.promotionalGrantedUSD ?? 0) - 100.0) < 0.01)
+        #expect(abs((renewedPrimary?.promotionalRemainingUSD ?? 0) - 100.0) < 0.01)
+        #expect((renewedPrimary?.promotionalCredit?.expiresAt ?? .distantPast) > afterRenewal)
+    }
 }
