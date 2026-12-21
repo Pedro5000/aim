@@ -320,7 +320,7 @@ final class SurplusAndStoreTests: XCTestCase {
         let legacyJSON = Data(#"{"appearance":"dark","demoMode":false}"#.utf8)
         let decoded = try JSONDecoder().decode(AppSettings.self, from: legacyJSON)
         XCTAssertTrue(decoded.showInDockWhenOpen)
-        XCTAssertEqual(decoded.menuBarBadgeMode, .cliSurplus)
+        XCTAssertEqual(decoded.menuBarBadgeMode, .iconOnly)
         XCTAssertEqual(decoded.pinnedMenuBarAccountID, "claude")
         XCTAssertTrue(decoded.dismissedSuggestionIDs.isEmpty)
     }

@@ -45,28 +45,16 @@ struct MenuBarLabelView: View {
             return nil
 
         case .alertsOnly:
-            guard let opp = urgentOpportunity else { return nil }
-            if let dl = opp.deadline {
-                return "⚡\(compactBadgeCountdown(to: dl))"
-            }
-            return "⚡"
+            guard let opp = urgentOpportunity, let dl = opp.deadline else { return nil }
+            return compactBadgeCountdown(to: dl)
 
         case .pinnedAccount:
-            if let opp = urgentOpportunity, let dl = opp.deadline, dl.timeIntervalSinceNow <= 6 * 3600 {
-                return "⚡\(compactBadgeCountdown(to: dl))"
-            }
             if let pct = needleRemainingPercent {
                 return "\(Int(pct.rounded()))%"
             }
             return nil
 
         case .cliSurplus:
-            if let opp = urgentOpportunity {
-                if let dl = opp.deadline {
-                    return "⚡\(compactBadgeCountdown(to: dl))"
-                }
-                return "⚡"
-            }
             let cliRank = model.state.ranking.first { rank in
                 guard rank.isUnderUsed else { return false }
                 guard let id = rank.accountIDs.first,
@@ -470,7 +458,7 @@ struct MenuBarPopoverView: View {
 
             if isPinned {
                 Button {
-                    model.mutate { $0.menuBarBadgeMode = .cliSurplus }
+                    model.mutate { $0.menuBarBadgeMode = .iconOnly }
                 } label: {
                     Label("Désépingler de la barre des menus", systemImage: "pin.slash")
                 }
@@ -867,7 +855,12 @@ struct MenuBarPopoverView: View {
                                             Spacer(minLength: 4)
 
                                             Button("Lancer") {
-                                                if opp.suggestion != nil {
+                                                let isDuetOpp = opp.windowLabel.localizedCaseInsensitiveContains("duet")
+                                                    || opp.accountName.localizedCaseInsensitiveContains("duet")
+                                                if isDuetOpp, let acc = model.state.allAccounts.first(where: { $0.accountID == opp.accountID }) {
+                                                    closePopover()
+                                                    model.openClaudeDuet(for: acc)
+                                                } else if opp.suggestion != nil {
                                                     model.prepareLaunch(suggestion: opp.suggestion, accountID: opp.accountID)
                                                     openDashboard(selecting: .tab(.projects))
                                                 } else {

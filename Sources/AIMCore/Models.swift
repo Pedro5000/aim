@@ -874,17 +874,17 @@ public struct AutopilotRunRecord: Codable, Equatable, Sendable, Identifiable {
 }
 
 public enum MenuBarBadgeMode: String, Codable, CaseIterable, Sendable {
-    case cliSurplus
-    case pinnedAccount
-    case alertsOnly
     case iconOnly
+    case pinnedAccount
+    case cliSurplus
+    case alertsOnly
 
     public var title: String {
         switch self {
-        case .cliSurplus: return "Marge CLI & urgences"
+        case .iconOnly: return "Icône seule (jauge + point)"
         case .pinnedAccount: return "Compte épinglé (%)"
-        case .alertsOnly: return "Urgences uniquement"
-        case .iconOnly: return "Icône seule"
+        case .cliSurplus: return "Marge CLI (+%)"
+        case .alertsOnly: return "Compte à rebours d'urgence"
         }
     }
 }
@@ -945,7 +945,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
             showSessionWindows: false,
             globalHotkeyEnabled: true,
             showInDockWhenOpen: true,
-            menuBarBadgeMode: .cliSurplus,
+            menuBarBadgeMode: .iconOnly,
             pinnedMenuBarAccountID: "claude",
             dismissedSuggestionIDs: [],
             refreshMinutes: 10,
@@ -986,7 +986,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         showSessionWindows: Bool = false,
         globalHotkeyEnabled: Bool = true,
         showInDockWhenOpen: Bool = true,
-        menuBarBadgeMode: MenuBarBadgeMode = .cliSurplus,
+        menuBarBadgeMode: MenuBarBadgeMode = .iconOnly,
         pinnedMenuBarAccountID: String? = "claude",
         dismissedSuggestionIDs: [String] = [],
         refreshMinutes: Int = 10,
