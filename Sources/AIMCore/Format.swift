@@ -112,7 +112,7 @@ public enum AIMFormat {
         let u = Int(used.rounded())
         let e = Int(elapsed.rounded())
         let diff = elapsed - used
-        if used >= 95 {
+        if used >= 99.5 {
             return "Quota atteint (\(u) % utilisé à \(e) % de la période)"
         }
         if diff >= 15 && elapsed >= 20 {
@@ -124,7 +124,7 @@ public enum AIMFormat {
         if used > elapsed + 8 {
             return "\(u) % utilisé à \(e) % de la période · rythme élevé"
         }
-        return "\(u) % utilisé à \(e) % de la période · dans le rythme"
+        return "\(u) % utilisés · \(e) % du cycle écoulé"
     }
 
     public static func sourceDisplayName(_ source: String) -> String {
@@ -137,6 +137,7 @@ public enum AIMFormat {
         case AIMSource.codexbarPlatform: return "Console Anthropic"
         case AIMSource.codexbarGoogleDev: return "Google Cloud Console"
         case AIMSource.localCodex: return "Session Codex locale"
+        case AIMSource.localClaude: return "Cache Claude Code"
         case AIMSource.anthropicAPI: return "API Anthropic"
         case AIMSource.openaiAPI: return "API OpenAI"
         case AIMSource.xaiAPI: return "API xAI"

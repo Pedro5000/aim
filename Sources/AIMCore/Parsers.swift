@@ -9,6 +9,7 @@ public enum AIMSource {
     public static let agy = "agy"
     public static let grok = "grok"
     public static let localCodex = "local-codex"
+    public static let localClaude = "local-claude"
     public static let anthropicAPI = "anthropic-api"
     public static let openaiAPI = "openai-api"
     public static let xaiAPI = "xai-api"
@@ -28,7 +29,7 @@ public enum SourcePriority {
         case AIMSource.codexbarWeb, AIMSource.codexbarCLI, AIMSource.codexbar, AIMSource.codexbarPlatform, AIMSource.codexbarGoogleDev: return 90
         case AIMSource.anthropicAPI, AIMSource.openaiAPI, AIMSource.xaiAPI, AIMSource.geminiAPI, AIMSource.elevenLabsAPI, AIMSource.mammouth: return 85
         case AIMSource.agy, AIMSource.grok: return 80
-        case AIMSource.localCodex: return 60
+        case AIMSource.localCodex, AIMSource.localClaude: return 60
         case AIMSource.manual: return 40
         case AIMSource.demo: return 0
         default: return 30
@@ -63,6 +64,11 @@ public enum SnapshotMerge {
             for window in snapshot.windows {
                 let wk = windowKey(window)
                 if wKeys.contains(wk) { continue }
+                // A billing refresh must not change the age or source of a subscription reading.
+                if snapshot.provider == .claudeProfile && window.kind == .weekly {
+                    existing.source = snapshot.source
+                    existing.capturedAt = snapshot.capturedAt
+                }
                 existing.windows.append(window)
                 wKeys.insert(wk)
             }

@@ -597,7 +597,22 @@ public actor AIMEngine {
         let settings = loadSettingsSafe()
         let platformOverlays = buildPlatformSnapshotOverlays(settings: settings, now: now)
         let manuals = ManualSnapshots.build(settings: settings, home: home, now: now, existing: lastCollectorSnapshots + platformOverlays)
-        let live = SnapshotMerge.merge(lastCollectorSnapshots + platformOverlays + manuals)
+        // Local readings are for display only. Never record an old sample as a fresh one in SQLite.
+        let current = lastCollectorSnapshots.map { snapshot in
+            guard snapshot.provider == .claudeProfile else { return snapshot }
+            var copy = snapshot
+            copy.windows.removeAll {
+                ($0.kind == .weekly || $0.kind == .scopedWeekly) && ($0.resetsAt ?? .distantFuture) <= now
+            }
+            return copy
+        }
+        let cached = settings.anthropicProfiles.compactMap { profile -> AccountSnapshot? in
+            guard !settings.demoMode, !current.contains(where: {
+                $0.accountID == profile.id && $0.windows.contains(where: { $0.kind == .weekly })
+            }) else { return nil }
+            return ClaudeUsageCache.read(profile: profile, home: home, now: now)
+        }
+        let live = SnapshotMerge.merge(current + platformOverlays + manuals + cached)
 
         let forcedDemo = settings.demoMode
         let fallbackDemo = !forcedDemo && live.isEmpty && settings.autoDemoFallback
@@ -1338,21 +1353,28 @@ public actor AIMEngine {
             return true
         }
 
-        let headline = usableWindows
+        let bestSurplus = usableWindows
             .filter { $0.surplusPercent != nil && !$0.isExpired && $0.kind != .rateLimit }
             .max { ($0.surplusPercent ?? 0) < ($1.surplusPercent ?? 0) }
-            ?? primaryQuotaWindows.first
-            ?? activeWindows.first
 
-        let healthPool = primaryQuotaWindows.filter { !$0.isBlockedByParent }
-        let worstHealth = (healthPool.isEmpty ? activeWindows : healthPool).map(\.health).max() ?? .silent
+        let headline: WindowMetrics?
+        let worstHealth: QuotaHealth
+        if provider == .claudeProfile {
+            // Fable can run out independently. API and Duet balances say nothing about Claude Code.
+            headline = activeWindows.first(where: \.isCurrentWeekly)
+            worstHealth = headline?.health ?? .silent
+        } else {
+            headline = bestSurplus ?? primaryQuotaWindows.first ?? activeWindows.first
+            let healthPool = primaryQuotaWindows.filter { !$0.isBlockedByParent }
+            worstHealth = (healthPool.isEmpty ? activeWindows : healthPool).map(\.health).max() ?? .silent
+        }
         let underUsed = usableWindows.contains(where: \.isUnderUsed)
-        let surplus = headline?.surplusPercent
+        let surplus = bestSurplus?.surplusPercent ?? headline?.surplusPercent
         let staleThreshold = max(Double(settings.refreshMinutes * 2 * 60), 15 * 60)
         let isStale = now.timeIntervalSince(snapshot.capturedAt) > staleThreshold
 
-        let primaryForHistory = primaryQuotaWindows.first ?? headline ?? activeWindows.first
-        let preferredHistoryKind = primaryForHistory?.kind
+        let primaryForHistory = provider == .claudeProfile ? headline : primaryQuotaWindows.first ?? headline
+        let preferredHistoryKind = provider == .claudeProfile ? .weekly : primaryForHistory?.kind
         let accountSamples = samples.filter { sample in
             sample.accountID == snapshot.accountID && (preferredHistoryKind == nil || sample.windowKind == preferredHistoryKind)
         }

@@ -98,6 +98,10 @@ public struct SurplusEngine: Sendable {
                 copy.summaryLine = "Inutilisable tant que \(parentWeekly.label) est épuisé"
                 return copy
             }
+            if win.isExhausted && !win.isExpired {
+                copy.summaryLine = "Il reste \(AIMFormat.percent(parentRemaining)) hors \(win.label)"
+                return copy
+            }
             if let scopedRem = copy.remainingPercent, parentRemaining < scopedRem {
                 if let rawSurplus = copy.surplusPercent {
                     let capped = min(rawSurplus, parentRemaining)
@@ -475,6 +479,7 @@ public enum AutopilotEngine {
 
         var triggered: [TriggeredWindow] = []
         for report in reports where report.hasSignal {
+            if report.provider == .claudeProfile && (report.source == AIMSource.localClaude || report.isClaudeWeeklyUnknown) { continue }
             // Only accounts that can actually launch an interactive CLI session in a terminal tab.
             if report.provider == .xaiAPI || report.provider == .openaiAPI || report.provider == .anthropicAPI { continue }
             guard let cli = report.launchCLI, LaunchSafety.isSafeExecutable(cli), cli != "zsh" else { continue }

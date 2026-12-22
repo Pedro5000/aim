@@ -259,21 +259,31 @@ struct AccountCardView: View {
                             }
                         }
                         HStack(spacing: 5) {
-                            Text(account.sourceLabel)
+                            Text(account.source == AIMSource.localClaude ? "Cache local" : account.sourceLabel)
                                 .font(.system(size: 10.5, weight: .medium))
                                 .foregroundStyle(.secondary)
-                            if let capturedAt = account.capturedAt, account.isStale {
+                                .lineLimit(1)
+                                .help(account.sourceLabel)
+                            if let capturedAt = account.capturedAt, account.isStale || account.source == AIMSource.localClaude {
                                 Text("· \(AIMFormat.relativeAge(from: capturedAt, now: Date()))")
                                     .font(.system(size: 10.5))
                                     .foregroundStyle(AIMPalette.warm)
+                                    .fixedSize()
                             }
-                            if let email = account.accountEmail {
+                            if let email = account.accountEmail, account.source != AIMSource.localClaude {
                                 Text("· \(email)")
                                     .font(.system(size: 10.5))
                                     .foregroundStyle(.tertiary)
                                     .lineLimit(1)
                                     .truncationMode(.middle)
                             }
+                        }
+                        if account.source == AIMSource.localClaude, let email = account.accountEmail {
+                            Text(email)
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.tertiary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
                         }
                     }
 
@@ -621,7 +631,10 @@ struct AccountCardView: View {
 
     @ViewBuilder
     private var statusPill: some View {
-        if account.isExhausted {
+        if account.isClaudeWeeklyUnknown {
+            PillBadge(text: "Hebdo inconnu", color: .secondary)
+                .help("Le quota hebdomadaire de Claude Code est indisponible. Consulte le diagnostic de ce compte.")
+        } else if account.isExhausted {
             PillBadge(text: "Épuisé", color: AIMPalette.critical, filled: true)
         } else if account.worstHealth == .critical {
             PillBadge(text: "Critique", color: AIMPalette.critical)

@@ -18,6 +18,7 @@ struct MenuBarLabelView: View {
 
     private var needleRemainingPercent: Double? {
         guard let acc = pinnedAccount else { return nil }
+        if acc.provider == .claudeProfile { return acc.currentWeekly?.remainingPercent }
         let win = acc.windows.first(where: { $0.kind == .weekly && $0.hasSignal })
             ?? acc.headline
             ?? acc.windows.first(where: \.hasSignal)
@@ -477,11 +478,7 @@ struct MenuBarPopoverView: View {
     }
 
     private func primaryWindow(for account: AccountReport) -> WindowMetrics? {
-        if account.provider == .claudeProfile {
-            return account.windows.first(where: { $0.kind == .weekly && $0.hasSignal })
-                ?? account.windows.first(where: { $0.kind != .monthly && $0.kind != .trial && !$0.isBlockedByParent && $0.hasSignal })
-                ?? account.headline
-        }
+        if account.provider == .claudeProfile { return account.currentWeekly }
         return account.windows.first(where: { $0.kind == .weekly && $0.hasSignal })
             ?? account.windows.first(where: { $0.kind == .monthly && $0.hasSignal })
             ?? account.headline
@@ -500,7 +497,11 @@ struct MenuBarPopoverView: View {
 
     private func compactSubtitle(for account: AccountReport, primary: WindowMetrics?) -> String? {
         var parts: [String] = []
-        // Put burn-rate ETA first so urgent saturation forecasts never get truncated
+        if account.isClaudeWeeklyUnknown {
+            parts.append("Hebdo inconnu")
+        } else if account.source == AIMSource.localClaude, let capturedAt = account.capturedAt {
+            parts.append("Cache \(AIMFormat.relativeAge(from: capturedAt, now: Date()))")
+        }
         if let burn = account.rolling?.exhaustionLabel {
             parts.append("🔥 \(burn)")
         }
@@ -524,7 +525,7 @@ struct MenuBarPopoverView: View {
             parts.append("+\(Int(surplus.rounded())) % marge")
         }
 
-        if account.isStale, let capturedAt = account.capturedAt {
+        if account.isStale, account.source != AIMSource.localClaude, let capturedAt = account.capturedAt {
             parts.append(AIMFormat.relativeAge(from: capturedAt, now: Date()))
         }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")

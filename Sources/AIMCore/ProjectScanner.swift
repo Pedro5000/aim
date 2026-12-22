@@ -522,7 +522,10 @@ public enum SuggestionEngine {
         ranking: [SurplusRank]
     ) -> AccountReport? {
         let live = reports.filter { report in
-            report.hasSignal && report.windows.contains { $0.hasSignal && !$0.isExpired && ($0.remainingPercent ?? 0) >= 15 }
+            if report.provider == .claudeProfile {
+                return (report.currentWeekly?.remainingPercent ?? 0) >= 15
+            }
+            return report.hasSignal && report.windows.contains { $0.hasSignal && !$0.isExpired && ($0.remainingPercent ?? 0) >= 15 }
         }
         let matchingAffinity = affinity == .auto ? live : live.filter { OpportunityEngine.matches(affinity: affinity, provider: $0.provider) }
         let candidates = matchingAffinity.isEmpty ? live : matchingAffinity

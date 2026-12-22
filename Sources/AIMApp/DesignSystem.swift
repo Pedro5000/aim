@@ -479,14 +479,15 @@ struct AIMSegmentedControl<Option: Hashable & Identifiable>: View {
 /// Crisp CoreGraphics template icon for the macOS menu bar so it renders sharply on Retina displays
 /// in both Dark and Light menu bars without SwiftUI Shape clipping issues.
 enum MenuBarIconRenderer {
-    static let templateImage: NSImage = makeGaugeImage(remainingFraction: 0.72, urgent: false)
+    private static let unknown = makeGaugeImage(remainingFraction: nil, urgent: false)
+    private static let unknownUrgent = makeGaugeImage(remainingFraction: nil, urgent: true)
 
     private static var cache: [Int: NSImage] = [:]
     private static let lock = NSLock()
 
     static func image(remainingPercent: Double?, urgent: Bool = false) -> NSImage {
         guard let remainingPercent, remainingPercent.isFinite else {
-            return urgent ? cachedImage(step: 14, urgent: true) : templateImage
+            return urgent ? unknownUrgent : unknown
         }
         let clamped = min(100, max(0, remainingPercent))
         let step = Int((clamped / 5.0).rounded()) // 0...20
@@ -505,9 +506,8 @@ enum MenuBarIconRenderer {
         return built
     }
 
-    private static func makeGaugeImage(remainingFraction: Double, urgent: Bool) -> NSImage {
+    private static func makeGaugeImage(remainingFraction: Double?, urgent: Bool) -> NSImage {
         let size = NSSize(width: 16, height: 16)
-        let clamped = min(1, max(0, remainingFraction))
         let image = NSImage(size: size, flipped: false) { rect in
             guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
             let center = CGPoint(x: rect.midX, y: rect.midY - 0.5)
@@ -527,16 +527,17 @@ enum MenuBarIconRenderer {
             )
             ctx.strokePath()
 
-            // Dynamic needle sweeping from 8 o'clock (0% left) through 12 o'clock (50%) to 4 o'clock (100%)
-            let angle = .pi * (1.12 - 1.24 * clamped)
-            let needleLength: CGFloat = 4.65
-            let tip = CGPoint(
-                x: center.x + CGFloat(cos(angle)) * needleLength,
-                y: center.y + CGFloat(sin(angle)) * needleLength
-            )
-            ctx.move(to: center)
-            ctx.addLine(to: tip)
-            ctx.strokePath()
+            if let remainingFraction {
+                let angle = .pi * (1.12 - 1.24 * remainingFraction)
+                let needleLength: CGFloat = 4.65
+                let tip = CGPoint(
+                    x: center.x + CGFloat(cos(angle)) * needleLength,
+                    y: center.y + CGFloat(sin(angle)) * needleLength
+                )
+                ctx.move(to: center)
+                ctx.addLine(to: tip)
+                ctx.strokePath()
+            }
 
             ctx.setFillColor(NSColor.black.cgColor)
             ctx.fillEllipse(in: CGRect(x: center.x - 1.35, y: center.y - 1.35, width: 2.7, height: 2.7))

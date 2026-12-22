@@ -311,7 +311,12 @@ public final class QuotaCoordinator: Sendable {
             }.joined(separator: " · ")
             diagnostics.append(CollectorDiagnostic(id: profile.id, name: "Claude · \(profile.displayName)", status: .ok, snapshotCount: 1, durationMs: ms, message: windowsDesc.isEmpty ? "Quota lu." : windowsDesc, checkedAt: now))
         } else {
-            diagnostics.append(CollectorDiagnostic(id: profile.id, name: "Claude · \(profile.displayName)", status: .empty, snapshotCount: 0, durationMs: ms, message: "Pas de réponse exploitable (\(source)).", checkedAt: now))
+            let response = JSON.parse(result.stdout)
+            let error = (response?.array?.first ?? response)?["error"]?["message"]?.string
+            let message = error?.localizedCaseInsensitiveContains("sign in to claude.ai") == true
+                ? "Session web expirée. Reconnecte ce compte Claude dans CodexBar pour retrouver les quotas en direct."
+                : "Pas de réponse exploitable (\(source))."
+            diagnostics.append(CollectorDiagnostic(id: profile.id, name: "Claude · \(profile.displayName)", status: .empty, snapshotCount: 0, durationMs: ms, message: message, checkedAt: now))
         }
 
         // Optional shell probes attached to the profile's API budget or Duet trial
