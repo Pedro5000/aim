@@ -123,6 +123,33 @@ final class ClaudeQuotaTests: XCTestCase {
         XCTAssertTrue(next.activeAccounts.contains { $0.accountID == "claude" && $0.isClaudeWeeklyUnknown })
     }
 
+    func testFailedWebAndCLIPreserveCacheAgeAndReportFailure() async throws {
+        try writeCache()
+        let runner = StubRunner(responses: [
+            "codexbar usage --provider claude --source web --json-only --web-timeout 6": CommandResult(
+                exitCode: 1, stdout: #"[{"error":{"message":"Sign in to claude.ai"}}]"#, stderr: ""
+            ),
+            "codexbar usage --provider claude --source cli --json-only --web-timeout 6": CommandResult(
+                exitCode: -1, stdout: "", stderr: "", timedOut: true
+            )
+        ])
+        let offline = MockHTTP { _, _ in HTTPResponse(status: 0, body: Data()) }
+        let engine = AIMEngine(
+            store: store, secrets: MemorySecretStore(),
+            coordinator: QuotaCoordinator(runner: runner, http: offline), home: home.path
+        )
+        let state = await engine.refresh(now: now)
+        let account = try XCTUnwrap(state.activeAccounts.first { $0.accountID == "claude" })
+        XCTAssertEqual(account.source, AIMSource.localClaude)
+        XCTAssertEqual(account.capturedAt, now.addingTimeInterval(-3600))
+        XCTAssertTrue(account.isStale)
+        let diagnostic = try XCTUnwrap(state.diagnostics.first { $0.id == "claude" })
+        XCTAssertEqual(diagnostic.status, .error)
+        XCTAssertTrue(diagnostic.message.contains("Session web expirée"))
+        XCTAssertEqual(diagnostic.snapshotCount, 0)
+        XCTAssertFalse(try store.samples(since: .distantPast).contains { $0.accountID == "claude" && $0.windowKind == .weekly })
+    }
+
     func testRejectsUnrelatedOrOutdatedLocalReadings() throws {
         var profile = try store.loadSettings().anthropicProfiles[0]
         func read() -> AccountSnapshot? { ClaudeUsageCache.read(profile: profile, home: home.path, now: now) }

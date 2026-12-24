@@ -638,6 +638,14 @@ public struct AnthropicProfileConfig: Codable, Equatable, Sendable, Identifiable
     public var duetTrial: DuetTrialConfig
     public var subscriptionValidUntil: Date?
 
+    func claudeEnvironment(home: String) -> [String: String] {
+        guard configDir != "~/.claude" else { return [:] }
+        let directory = configDir.hasPrefix("~/")
+            ? (home as NSString).appendingPathComponent(String(configDir.dropFirst(2)))
+            : configDir
+        return ["CLAUDE_CONFIG_DIR": directory]
+    }
+
     public var resolvedOrganizationName: String {
         if let org = organizationName?.trimmingCharacters(in: .whitespacesAndNewlines), !org.isEmpty {
             return org

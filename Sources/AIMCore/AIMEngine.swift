@@ -786,8 +786,6 @@ public actor AIMEngine {
             guard let cached = platformCache[profile.id] else { continue }
             let built = CodexBarParser.buildWindowsAndValidities(from: cached, profile: profile, now: now)
             guard !built.windows.isEmpty || !built.validities.isEmpty else { continue }
-            let expandedDir = (profile.configDir as NSString).expandingTildeInPath
-            let envOverrides: [String: String] = profile.configDir == "~/.claude" ? [:] : ["CLAUDE_CONFIG_DIR": expandedDir]
             out.append(AccountSnapshot(
                 accountID: profile.id,
                 provider: .claudeProfile,
@@ -799,7 +797,7 @@ public actor AIMEngine {
                 accountEmail: cached.accountEmail ?? profile.emailHint,
                 note: built.note,
                 launchCLI: "claude",
-                launchEnvOverrides: envOverrides
+                launchEnvOverrides: profile.claudeEnvironment(home: home)
             ))
         }
         return out

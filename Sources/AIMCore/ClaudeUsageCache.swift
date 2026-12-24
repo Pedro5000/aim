@@ -2,11 +2,9 @@ import Foundation
 
 enum ClaudeUsageCache {
     static func read(profile: AnthropicProfileConfig, home: String, now: Date) -> AccountSnapshot? {
-        let dir = profile.configDir.hasPrefix("~/")
-            ? (home as NSString).appendingPathComponent(String(profile.configDir.dropFirst(2)))
-            : profile.configDir
-        let isDefault = profile.configDir == "~/.claude"
-        let path = ((isDefault ? home : dir) as NSString).appendingPathComponent(".claude.json")
+        let env = profile.claudeEnvironment(home: home)
+        let directory = env["CLAUDE_CONFIG_DIR"] ?? home
+        let path = (directory as NSString).appendingPathComponent(".claude.json")
         guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
               let root = JSON.parse(data),
               let account = root["oauthAccount"],
@@ -35,7 +33,7 @@ enum ClaudeUsageCache {
             capturedAt: captured, source: AIMSource.localClaude, windows: windows,
             planLabel: AIMFormat.planDisplayName(account["planDisplayName"]?.string),
             accountEmail: email, launchCLI: "claude",
-            launchEnvOverrides: isDefault ? [:] : ["CLAUDE_CONFIG_DIR": dir]
+            launchEnvOverrides: env
         )
     }
 

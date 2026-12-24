@@ -344,7 +344,7 @@ public enum CodexBarParser {
         now: Date
     ) -> AccountSnapshot? {
         guard let root = JSON.parse(data), let obj = firstValidProviderObject(root) else { return nil }
-        return parseClaudeProfileObject(obj, profile: profile, sourceTag: sourceTag, home: home, now: now, enforceEmailMatch: true)
+        return parseClaudeProfileObject(obj, profile: profile, sourceTag: sourceTag, home: home, now: now)
     }
 
     /// Parses all Anthropic profiles and their Claude Duet credits from a single
@@ -377,10 +377,9 @@ public enum CodexBarParser {
             let rawEmail = JSONWalk.firstString(usage, keys: ["accountEmail"])
                 ?? JSONWalk.firstString(identity, keys: ["accountEmail"])
             guard let profile = matchAnthropicProfile(organizationName: rawOrg, email: rawEmail, profiles: profiles),
-                  seenProfileIDs.insert(profile.id).inserted else {
-                continue
-            }
-            if let snap = parseClaudeProfileObject(obj, profile: profile, sourceTag: AIMSource.codexbarWeb, home: home, now: now, enforceEmailMatch: false) {
+                  !seenProfileIDs.contains(profile.id) else { continue }
+            if let snap = parseClaudeProfileObject(obj, profile: profile, sourceTag: AIMSource.codexbarWeb, home: home, now: now) {
+                seenProfileIDs.insert(profile.id)
                 snapshots.append(snap)
             }
         }
@@ -393,18 +392,17 @@ public enum CodexBarParser {
         profile: AnthropicProfileConfig,
         sourceTag: String,
         home: String,
-        now: Date,
-        enforceEmailMatch: Bool
+        now: Date
     ) -> AccountSnapshot? {
         let usage = obj["usage"] ?? obj
         let identity = usage["identity"] ?? obj["identity"] ?? obj
         let reportedEmail = JSONWalk.firstString(identity, keys: ["accountEmail", "email"])
             ?? JSONWalk.firstString(usage, keys: ["accountEmail"])
-        if enforceEmailMatch,
-           let hint = profile.emailHint?.trimmingCharacters(in: .whitespacesAndNewlines), !hint.isEmpty,
-           let actual = reportedEmail?.trimmingCharacters(in: .whitespacesAndNewlines), !actual.isEmpty,
-           hint.caseInsensitiveCompare(actual) != .orderedSame {
-            return nil
+        if let hint = profile.emailHint?.trimmingCharacters(in: .whitespacesAndNewlines), !hint.isEmpty {
+            let actual = reportedEmail?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if sourceTag == AIMSource.codexbarCLI || !actual.isEmpty {
+                guard hint.caseInsensitiveCompare(actual) == .orderedSame else { return nil }
+            }
         }
         let email = reportedEmail ?? profile.emailHint
         let plan = AIMFormat.planDisplayName(
@@ -513,9 +511,6 @@ public enum CodexBarParser {
         guard !windows.isEmpty else { return nil }
         windows.sort { $0.kind.sortRank < $1.kind.sortRank }
 
-        let expandedDir = (profile.configDir as NSString).expandingTildeInPath
-        let envOverrides: [String: String] = profile.configDir == "~/.claude" ? [:] : ["CLAUDE_CONFIG_DIR": expandedDir]
-
         return AccountSnapshot(
             accountID: profile.id,
             provider: .claudeProfile,
@@ -528,7 +523,7 @@ public enum CodexBarParser {
             accountEmail: email,
             note: notes.isEmpty ? nil : notes.joined(separator: " · "),
             launchCLI: "claude",
-            launchEnvOverrides: envOverrides
+            launchEnvOverrides: profile.claudeEnvironment(home: home)
         )
     }
 
@@ -2114,9 +2109,6 @@ public enum ManualSnapshotBuilder {
             ))
         }
 
-        let expandedDir = (profile.configDir as NSString).expandingTildeInPath
-        let envOverrides: [String: String] = profile.configDir == "~/.claude" ? [:] : ["CLAUDE_CONFIG_DIR": expandedDir]
-
         return AccountSnapshot(
             accountID: profile.id,
             provider: .claudeProfile,
@@ -2127,7 +2119,7 @@ public enum ManualSnapshotBuilder {
             validities: validities,
             accountEmail: profile.emailHint,
             launchCLI: "claude",
-            launchEnvOverrides: envOverrides
+            launchEnvOverrides: profile.claudeEnvironment(home: home)
         )
     }
 
