@@ -28,7 +28,7 @@ public actor AIMEngine {
         self.coordinator = coordinator
         self.scanner = scanner
         self.home = home
-        self.secrets = secrets ?? KeychainSecretStore()
+        self.secrets = secrets ?? BackgroundSecretStore(KeychainSecretStore())
         self.agentExportPath = agentExportPath ?? (AIMPaths.agentExportDirectory(home: home) + "/quotas.json")
 
         if let store {

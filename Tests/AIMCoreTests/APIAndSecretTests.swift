@@ -58,6 +58,32 @@ final class APIAndSecretTests: XCTestCase {
         XCTAssertEqual(Calendar(identifier: .gregorian).component(.year, from: nextYear!), 2027)
     }
 
+    func testPendingKeychainReadDoesNotBlockOtherSourcesOrSwitchAPIKeys() async throws {
+        let underlying = DelayedSecretStore()
+        let store = BackgroundSecretStore(underlying, timeout: .milliseconds(50))
+        defer { underlying.unlock.signal() }
+        let env = ["XAI_API_KEY": "different-account"]
+        let resolved = SecretResolver.resolve(store: store, environment: env, sharedEnvPath: nil)
+        XCTAssertNil(resolved.xai)
+        XCTAssertEqual(resolved.elevenLabs, "available")
+        for _ in 0..<3 {
+            let origin = SecretResolver.origin(store: store, account: .xai, environment: env, sharedEnvPath: nil)
+            XCTAssertEqual(origin, .keychainPending)
+        }
+        XCTAssertEqual(underlying.started.wait(timeout: .now() + 1), .success)
+        XCTAssertEqual(underlying.started.wait(timeout: .now()), .timedOut)
+        underlying.unlock.signal()
+        for _ in 0..<100 {
+            let result = store.readForRefresh(.xai)
+            if !result.pending {
+                XCTAssertEqual(result.value, "authorized")
+                return
+            }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTFail("The completed keychain read was lost")
+    }
+
     func testSecretResolverOrderKeychainEnvSharedFile() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("aim-env-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -174,4 +200,19 @@ final class MockHTTP: HTTPFetching {
     func get(url: URL, headers: [String: String], timeout: TimeInterval) async -> HTTPResponse {
         handler(url, headers)
     }
+}
+
+private final class DelayedSecretStore: SecretStoring {
+    let started = DispatchSemaphore(value: 0)
+    let unlock = DispatchSemaphore(value: 0)
+
+    func read(_ account: SecretAccount) -> String? {
+        if account == .elevenLabs { return "available" }
+        guard account == .xai else { return nil }
+        started.signal()
+        guard unlock.wait(timeout: .now() + 3) == .success else { return nil }
+        return "authorized"
+    }
+
+    func write(_ account: SecretAccount, value: String?) throws {}
 }
