@@ -100,6 +100,36 @@ enum AIMPalette {
         return risk.label
     }
 
+    /// Ring and countdown tint for expiring offered credits or Duet allowances:
+    /// grey when exhausted, red within 24 h of expiry, orange within a week, otherwise `normal`.
+    static func creditColor(
+        hasRemaining: Bool,
+        expiresAt: Date?,
+        normal: Color,
+        now: Date = Date()
+    ) -> Color {
+        guard hasRemaining else { return .secondary }
+        if let expiresAt {
+            let secs = expiresAt.timeIntervalSince(now)
+            if secs <= LossRisk.imminentHorizon { return critical }
+            if secs <= Double(UsageActionEngine.minimumCreditHorizonDays) * 86_400 { return warm }
+        }
+        return normal
+    }
+
+    /// Amount text tint for expiring credits: grey when exhausted, red within 24 h, otherwise primary.
+    static func creditAmountColor(
+        hasRemaining: Bool,
+        expiresAt: Date?,
+        now: Date = Date()
+    ) -> Color {
+        guard hasRemaining else { return .secondary }
+        if let expiresAt, expiresAt.timeIntervalSince(now) <= LossRisk.imminentHorizon {
+            return critical
+        }
+        return .primary
+    }
+
     static func color(for status: DiagnosticStatus) -> Color {
         switch status {
         case .ok: return surplus

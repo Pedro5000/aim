@@ -692,7 +692,8 @@ struct DashboardView: View {
     // MARK: - Overview Canvas
 
     private var filteredSections: [AccountSection] {
-        model.state.activeSections.compactMap { section in
+        let now = Date()
+        return model.state.activeSections.compactMap { section in
             let matches: [AccountReport]
             switch model.overviewFilter {
             case .all:
@@ -700,7 +701,7 @@ struct DashboardView: View {
             case .underUsed:
                 matches = section.accounts.filter(\.isUnderUsed)
             case .alerts:
-                matches = section.accounts.filter { $0.isExhausted || $0.worstHealth >= .warm }
+                matches = section.accounts.filter { $0.lossRisk(now: now).isUrgent }
             }
             return matches.isEmpty ? nil : AccountSection(title: section.title, accounts: matches)
         }

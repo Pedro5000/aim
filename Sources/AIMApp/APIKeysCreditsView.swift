@@ -607,11 +607,10 @@ struct APIKeysCreditsView: View {
         let familyColor = AIMPalette.providerFamilyColor(pool.providerFamily)
         let promo = pool.promotionalCredit
         let remFraction = promo.map { $0.grantedUSD > 0 ? $0.remainingUSD / $0.grantedUSD : 0 } ?? 0
+        let hasRemaining = (promo?.remainingUSD ?? 0) > 0.5
         let ringColor: Color = {
             guard let promo else { return .secondary }
-            if promo.remainingUSD <= 1 { return AIMPalette.critical }
-            if promo.usedPercent >= 80 { return AIMPalette.warm }
-            return AIMPalette.consoleBlue
+            return AIMPalette.creditColor(hasRemaining: hasRemaining, expiresAt: promo.expiresAt, normal: AIMPalette.consoleBlue)
         }()
         let t = AIMSurfaceTokens.resolve(colorScheme)
 
@@ -734,7 +733,7 @@ struct APIKeysCreditsView: View {
                                         Text(AIMFormat.amount(promo.remainingUSD, unit: "USD"))
                                             .font(.system(size: 16, weight: .bold, design: .rounded))
                                             .monospacedDigit()
-                                            .foregroundStyle(promo.remainingUSD <= 1 ? AIMPalette.critical : .primary)
+                                            .foregroundStyle(AIMPalette.creditAmountColor(hasRemaining: hasRemaining, expiresAt: promo.expiresAt))
                                         Text("restants sur \(AIMFormat.amount(promo.grantedUSD, unit: "USD"))")
                                             .font(.system(size: 11.5))
                                             .foregroundStyle(.secondary)
@@ -759,7 +758,7 @@ struct APIKeysCreditsView: View {
                                     Text(AIMFormat.amount(promo.spentUSD, unit: "USD"))
                                         .font(.system(size: 13.5, weight: .semibold, design: .rounded))
                                         .monospacedDigit()
-                                        .foregroundStyle(promo.usedPercent >= 85 ? AIMPalette.critical : .primary)
+                                        .foregroundStyle(.primary)
                                     Text(AIMFormat.percent(promo.usedPercent))
                                         .font(.system(size: 10.5))
                                         .monospacedDigit()
@@ -775,6 +774,7 @@ struct APIKeysCreditsView: View {
                                         .foregroundStyle(.tertiary)
                                         .tracking(0.6)
                                     if let exp = promo.expiresAt {
+                                        let expTint = AIMPalette.creditColor(hasRemaining: hasRemaining, expiresAt: exp, normal: AIMPalette.surplus)
                                         HStack(spacing: 5) {
                                             Text(AIMFormat.shortDate(exp))
                                                 .font(.system(size: 12, weight: .semibold))
@@ -782,10 +782,10 @@ struct APIKeysCreditsView: View {
                                                 .lineLimit(1)
                                             LiveValidityCountdownText(targetDate: exp)
                                                 .font(.system(size: 10, weight: .semibold, design: .rounded))
-                                                .foregroundStyle(expiryColor(exp))
+                                                .foregroundStyle(expTint)
                                                 .padding(.horizontal, 7)
                                                 .padding(.vertical, 2.5)
-                                                .background(Capsule().fill(expiryColor(exp).opacity(0.15)))
+                                                .background(Capsule().fill(expTint.opacity(0.15)))
                                         }
                                     } else {
                                         Text("À préciser")
@@ -1142,13 +1142,6 @@ struct APIKeysCreditsView: View {
                 }
             }
         }
-    }
-
-    private func expiryColor(_ date: Date) -> Color {
-        let secs = date.timeIntervalSinceNow
-        if secs <= 3 * 86_400 { return AIMPalette.critical }
-        if secs <= 10 * 86_400 { return AIMPalette.warm }
-        return AIMPalette.surplus
     }
 }
 

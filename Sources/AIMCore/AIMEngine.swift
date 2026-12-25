@@ -1013,7 +1013,7 @@ public actor AIMEngine {
                 sourceLabel: AIMFormat.sourceDisplayName(gdev.source),
                 hasAdminKey: false,
                 keys: settings.manualAPIKeys.filter { $0.orgID == "google-cloud" },
-                consoleURL: "https://console.cloud.google.com/billing"
+                consoleURL: "https://me.developers.google.com/benefits"
             ))
         }
 
