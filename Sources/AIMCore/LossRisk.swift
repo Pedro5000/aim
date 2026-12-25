@@ -185,6 +185,8 @@ public struct UsageAction: Equatable, Sendable, Identifiable {
 public enum UsageActionEngine {
     /// A quota that is neither at risk nor nearly gone is listed once this much of it is left.
     public static let availableThresholdPercent = 25.0
+    /// Offered API credits take longer to spend than a quota, so they surface at least a week ahead.
+    public static let minimumCreditHorizonDays = 7
 
     public static func actions(in state: DashboardState, family: ProviderFamily? = nil, now: Date) -> [UsageAction] {
         let all = actions(
@@ -206,6 +208,7 @@ public enum UsageActionEngine {
         now: Date
     ) -> [UsageAction] {
         let warning = Double(max(1, expiryWarningDays)) * 86_400
+        let creditWarning = Double(max(expiryWarningDays, minimumCreditHorizonDays)) * 86_400
         var out: [UsageAction] = []
 
         for account in accounts where account.hasSignal {
@@ -228,7 +231,7 @@ public enum UsageActionEngine {
             guard let promo = pool.promotionalCredit, promo.remainingUSD >= 1,
                   let expiry = promo.expiresAt else { continue }
             let timeLeft = expiry.timeIntervalSince(now)
-            guard timeLeft > 0, timeLeft <= warning else { continue }
+            guard timeLeft > 0, timeLeft <= creditWarning else { continue }
             let family = ProviderFamily.allCases.first { $0.matches(poolFamily: pool.providerFamily) } ?? .other
             out.append(UsageAction(
                 id: "pool:\(pool.orgID)",

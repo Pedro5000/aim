@@ -129,10 +129,14 @@ final class UsageActionTests: XCTestCase {
     func testExpiringPromotionalPoolIsListedAndDistantOneIsNot() {
         let actions = UsageActionEngine.actions(
             accounts: [],
-            pools: [pool("soon", remaining: 120, expiresIn: 3, estimated: true), pool("later", remaining: 200, expiresIn: 40)],
+            pools: [
+                pool("soon", remaining: 120, expiresIn: 3, estimated: true),
+                pool("week", remaining: 200, expiresIn: 6.5),
+                pool("later", remaining: 200, expiresIn: 40)
+            ],
             opportunities: [], expiryWarningDays: 5, now: now
         )
-        XCTAssertEqual(actions.map(\.id), ["pool:soon"])
+        XCTAssertEqual(actions.map(\.id), ["pool:soon", "pool:week"])
         XCTAssertEqual(actions.first?.risk, .likely)
         XCTAssertEqual(actions.first?.family, .anthropic)
         XCTAssertTrue(actions.first?.deadlineIsEstimated == true)
