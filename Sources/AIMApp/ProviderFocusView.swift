@@ -37,12 +37,8 @@ struct ProviderFocusView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                kpiHeroStrip
-
-                if !summary.opportunities.isEmpty && filter == .all {
-                    OpportunityBannerStrip(opportunities: summary.opportunities) { opp in
-                        model.launchOpportunity(opp)
-                    }
+                if filter == .all {
+                    ActionQueueView(model: model, family: family, onOpenAPIKeys: onOpenAPIKeys)
                 }
 
                 accountsSection
@@ -60,206 +56,6 @@ struct ProviderFocusView: View {
                 }
             }
             .padding(22)
-        }
-    }
-
-    // MARK: - Provider KPI Hero Strip
-
-    private var kpiHeroStrip: some View {
-        let t = AIMSurfaceTokens.resolve(colorScheme)
-        return LazyVGrid(
-            columns: Array(repeating: GridItem(.flexible(minimum: 180), spacing: 12), count: 4),
-            spacing: 12
-        ) {
-            // 1. Active quotas & health
-            kpiTile(tokens: t, accent: accent) {
-                HStack(spacing: 6) {
-                    Image(systemName: family.symbolName)
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(accent)
-                    Text("QUOTAS ACTIFS")
-                        .font(.system(size: 9.5, weight: .bold))
-                        .foregroundStyle(.secondary)
-                        .tracking(0.8)
-                    Spacer()
-                }
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text("\(summary.accounts.count)")
-                        .font(.system(size: 24, weight: .bold, design: .rounded))
-                        .monospacedDigit()
-                    if summary.worstHealth != .silent {
-                        let allExhausted = !summary.accounts.isEmpty && summary.accounts.allSatisfy(\.isExhausted)
-                        PillBadge(
-                            text: AIMPalette.label(for: summary.worstHealth, isExhausted: allExhausted),
-                            color: AIMPalette.color(for: summary.worstHealth),
-                            filled: allExhausted
-                        )
-                    }
-                }
-                Text(summary.accounts.isEmpty ? "Clés API uniquement" : "\(summary.accounts.filter(\.isUnderUsed).count) sous-utilisé(s)")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-
-            // 2. Best usable headroom
-            kpiTile(tokens: t, accent: summary.bestRemainingPercent.map { $0 >= 30 ? AIMPalette.surplus : AIMPalette.warm }) {
-                HStack(spacing: 6) {
-                    Image(systemName: "gauge.with.dots.needle.67percent")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(AIMPalette.surplus)
-                    Text("MEILLEURE MARGE")
-                        .font(.system(size: 9.5, weight: .bold))
-                        .foregroundStyle(.secondary)
-                        .tracking(0.8)
-                    Spacer()
-                }
-                if let rem = summary.bestRemainingPercent, let name = summary.bestAccountName {
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Text(AIMFormat.percent(rem))
-                            .font(.system(size: 24, weight: .bold, design: .rounded))
-                            .monospacedDigit()
-                            .foregroundStyle(rem >= 30 ? AIMPalette.surplus : AIMPalette.warm)
-                        Text("restant")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.secondary)
-                    }
-                    HStack(spacing: 4) {
-                        Text(summary.bestWindowLabel.map { "\(name) · \($0)" } ?? name)
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                        Spacer(minLength: 4)
-                        if let accID = summary.bestAccountID {
-                            Button {
-                                model.launchDirectly(accountID: accID)
-                            } label: {
-                                Text("Lancer →")
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .foregroundStyle(accent)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                } else {
-                    Text("—")
-                        .font(.system(size: 24, weight: .bold, design: .rounded))
-                        .foregroundStyle(.tertiary)
-                    Text("Aucun quota en %")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            // 3. API credits (promo + paid)
-            Button(action: onOpenAPIKeys) {
-                kpiTile(tokens: t, accent: summary.promotionalGrantedUSD > 0 ? AIMPalette.consoleBlue : nil) {
-                    HStack(spacing: 6) {
-                        Image(systemName: "key.horizontal.fill")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(AIMPalette.consoleBlue)
-                        Text("CRÉDITS & API")
-                            .font(.system(size: 9.5, weight: .bold))
-                            .foregroundStyle(.secondary)
-                            .tracking(0.8)
-                        Spacer()
-                    }
-                    if summary.promotionalGrantedUSD > 0 {
-                        HStack(alignment: .firstTextBaseline, spacing: 5) {
-                            Text(AIMFormat.amount(summary.promotionalRemainingUSD, unit: "USD"))
-                                .font(.system(size: 22, weight: .bold, design: .rounded))
-                                .monospacedDigit()
-                                .foregroundStyle(AIMPalette.consoleBlue)
-                            Text("offerts")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(.secondary)
-                        }
-                        let extraPaid = summary.paidPools.isEmpty ? "" : " · +\(summary.paidPools.count) payante"
-                        Text("sur \(AIMFormat.amount(summary.promotionalGrantedUSD, unit: "USD"))\(extraPaid)")
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    } else if let paid = summary.paidPools.first {
-                        if let bal = paid.purchasedCredit?.remainingUSD {
-                            Text(AIMFormat.amount(bal, unit: "USD"))
-                                .font(.system(size: 22, weight: .bold, design: .rounded))
-                                .monospacedDigit()
-                                .foregroundStyle(AIMPalette.surplus)
-                        } else {
-                            Text(paid.isLive ? "Clé active" : "Clé locale")
-                                .font(.system(size: 20, weight: .bold, design: .rounded))
-                                .foregroundStyle(paid.isLive ? AIMPalette.surplus : .secondary)
-                        }
-                        Text(paid.statusSummary ?? "Crédit payé (prépayé)")
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    } else {
-                        Text("—")
-                            .font(.system(size: 24, weight: .bold, design: .rounded))
-                            .foregroundStyle(.tertiary)
-                        Text("Aucun crédit API lié")
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
-            .buttonStyle(.plain)
-
-            // 4. Next deadline
-            Button(action: onOpenValidities) {
-                kpiTile(tokens: t, accent: nextValidityAccent) {
-                    HStack(spacing: 6) {
-                        Image(systemName: "calendar.badge.clock")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(nextValidityAccent ?? .secondary)
-                        Text("PROCHAINE ÉCHÉANCE")
-                            .font(.system(size: 9.5, weight: .bold))
-                            .foregroundStyle(.secondary)
-                            .tracking(0.8)
-                        Spacer()
-                    }
-                    if let next = summary.nextValidity {
-                        LiveValidityCountdownText(targetDate: next.date)
-                            .font(.system(size: 22, weight: .bold, design: .rounded))
-                            .foregroundStyle(nextValidityAccent ?? .primary)
-                            .lineLimit(1)
-                        Text("\(next.title) · \(AIMFormat.shortDate(next.date))")
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    } else {
-                        Text("—")
-                            .font(.system(size: 24, weight: .bold, design: .rounded))
-                            .foregroundStyle(.tertiary)
-                        Text("Aucune échéance connue")
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
-            .buttonStyle(.plain)
-        }
-    }
-
-    private var nextValidityAccent: Color? {
-        guard let next = summary.nextValidity else { return nil }
-        let delta = next.date.timeIntervalSinceNow
-        if delta <= 48 * 3600 { return AIMPalette.critical }
-        if delta <= 7 * 86_400 { return AIMPalette.warm }
-        return AIMPalette.healthy
-    }
-
-    private func kpiTile<Content: View>(
-        tokens t: AIMSurfaceTokens,
-        accent: Color?,
-        @ViewBuilder content: @escaping () -> Content
-    ) -> some View {
-        SurfaceCard(accent: accent, padding: 13, cornerRadius: 13) {
-            VStack(alignment: .leading, spacing: 6) {
-                content()
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
@@ -400,7 +196,7 @@ struct ProviderFocusView: View {
                                 .foregroundStyle(promo.remainingUSD <= 1 ? AIMPalette.critical : .primary)
                             Text("sur \(AIMFormat.amount(promo.grantedUSD, unit: "USD"))")
                                 .font(.system(size: 10))
-                                .foregroundStyle(.tertiary)
+                                .foregroundStyle(.secondary)
                         } else if let paid = pool.purchasedCredit {
                             Text(AIMFormat.amount(paid.remainingUSD, unit: "USD"))
                                 .font(.system(size: 14, weight: .bold, design: .rounded))
@@ -411,7 +207,7 @@ struct ProviderFocusView: View {
                                 .foregroundStyle(.tertiary)
                         } else {
                             PillBadge(
-                                text: pool.isLive ? "Live" : pool.sourceLabel,
+                                text: pool.isLive ? "En direct" : pool.sourceLabel,
                                 color: pool.isLive ? AIMPalette.surplus : .secondary
                             )
                         }
@@ -490,7 +286,7 @@ struct ProviderFocusView: View {
                                 }
                             }
                             Spacer(minLength: 8)
-                            Text(AIMFormat.shortDate(item.date))
+                            Text(AIMFormat.deadline(item.date, now: Date()))
                                 .font(.system(size: 11))
                                 .foregroundStyle(.secondary)
                                 .monospacedDigit()

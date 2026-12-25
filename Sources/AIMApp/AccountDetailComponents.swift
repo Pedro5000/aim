@@ -2,175 +2,69 @@ import SwiftUI
 import AppKit
 import AIMCore
 
-// MARK: - Executive KPI Summary Strip
-
-struct KPISummaryStrip: View {
-    var state: DashboardState
-    var onJumpToAPICredits: () -> Void
-    var onJumpToValidities: () -> Void
-    var onJumpToProjects: () -> Void
-
-    private var underUsedCount: Int {
-        state.activeAccounts.filter(\.isUnderUsed).count
-    }
-
-    private var soonValiditiesCount: Int {
-        let horizon = Double(state.settings.expiryWarningDays) * 86_400
-        let now = Date()
-        return state.validities.filter {
-            let delta = $0.date.timeIntervalSince(now)
-            return delta > 0 && delta <= horizon
-        }.count
-    }
-
-    var body: some View {
-        let promoRem = state.totalPromotionalRemainingUSD
-        let promoGrant = state.totalPromotionalGrantedUSD
-        let promoSpent = state.totalPromotionalSpentUSD
-        let promoFrac = promoGrant > 0 ? promoRem / promoGrant : 0
-
-        HStack(spacing: 12) {
-            Button(action: onJumpToAPICredits) {
-                SurfaceCard(accent: AIMPalette.consoleBlue, padding: 13) {
-                    HStack(spacing: 12) {
-                        CircularCreditRing(
-                            remainingFraction: promoFrac,
-                            tint: promoFrac > 0.25 ? AIMPalette.consoleBlue : AIMPalette.warm,
-                            size: 36,
-                            lineWidth: 3.5
-                        )
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("CRÉDITS OFFERTS")
-                                .font(.system(size: 9.5, weight: .bold))
-                                .foregroundStyle(.secondary)
-                                .tracking(0.8)
-                            Text(AIMFormat.amount(promoRem, unit: "USD"))
-                                .font(.system(size: 20, weight: .bold, design: .rounded))
-                                .monospacedDigit()
-                                .foregroundStyle(.primary)
-                                .lineLimit(1)
-                        Text("Dép. \(AIMFormat.amount(promoSpent, unit: "USD")) · \(state.promotionalPools.count) pools")
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.secondary)
-                            .monospacedDigit()
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.85)
-                        }
-                        Spacer(minLength: 0)
-                    }
-                }
-            }
-            .buttonStyle(.plain)
-
-            kpiCard(
-                title: "MEILLEURE MARGE",
-                value: state.ranking.first.map { "+\(Int($0.surplusPercent.rounded())) %" } ?? "\(underUsedCount)",
-                subtitle: state.ranking.first.map { "\($0.title) · \(underUsedCount) sous-utilisés" } ?? "rythme homogène",
-                tint: underUsedCount > 0 ? AIMPalette.surplus : .secondary,
-                symbol: "sparkles",
-                action: nil
-            )
-
-            kpiCard(
-                title: "ÉCHÉANCES ≤ \(state.settings.expiryWarningDays) J",
-                value: "\(soonValiditiesCount)",
-                subtitle: state.validities.first.map { "\($0.title) · \(AIMFormat.shortDate($0.date))" } ?? "aucune urgence",
-                tint: soonValiditiesCount > 0 ? AIMPalette.warm : AIMPalette.healthy,
-                symbol: "calendar.badge.clock",
-                action: onJumpToValidities
-            )
-
-            kpiCard(
-                title: "MODE PASSIF PRÊT",
-                value: "\(state.opportunities.count)",
-                subtitle: state.opportunities.first?.suggestion?.title ?? "ajoute des idées passives",
-                tint: state.opportunities.isEmpty ? .secondary : AIMPalette.surplus,
-                symbol: "bolt.badge.clock",
-                action: onJumpToProjects
-            )
-        }
-    }
-
-    @ViewBuilder
-    private func kpiCard(title: String, value: String, subtitle: String, tint: Color, symbol: String, action: (() -> Void)?) -> some View {
-        let card = SurfaceCard(accent: tint == .secondary ? nil : tint, padding: 13) {
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 5) {
-                    Image(systemName: symbol)
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(tint)
-                    Text(title)
-                        .font(.system(size: 9.5, weight: .bold))
-                        .foregroundStyle(.secondary)
-                        .tracking(0.8)
-                        .lineLimit(1)
-                }
-                Text(value)
-                    .font(.system(size: 20, weight: .bold, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                Text(subtitle)
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-            }
-        }
-        if let action {
-            Button(action: action) { card }.buttonStyle(.plain)
-        } else {
-            card
-        }
-    }
-}
-
 // MARK: - Passive Opportunity Strip
 
 struct OpportunityBannerStrip: View {
     var opportunities: [PassiveOpportunity]
     var onLaunch: (PassiveOpportunity) -> Void
 
+    @State private var showAll = false
+    private static let collapsedCount = 3
+
     var body: some View {
+        let shown = showAll ? opportunities : Array(opportunities.prefix(Self.collapsedCount))
+        let hidden = opportunities.count - min(opportunities.count, Self.collapsedCount)
         VStack(alignment: .leading, spacing: 9) {
             SectionTitleRow(
-                title: "À exploiter maintenant · mode passif",
+                title: "Créneaux pour le mode passif",
                 trailing: "\(opportunities.count) créneau\(opportunities.count > 1 ? "x" : "")"
             )
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 11) {
-                    ForEach(opportunities.prefix(5)) { opp in
-                        opportunityCard(opp)
+            SurfaceCard(padding: 0) {
+                VStack(spacing: 0) {
+                    ForEach(Array(shown.enumerated()), id: \.element.id) { index, opp in
+                        if index > 0 { Divider().opacity(0.4) }
+                        opportunityRow(opp)
+                    }
+                    if hidden > 0 {
+                        Divider().opacity(0.4)
+                        Button {
+                            withAnimation(.easeOut(duration: 0.18)) { showAll.toggle() }
+                        } label: {
+                            Text(showAll ? "Réduire" : "Tout afficher · \(hidden) de plus")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(AIMPalette.consoleBlue)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 8)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
-                .padding(.vertical, 2)
             }
         }
     }
 
-    private func opportunityCard(_ opp: PassiveOpportunity) -> some View {
-        let color: Color = opp.urgency == .high ? AIMPalette.warm : AIMPalette.surplus
-        return SurfaceCard(accent: color, padding: 12, cornerRadius: 12) {
-            VStack(alignment: .leading, spacing: 7) {
-                HStack(spacing: 6) {
-                    PillBadge(text: opp.urgency.label, color: color, filled: opp.urgency == .high)
+    private func opportunityRow(_ opp: PassiveOpportunity) -> some View {
+        let color: Color = opp.urgency == .high ? AIMPalette.critical : (opp.urgency == .medium ? AIMPalette.warm : AIMPalette.surplus)
+        return HStack(alignment: .center, spacing: 12) {
+            RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                .fill(color)
+                .frame(width: 3)
+                .frame(maxHeight: .infinity)
+                .padding(.vertical, 2)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(opp.accountName)
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(.system(size: 12.5, weight: .semibold))
                         .lineLimit(1)
-                    Spacer(minLength: 4)
-                    if let deadline = opp.deadline {
-                        Text(AIMFormat.validityCountdown(to: deadline, now: Date()))
-                            .font(.system(size: 10.5, weight: .bold, design: .rounded))
-                            .monospacedDigit()
-                            .foregroundStyle(color)
-                    }
+                    Text(opp.headline)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                Text(opp.headline)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
                 if let sug = opp.suggestion {
-                    HStack(spacing: 5) {
+                    HStack(spacing: 4) {
                         Image(systemName: "arrow.turn.down.right")
                             .font(.system(size: 9.5, weight: .semibold))
                             .foregroundStyle(color)
@@ -180,21 +74,30 @@ struct OpportunityBannerStrip: View {
                             .truncationMode(.tail)
                     }
                 }
-                HStack {
-                    Spacer()
-                    Button {
-                        onLaunch(opp)
-                    } label: {
-                        Label("Lancer", systemImage: "play.fill")
-                            .font(.system(size: 10.5, weight: .semibold))
-                    }
-                    .buttonStyle(.aimProminent)
-                    .tint(color)
-                    .controlSize(.mini)
+            }
+            .layoutPriority(1)
+            Spacer(minLength: 8)
+            VStack(alignment: .trailing, spacing: 4) {
+                PillBadge(text: opp.urgency.label, color: color, filled: opp.urgency == .high)
+                if let deadline = opp.deadline {
+                    LiveDeadlineText(date: deadline)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
             }
-            .frame(width: 268, alignment: .leading)
+            .fixedSize()
+            Button {
+                onLaunch(opp)
+            } label: {
+                Label("Lancer", systemImage: "play.fill")
+            }
+            .buttonStyle(.aimTinted)
+            .tint(color)
+            .controlSize(.small)
         }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
     }
 }
 
@@ -209,11 +112,14 @@ struct AccountCardView: View {
     var onEdit: (() -> Void)? = nil
     var onAdjust: ((Double) -> Void)? = nil
 
+    private var risk: LossRisk { account.lossRisk(now: Date()) }
+
     private var cardAccent: Color? {
-        if account.isExhausted || account.worstHealth == .critical { return AIMPalette.critical }
-        if account.isUnderUsed { return AIMPalette.surplus }
-        if account.worstHealth == .warm { return AIMPalette.warm }
-        return nil
+        switch risk {
+        case .imminent: return AIMPalette.critical
+        case .likely: return AIMPalette.warm
+        default: return nil
+        }
     }
 
     private var providerColor: Color {
@@ -265,7 +171,7 @@ struct AccountCardView: View {
                                 .lineLimit(1)
                                 .help(account.sourceLabel)
                             if let capturedAt = account.capturedAt, account.isStale || account.source == AIMSource.localClaude {
-                                Text("· \(AIMFormat.relativeAge(from: capturedAt, now: Date()))")
+                                Text("· relevé \(AIMFormat.relativeAge(from: capturedAt, now: Date()))")
                                     .font(.system(size: 10.5))
                                     .foregroundStyle(AIMPalette.warm)
                                     .fixedSize()
@@ -273,7 +179,7 @@ struct AccountCardView: View {
                             if let email = account.accountEmail, account.source != AIMSource.localClaude {
                                 Text("· \(email)")
                                     .font(.system(size: 10.5))
-                                    .foregroundStyle(.tertiary)
+                                    .foregroundStyle(.secondary)
                                     .lineLimit(1)
                                     .truncationMode(.middle)
                             }
@@ -338,19 +244,19 @@ struct AccountCardView: View {
                             .foregroundStyle(.tertiary)
                             .lineLimit(1)
                         if let burn = rolling.exhaustionLabel {
-                            let urgent = (rolling.estimatedHoursToExhaustion ?? 99) <= 12
                             HStack(spacing: 3) {
-                                Image(systemName: "flame.fill")
+                                Image(systemName: "flame")
                                     .font(.system(size: 8.5, weight: .bold))
-                                Text(burn)
+                                Text("Épuisé dans \(burn)")
                                     .font(.system(size: 9.5, weight: .semibold))
                                     .monospacedDigit()
                             }
-                            .foregroundStyle(urgent ? AIMPalette.critical : AIMPalette.warm)
+                            .foregroundStyle(.secondary)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
-                            .background(Capsule().fill((urgent ? AIMPalette.critical : AIMPalette.warm).opacity(0.14)))
+                            .background(Capsule().fill(Color.primary.opacity(0.07)))
                             .lineLimit(1)
+                            .help("Au rythme des 12 dernières heures, ce quota sera épuisé avant sa réinitialisation.")
                         }
                     }
                 }
@@ -470,12 +376,12 @@ struct AccountCardView: View {
                             .foregroundStyle(rem <= 1 ? AIMPalette.critical : .primary)
                         Text("/ \(Int(grant.rounded())) $")
                             .font(.system(size: 10.5))
-                            .foregroundStyle(.tertiary)
+                            .foregroundStyle(.secondary)
                             .monospacedDigit()
                     }
                     .lineLimit(1)
                     .minimumScaleFactor(0.85)
-                    Text("Dép. \(AIMFormat.amount(spent, unit: "USD"))\(apiPool?.purchasedCredit.map { " · +\(AIMFormat.amount($0.remainingUSD, unit: "USD"))" } ?? "")")
+                    Text("Dépensé \(AIMFormat.amount(spent, unit: "USD"))\(apiPool?.purchasedCredit.map { " · +\(AIMFormat.amount($0.remainingUSD, unit: "USD")) payés" } ?? "")")
                         .font(.system(size: 10))
                         .foregroundStyle(.secondary)
                         .monospacedDigit()
@@ -531,19 +437,19 @@ struct AccountCardView: View {
                             if let rightLimit {
                                 Text(rightLimit)
                                     .font(.system(size: 10.5))
-                                    .foregroundStyle(.tertiary)
+                                    .foregroundStyle(.secondary)
                                     .monospacedDigit()
                             } else {
                                 Text("$")
                                     .font(.system(size: 10.5))
-                                    .foregroundStyle(.tertiary)
+                                    .foregroundStyle(.secondary)
                             }
                         }
                         .lineLimit(1)
                         .minimumScaleFactor(0.85)
                         let sub = [
                             duet.detail,
-                            validUntil.map { "Reset \(AIMFormat.shortDate($0))" }
+                            validUntil.map { "Réinit. \(AIMFormat.shortDeadline($0, now: Date()))" }
                         ].compactMap { $0 }.joined(separator: " · ")
                         Text(sub.isEmpty ? "Crédits hebdo Duet" : sub)
                             .font(.system(size: 10))
@@ -578,7 +484,7 @@ struct AccountCardView: View {
                         } else {
                             Text("Non relevé")
                                 .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(.tertiary)
+                                .foregroundStyle(.secondary)
                         }
                         Text(validUntil.map { "Fin : \(AIMFormat.shortDate($0))" } ?? "Via CodexBar Web")
                             .font(.system(size: 9.5))
@@ -608,7 +514,7 @@ struct AccountCardView: View {
         for v in extras {
             out.append(MetadataChip(
                 symbol: v.kind.symbolName,
-                text: "\(v.title) · \(AIMFormat.shortDate(v.date)) (\(AIMFormat.validityCountdown(to: v.date, now: Date())))",
+                text: "\(v.title) · \(AIMFormat.deadline(v.date, now: Date())) (\(AIMFormat.validityCountdown(to: v.date, now: Date())))",
                 color: validityTint(v.date)
             ))
         }
@@ -634,18 +540,28 @@ struct AccountCardView: View {
         if account.isClaudeWeeklyUnknown {
             PillBadge(text: "Hebdo inconnu", color: .secondary)
                 .help("Le quota hebdomadaire de Claude Code est indisponible. Consulte le diagnostic de ce compte.")
-        } else if account.isExhausted {
-            PillBadge(text: "Épuisé", color: AIMPalette.critical, filled: true)
-        } else if account.worstHealth == .critical {
-            PillBadge(text: "Critique", color: AIMPalette.critical)
-        } else if account.isEndOfCycleOnPace {
-            PillBadge(text: "Fin de cycle", color: AIMPalette.warm)
-        } else if account.isUnderUsed {
-            PillBadge(text: "Sous-utilisé", color: AIMPalette.surplus)
-        } else if account.worstHealth == .warm {
-            PillBadge(text: "Élevé", color: AIMPalette.warm)
         } else {
-            PillBadge(text: "Actif", color: AIMPalette.healthy)
+            let window = account.riskWindow(now: Date())
+            PillBadge(
+                text: risk == .imminent
+                    ? AIMPalette.label(for: risk, deadline: window?.lossDeadline)
+                    : (window?.riskLabel(now: Date()) ?? risk.label),
+                color: AIMPalette.color(for: risk),
+                filled: risk == .imminent
+            )
+            .help(statusHelp)
+        }
+    }
+
+    private var statusHelp: String {
+        switch risk {
+        case .imminent: return "Une part notable de ce quota sera perdue à sa réinitialisation, dans moins de 24 h."
+        case .likely: return "Au rythme actuel, une part de ce quota restera inutilisée en fin de cycle."
+        case .available: return "Capacité disponible, sans échéance proche."
+        case .onPace: return "Consommation conforme au rythme du cycle, ou plus soutenue."
+        case .exhausted: return "Quota consommé jusqu'à sa prochaine réinitialisation."
+        case .blocked: return "Bloqué par un quota parent épuisé."
+        case .unknown: return "Aucun relevé valable."
         }
     }
 }

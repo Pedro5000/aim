@@ -170,7 +170,7 @@ struct DashboardView: View {
                         Circle()
                             .fill(model.isRefreshing ? AIMPalette.warm : AIMPalette.surplus)
                             .frame(width: 6, height: 6)
-                        Text(model.isRefreshing ? "Synchronisation…" : "Live · \(model.state.generatedAt.formatted(date: .omitted, time: .shortened))")
+                        Text(model.isRefreshing ? "Actualisation…" : "En direct · \(model.state.generatedAt.formatted(date: .omitted, time: .shortened))")
                             .font(.system(size: 10))
                             .monospacedDigit()
                             .foregroundStyle(.secondary)
@@ -431,10 +431,12 @@ struct DashboardView: View {
                     .lineLimit(1)
                 Spacer(minLength: 4)
                 HStack(spacing: 5) {
-                    if focus.worstHealth != .silent {
+                    let familyRisk = focus.accounts.map { $0.lossRisk(now: Date()) }.max() ?? .unknown
+                    if !familyRisk.isInactive {
                         Circle()
-                            .fill(AIMPalette.color(for: focus.worstHealth))
+                            .fill(AIMPalette.color(for: familyRisk))
                             .frame(width: 6, height: 6)
+                            .help(familyRisk.label)
                     }
                     let count = focus.accounts.count
                     if count > 0 {
@@ -599,46 +601,6 @@ struct DashboardView: View {
                     compact: true
                 )
                 .frame(width: 304)
-            case .provider(let currentFamily):
-                let families = model.state.availableProviderFamilies
-                if families.count > 1 {
-                    HStack(spacing: 3) {
-                        ForEach(families) { fam in
-                            let active = fam == currentFamily
-                            let color = AIMPalette.providerFamilyColor(fam)
-                            Button {
-                                withAnimation(.spring(response: 0.22, dampingFraction: 0.85)) {
-                                    model.overviewFilter = .all
-                                    model.dashboardSelection = .provider(fam)
-                                }
-                            } label: {
-                                HStack(spacing: 5) {
-                                    Circle()
-                                        .fill(color)
-                                        .frame(width: 6, height: 6)
-                                    Text(fam.shortName)
-                                        .font(.system(size: 11, weight: active ? .semibold : .medium))
-                                        .lineLimit(1)
-                                }
-                                .foregroundStyle(active ? .primary : .secondary)
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 5)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                        .fill(active ? t.cardElevated : Color.clear)
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                        .strokeBorder(active ? color.opacity(0.4) : Color.clear, lineWidth: 1)
-                                )
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(3)
-                    .background(RoundedRectangle(cornerRadius: 9.5, style: .continuous).fill(t.inset))
-                    .overlay(RoundedRectangle(cornerRadius: 9.5, style: .continuous).strokeBorder(t.hairline, lineWidth: 1))
-                }
             default:
                 EmptyView()
             }
@@ -653,7 +615,7 @@ struct DashboardView: View {
                         Image(systemName: "arrow.clockwise")
                             .font(.system(size: 11.5, weight: .semibold))
                     }
-                    Text(model.isRefreshing ? "MàJ…" : "Actualiser")
+                    Text(model.isRefreshing ? "Actualisation…" : "Actualiser")
                         .font(.system(size: 11.5, weight: .medium))
                 }
             }
@@ -747,16 +709,9 @@ struct DashboardView: View {
     private var overviewCanvas: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                KPISummaryStrip(
-                    state: model.state,
-                    onJumpToAPICredits: { model.dashboardSelection = .tab(.apiKeys) },
-                    onJumpToValidities: { model.dashboardSelection = .tab(.validities) },
-                    onJumpToProjects: { model.dashboardSelection = .tab(.projects) }
-                )
-
-                if !model.state.opportunities.isEmpty && model.overviewFilter == .all {
-                    OpportunityBannerStrip(opportunities: model.state.opportunities) { opp in
-                        model.launchOpportunity(opp)
+                if model.overviewFilter == .all {
+                    ActionQueueView(model: model) {
+                        model.dashboardSelection = .tab(.apiKeys)
                     }
                 }
 
@@ -779,7 +734,7 @@ struct DashboardView: View {
                                 SectionTitleRow(
                                     title: section.title,
                                     trailing: "\(section.accounts.count) compte\(section.accounts.count > 1 ? "s" : "")",
-                                    actionTitle: sectionFamily != nil ? "Focus →" : nil,
+                                    actionTitle: sectionFamily != nil ? "Détails →" : nil,
                                     actionColor: sectionFamily.map(AIMPalette.providerFamilyColor) ?? AIMPalette.consoleBlue,
                                     onAction: sectionFamily.map { fam in
                                         {
@@ -793,16 +748,16 @@ struct DashboardView: View {
                                 if idx == 0 {
                                     HStack(spacing: 10) {
                                         HStack(spacing: 4) {
+                                            RoundedRectangle(cornerRadius: 2)
+                                                .fill(AIMPalette.healthy)
+                                                .frame(width: 10, height: 6)
+                                            Text("Restant")
+                                        }
+                                        HStack(spacing: 4) {
                                             RoundedRectangle(cornerRadius: 1)
                                                 .fill(Color.primary.opacity(0.85))
                                                 .frame(width: 2, height: 9)
-                                            Text("Temps écoulé")
-                                        }
-                                        HStack(spacing: 4) {
-                                            RoundedRectangle(cornerRadius: 2)
-                                                .fill(AIMPalette.surplus.opacity(0.45))
-                                                .frame(width: 10, height: 6)
-                                            Text("Marge dispo")
+                                            Text("Solde attendu à ce stade")
                                         }
                                     }
                                     .font(.system(size: 10, weight: .medium))

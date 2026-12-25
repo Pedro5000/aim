@@ -110,7 +110,8 @@ public struct SurplusEngine: Sendable {
                     copy.isUnderUsed = !copy.isExpired && elapsed >= minimumElapsedPercent && capped >= minimumSurplusPercent
                     copy.health = QuotaHealth.evaluate(usedPercent: copy.usedPercent, elapsedPercent: copy.elapsedPercent, underUsed: copy.isUnderUsed, hasSignal: copy.hasSignal)
                 }
-                let capNote = "plafonné à \(AIMFormat.percent(parentRemaining)) par \(parentWeekly.label)"
+                // The two percentages may not share the same base, so the parent is shown as a limit rather than a converted figure.
+                let capNote = "limité par \(parentWeekly.label) (\(AIMFormat.percent(parentRemaining)) restants)"
                 if let existing = copy.summaryLine, !existing.isEmpty {
                     copy.summaryLine = "\(existing) · \(capNote)"
                 } else {

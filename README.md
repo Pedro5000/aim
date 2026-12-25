@@ -35,6 +35,10 @@ Application native **macOS 14+ (Apple Silicon)** vivant dans la barre des menus 
 - **Mammouth AI** (optionnel, Réglages › Budgets & Outils) : suivi d'abonnement (plan, % utilisé, date de reset et validité, crédits API inclus), validation `/v1/models` (`MAMMOUTH_API_KEY`) ou sonde shell personnalisée.
 
 ## Affichage, Échéances & Mode passif au bon moment
+- **À utiliser maintenant** : en tête de la vue d'ensemble et de chaque fournisseur, la liste des soldes qui risquent de se perdre (quotas proches de leur réinitialisation, Claude Duet, crédits API offerts qui expirent), par ordre d'échéance, puis la capacité encore disponible, avec l'heure locale de l'échéance et un bouton qui ouvre le bon profil.
+- **Jauges dans un seul sens** : la partie pleine est ce qui reste, le trait marque le solde attendu à ce stade du cycle avec une consommation régulière. Un solde inconnu affiche un tiret.
+- **Couleurs réservées au risque de perte** : rouge pour une perte imminente (moins de 24 h), orange pour une perte probable au rythme actuel, vert pour une capacité disponible, bleu pour une consommation dans le rythme, gris pour un quota épuisé, bloqué ou sans relevé.
+- **Bilan des cycles** (Historique) : part de quota restée inutilisée à chaque réinitialisation sur 30 jours, par compte ; un cycle sans relevé de clôture est marqué « données insuffisantes » et reste hors de la moyenne.
 - **Focus hebdomadaire par défaut** : les quotas courts `5 h` (sessions) sont masqués par défaut pour concentrer les cartes, la barre des menus, les *Top marges* et le *Mode passif* sur les quotas hebdomadaires et mensuels (réactivable dans Réglages › Général).
 - **Lancement natif dans iTerm2 Hotkey** : par défaut, lancer une session ouvre un nouvel onglet directement dans la fenêtre Hotkey iTerm2 (ou la fenêtre active) au lieu d'empiler de nouvelles fenêtres.
 - **Onglet Échéances** : vue chronologique de toutes les dates de validité, fins d'essai, renouvellements de crédits et prochains resets.

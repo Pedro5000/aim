@@ -81,6 +81,25 @@ enum AIMPalette {
         }
     }
 
+    /// Alert colours are reserved for quota or credit about to be lost; an exhausted quota is grey.
+    static func color(for risk: LossRisk) -> Color {
+        switch risk {
+        case .imminent: return critical
+        case .likely: return warm
+        case .available: return surplus
+        case .onPace: return healthy
+        case .exhausted, .blocked, .unknown: return Color.secondary
+        }
+    }
+
+    /// Short status label; an imminent loss names its local deadline.
+    static func label(for risk: LossRisk, deadline: Date?, now: Date = Date()) -> String {
+        if risk == .imminent, let deadline {
+            return "Avant \(AIMFormat.shortDeadline(deadline, now: now))"
+        }
+        return risk.label
+    }
+
     static func color(for status: DiagnosticStatus) -> Color {
         switch status {
         case .ok: return surplus
@@ -623,9 +642,9 @@ private struct AIMButtonBody: View {
                 case .prominent:
                     ZStack {
                         shape.fill(.tint)
-                            .blur(radius: 6)
-                            .opacity(hovering ? (dark ? 0.6 : 0.4) : (dark ? 0.36 : 0.22))
-                            .offset(y: 2)
+                            .blur(radius: 5)
+                            .opacity(hovering ? (dark ? 0.34 : 0.22) : (dark ? 0.14 : 0.08))
+                            .offset(y: 1.5)
                         shape.fill(.tint)
                         shape.fill(
                             LinearGradient(
