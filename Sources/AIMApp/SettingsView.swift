@@ -532,7 +532,7 @@ struct SettingsView: View {
 
     @ViewBuilder
     private var anthropicTab: some View {
-        Text("Chaque profil Anthropic regroupe son abonnement Claude Code (via CodexBar), son suivi Claude Duet et ses crédits API. AIM interroge automatiquement Firefox, Safari et le navigateur par défaut en parallèle pour lire les crédits de chaque org ; le champ Cookie Console (sessionKey) ne sert que pour un navigateur bloqué (ex. Chrome).")
+        Text("Chaque profil Anthropic regroupe son abonnement Claude Code (via CodexBar), son suivi Claude Duet et ses crédits API. AIM interroge automatiquement Firefox, Safari et Chrome en parallèle pour lire les crédits de chaque org ; le champ Cookie Console (sessionKey) reste disponible en secours pour tout autre navigateur.")
             .font(.system(size: 11.5))
             .foregroundStyle(.secondary)
 

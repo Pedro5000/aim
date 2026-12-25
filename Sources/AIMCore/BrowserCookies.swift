@@ -1,5 +1,8 @@
 import Foundation
 import SQLite3
+import Security
+import CommonCrypto
+import CryptoKit
 
 /// A browser cookie header discovered locally for a specific web console.
 public struct BrowserCookieCandidate: Equatable, Sendable {
@@ -14,8 +17,85 @@ public struct BrowserCookieCandidate: Equatable, Sendable {
     }
 }
 
-/// Read-only cookie extraction for Firefox (`cookies.sqlite`) and Safari (`Cookies.binarycookies`)
-/// so multi-account consoles logged into separate browsers can all be queried independently.
+/// Non-blocking cache for the macOS `Chrome Safe Storage` Keychain secret so a pending
+/// user authorization sheet never stalls unrelated quota collectors.
+private final class ChromeKeychainCache: @unchecked Sendable {
+    static let shared = ChromeKeychainCache()
+
+    private final class Request: @unchecked Sendable {
+        let done = DispatchGroup()
+        var password: String?
+        var denied = false
+    }
+
+    private let lock = NSLock()
+    private var cachedDerivedKey: Data?
+    private var inFlight: Request?
+    private var lastDeniedAt: Date?
+
+    func derivedKeyNonBlocking(timeout: DispatchTimeInterval = .milliseconds(250)) -> Data? {
+        let existing: Data? = lock.withLock { cachedDerivedKey }
+        if let existing { return existing }
+
+        let (request, started): (Request?, Bool) = lock.withLock {
+            if let deniedAt = lastDeniedAt, Date().timeIntervalSince(deniedAt) < 300 {
+                return (nil, false)
+            }
+            if let req = inFlight {
+                return (req, false)
+            }
+            let req = Request()
+            inFlight = req
+            req.done.enter()
+            DispatchQueue.global(qos: .utility).async {
+                let (pwd, denied) = Self.readChromeSafeStoragePassword()
+                req.password = pwd
+                req.denied = denied
+                if let pwd, let key = BrowserCookieReader.deriveChromeMacKey(password: pwd) {
+                    self.lock.withLock {
+                        self.cachedDerivedKey = key
+                        self.inFlight = nil
+                    }
+                } else {
+                    self.lock.withLock {
+                        if denied { self.lastDeniedAt = Date() }
+                        self.inFlight = nil
+                    }
+                }
+                req.done.leave()
+            }
+            return (req, true)
+        }
+
+        guard let request else { return nil }
+        guard request.done.wait(timeout: started ? .now() + timeout : .now()) == .success else {
+            return nil
+        }
+        return lock.withLock { cachedDerivedKey }
+    }
+
+    private static func readChromeSafeStoragePassword() -> (password: String?, denied: Bool) {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "Chrome Safe Storage",
+            kSecAttrAccount as String: "Chrome",
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        if status == errSecSuccess, let data = item as? Data,
+           let pwd = String(data: data, encoding: .utf8), !pwd.isEmpty {
+            return (pwd, false)
+        }
+        let denied = (status == errSecUserCanceled || status == errSecAuthFailed || status == errSecInteractionNotAllowed)
+        return (nil, denied)
+    }
+}
+
+/// Read-only cookie extraction for Firefox (`cookies.sqlite`), Safari (`Cookies.binarycookies`),
+/// and Chrome (`Cookies`, macOS v10/v24) so multi-account consoles logged into separate browsers
+/// can all be queried independently.
 public enum BrowserCookieReader {
     public static let claudePlatformHosts: Set<String> = [
         "platform.claude.com",
@@ -49,7 +129,7 @@ public enum BrowserCookieReader {
         return nil
     }
 
-    /// Scans Firefox profiles and Safari for `platform.claude.com` sessions containing `sessionKey`.
+    /// Scans Firefox profiles, Safari, and Chrome profiles for `platform.claude.com` sessions containing `sessionKey`.
     public static func claudePlatformBrowserCookies(home: String) -> [BrowserCookieCandidate] {
         var candidates: [BrowserCookieCandidate] = []
         var seenSessionKeys = Set<String>()
@@ -66,10 +146,9 @@ public enum BrowserCookieReader {
                       seenSessionKeys.insert(sessionKey).inserted else {
                     continue
                 }
-                let header = formatHeader(cookies)
                 candidates.append(BrowserCookieCandidate(
                     label: "Firefox",
-                    cookieHeader: header,
+                    cookieHeader: formatHeader(cookies),
                     sessionKey: sessionKey
                 ))
             }
@@ -95,69 +174,181 @@ public enum BrowserCookieReader {
             break
         }
 
+        // 3. Chrome profiles (only touches `Chrome Safe Storage` Keychain if a profile actually holds
+        //    a `platform.claude.com` `sessionKey` row, and never blocks if authorization is pending).
+        let chromeRoot = (home as NSString).appendingPathComponent("Library/Application Support/Google/Chrome")
+        let chromeDBs = chromeCookieDatabasesWithSessionKey(root: chromeRoot, hosts: claudePlatformHosts)
+        if !chromeDBs.isEmpty, let derivedKey = ChromeKeychainCache.shared.derivedKeyNonBlocking() {
+            for entry in chromeDBs {
+                let cookies = readChromeCookies(databasePath: entry.path, hosts: claudePlatformHosts, derivedKey: derivedKey)
+                guard let sessionKey = cookies["sessionKey"], !sessionKey.isEmpty,
+                      seenSessionKeys.insert(sessionKey).inserted else {
+                    continue
+                }
+                let label = entry.profile == "Default" ? "Chrome" : "Chrome (\(entry.profile))"
+                candidates.append(BrowserCookieCandidate(
+                    label: label,
+                    cookieHeader: formatHeader(cookies),
+                    sessionKey: sessionKey
+                ))
+            }
+        }
+
         return candidates
     }
 
     /// Copies a Firefox `cookies.sqlite` (with WAL/SHM if present) to a private temp directory
     /// and extracts matching host cookies without locking the running browser.
     public static func readFirefoxCookies(databasePath: String, hosts: Set<String>) -> [String: String] {
-        let fm = FileManager.default
-        guard fm.isReadableFile(atPath: databasePath), !hosts.isEmpty else { return [:] }
+        guard !hosts.isEmpty else { return [:] }
+        return withCopiedSQLite(at: databasePath) { db in
+            let sortedHosts = hosts.sorted()
+            let placeholders = Array(repeating: "?", count: sortedHosts.count).joined(separator: ",")
+            let sql = "SELECT host, name, value FROM moz_cookies WHERE host IN (\(placeholders)) ORDER BY length(host) ASC;"
+            var stmt: OpaquePointer?
+            guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return [:] }
+            defer { sqlite3_finalize(stmt) }
 
-        let tempDir = fm.temporaryDirectory.appendingPathComponent("aim-ff-\(UUID().uuidString)", isDirectory: true)
-        do {
-            try fm.createDirectory(at: tempDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        } catch {
-            return [:]
-        }
-        defer { try? fm.removeItem(at: tempDir) }
+            let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+            for (idx, host) in sortedHosts.enumerated() {
+                sqlite3_bind_text(stmt, Int32(idx + 1), host, -1, transient)
+            }
 
-        let dst = tempDir.appendingPathComponent("cookies.sqlite")
-        do {
-            try fm.copyItem(at: URL(fileURLWithPath: databasePath), to: dst)
-            for suffix in ["-wal", "-shm"] {
-                let srcExtra = databasePath + suffix
-                if fm.isReadableFile(atPath: srcExtra) {
-                    try? fm.copyItem(
-                        at: URL(fileURLWithPath: srcExtra),
-                        to: tempDir.appendingPathComponent("cookies.sqlite" + suffix)
-                    )
+            var cookies: [String: String] = [:]
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                guard let namePtr = sqlite3_column_text(stmt, 1),
+                      let valuePtr = sqlite3_column_text(stmt, 2) else { continue }
+                let name = String(cString: namePtr)
+                let value = String(cString: valuePtr)
+                if !name.isEmpty {
+                    cookies[name] = value
                 }
             }
-        } catch {
-            return [:]
-        }
+            return cookies
+        } ?? [:]
+    }
 
-        var db: OpaquePointer?
-        guard sqlite3_open_v2(dst.path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db else {
-            if let db { sqlite3_close(db) }
-            return [:]
-        }
-        defer { sqlite3_close(db) }
+    /// Derives Chromium's macOS AES-128 cookie key from the `Chrome Safe Storage` password
+    /// (PBKDF2-HMAC-SHA1, salt `"saltysalt"`, 1003 iterations, 16 bytes).
+    public static func deriveChromeMacKey(password: String) -> Data? {
+        let key = SymmetricKey(data: Data(password.utf8))
+        var blockInput = Data("saltysalt".utf8)
+        blockInput.append(contentsOf: [0, 0, 0, 1]) // block index 1 (big-endian)
 
-        let sortedHosts = hosts.sorted()
-        let placeholders = Array(repeating: "?", count: sortedHosts.count).joined(separator: ",")
-        let sql = "SELECT host, name, value FROM moz_cookies WHERE host IN (\(placeholders)) ORDER BY length(host) ASC;"
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return [:] }
-        defer { sqlite3_finalize(stmt) }
-
-        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-        for (idx, host) in sortedHosts.enumerated() {
-            sqlite3_bind_text(stmt, Int32(idx + 1), host, -1, transient)
-        }
-
-        var cookies: [String: String] = [:]
-        while sqlite3_step(stmt) == SQLITE_ROW {
-            guard let namePtr = sqlite3_column_text(stmt, 1),
-                  let valuePtr = sqlite3_column_text(stmt, 2) else { continue }
-            let name = String(cString: namePtr)
-            let value = String(cString: valuePtr)
-            if !name.isEmpty {
-                cookies[name] = value
+        var u = Data(HMAC<Insecure.SHA1>.authenticationCode(for: blockInput, using: key))
+        var result = [UInt8](u)
+        for _ in 1..<1003 {
+            u = Data(HMAC<Insecure.SHA1>.authenticationCode(for: u, using: key))
+            for i in 0..<result.count {
+                result[i] ^= u[i]
             }
         }
-        return cookies
+        return Data(result.prefix(kCCKeySizeAES128))
+    }
+
+    /// Decrypts a Chromium macOS `v10` cookie blob, stripping Chromium 130+ (`dbVersion >= 24`)
+    /// 32-byte `SHA256(host_key)` domain binding prefixes when present.
+    public static func decryptChromeV10Value(
+        _ encrypted: Data,
+        hostKey: String,
+        dbVersion: Int,
+        derivedKey: Data
+    ) -> String? {
+        guard encrypted.count > 3, derivedKey.count == kCCKeySizeAES128 else { return nil }
+        guard encrypted[0] == 0x76, encrypted[1] == 0x31, encrypted[2] == 0x30 else { return nil } // "v10"
+        let ciphertext = encrypted.dropFirst(3)
+        guard !ciphertext.isEmpty, ciphertext.count % kCCBlockSizeAES128 == 0 else { return nil }
+
+        let iv = Data(repeating: 0x20, count: kCCBlockSizeAES128)
+        var out = Data(count: ciphertext.count + kCCBlockSizeAES128)
+        var outLength: size_t = 0
+
+        let status = out.withUnsafeMutableBytes { outBuf in
+            ciphertext.withUnsafeBytes { inBuf in
+                derivedKey.withUnsafeBytes { keyBuf in
+                    iv.withUnsafeBytes { ivBuf in
+                        CCCrypt(
+                            CCOperation(kCCDecrypt),
+                            CCAlgorithm(kCCAlgorithmAES128),
+                            CCOptions(kCCOptionPKCS7Padding),
+                            keyBuf.baseAddress, kCCKeySizeAES128,
+                            ivBuf.baseAddress,
+                            inBuf.baseAddress, ciphertext.count,
+                            outBuf.baseAddress, outBuf.count,
+                            &outLength
+                        )
+                    }
+                }
+            }
+        }
+        guard status == kCCSuccess, outLength <= out.count else { return nil }
+        var plain = out.prefix(outLength)
+
+        if dbVersion >= 24, plain.count >= 32 {
+            let expectedHash = Data(SHA256.hash(data: Data(hostKey.utf8)))
+            if plain.prefix(32) == expectedHash {
+                plain = plain.dropFirst(32)
+            }
+        }
+        return String(data: plain, encoding: .utf8)
+    }
+
+    /// Reads and decrypts matching Chrome cookies from a copied SQLite `Cookies` file.
+    public static func readChromeCookies(
+        databasePath: String,
+        hosts: Set<String>,
+        derivedKey: Data
+    ) -> [String: String] {
+        guard !hosts.isEmpty else { return [:] }
+        return withCopiedSQLite(at: databasePath) { db in
+            var dbVersion = 0
+            var metaStmt: OpaquePointer?
+            if sqlite3_prepare_v2(db, "SELECT value FROM meta WHERE key = 'version';", -1, &metaStmt, nil) == SQLITE_OK,
+               let metaStmt {
+                defer { sqlite3_finalize(metaStmt) }
+                if sqlite3_step(metaStmt) == SQLITE_ROW, let ptr = sqlite3_column_text(metaStmt, 0) {
+                    dbVersion = Int(String(cString: ptr)) ?? 0
+                }
+            }
+
+            let sortedHosts = hosts.sorted()
+            let placeholders = Array(repeating: "?", count: sortedHosts.count).joined(separator: ",")
+            let sql = "SELECT host_key, name, value, encrypted_value FROM cookies WHERE host_key IN (\(placeholders)) ORDER BY length(host_key) ASC;"
+            var stmt: OpaquePointer?
+            guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return [:] }
+            defer { sqlite3_finalize(stmt) }
+
+            let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+            for (idx, host) in sortedHosts.enumerated() {
+                sqlite3_bind_text(stmt, Int32(idx + 1), host, -1, transient)
+            }
+
+            var cookies: [String: String] = [:]
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                guard let hostPtr = sqlite3_column_text(stmt, 0),
+                      let namePtr = sqlite3_column_text(stmt, 1) else { continue }
+                let hostKey = String(cString: hostPtr)
+                let name = String(cString: namePtr)
+                guard !name.isEmpty else { continue }
+
+                if let valPtr = sqlite3_column_text(stmt, 2) {
+                    let plain = String(cString: valPtr)
+                    if !plain.isEmpty {
+                        cookies[name] = plain
+                        continue
+                    }
+                }
+                let blobBytes = sqlite3_column_bytes(stmt, 3)
+                if blobBytes > 0, let blobPtr = sqlite3_column_blob(stmt, 3) {
+                    let encrypted = Data(bytes: blobPtr, count: Int(blobBytes))
+                    if let decrypted = decryptChromeV10Value(encrypted, hostKey: hostKey, dbVersion: dbVersion, derivedKey: derivedKey),
+                       !decrypted.isEmpty {
+                        cookies[name] = decrypted
+                    }
+                }
+            }
+            return cookies
+        } ?? [:]
     }
 
     /// Parses macOS Safari `Cookies.binarycookies` (`cook` format) and returns cookies matching `hosts`.
@@ -224,6 +415,79 @@ public enum BrowserCookieReader {
             out[item.name] = item.value
         }
         return out
+    }
+
+    // MARK: - Private helpers
+
+    private static func chromeCookieDatabasesWithSessionKey(
+        root: String,
+        hosts: Set<String>
+    ) -> [(profile: String, path: String)] {
+        guard let entries = try? FileManager.default.contentsOfDirectory(atPath: root) else { return [] }
+        let profileDirs = entries
+            .filter { $0 == "Default" || $0.hasPrefix("Profile ") }
+            .sorted()
+        var found: [(profile: String, path: String)] = []
+        for dir in profileDirs {
+            let dbPath = ((root as NSString).appendingPathComponent(dir) as NSString)
+                .appendingPathComponent("Cookies")
+            guard FileManager.default.isReadableFile(atPath: dbPath) else { continue }
+            let hasKey = withCopiedSQLite(at: dbPath) { db -> Bool in
+                let sortedHosts = hosts.sorted()
+                let placeholders = Array(repeating: "?", count: sortedHosts.count).joined(separator: ",")
+                let sql = "SELECT 1 FROM cookies WHERE host_key IN (\(placeholders)) AND name = 'sessionKey' LIMIT 1;"
+                var stmt: OpaquePointer?
+                guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return false }
+                defer { sqlite3_finalize(stmt) }
+                let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+                for (idx, host) in sortedHosts.enumerated() {
+                    sqlite3_bind_text(stmt, Int32(idx + 1), host, -1, transient)
+                }
+                return sqlite3_step(stmt) == SQLITE_ROW
+            } ?? false
+            if hasKey {
+                found.append((dir, dbPath))
+            }
+        }
+        return found
+    }
+
+    private static func withCopiedSQLite<T>(at databasePath: String, body: (OpaquePointer) -> T) -> T? {
+        let fm = FileManager.default
+        guard fm.isReadableFile(atPath: databasePath) else { return nil }
+
+        let tempDir = fm.temporaryDirectory.appendingPathComponent("aim-db-\(UUID().uuidString)", isDirectory: true)
+        do {
+            try fm.createDirectory(at: tempDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        } catch {
+            return nil
+        }
+        defer { try? fm.removeItem(at: tempDir) }
+
+        let baseName = (databasePath as NSString).lastPathComponent
+        let dst = tempDir.appendingPathComponent(baseName)
+        do {
+            try fm.copyItem(at: URL(fileURLWithPath: databasePath), to: dst)
+            for suffix in ["-wal", "-shm"] {
+                let srcExtra = databasePath + suffix
+                if fm.isReadableFile(atPath: srcExtra) {
+                    try? fm.copyItem(
+                        at: URL(fileURLWithPath: srcExtra),
+                        to: tempDir.appendingPathComponent(baseName + suffix)
+                    )
+                }
+            }
+        } catch {
+            return nil
+        }
+
+        var db: OpaquePointer?
+        guard sqlite3_open_v2(dst.path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db else {
+            if let db { sqlite3_close(db) }
+            return nil
+        }
+        defer { sqlite3_close(db) }
+        return body(db)
     }
 
     private static func formatHeader(_ cookies: [String: String]) -> String {
