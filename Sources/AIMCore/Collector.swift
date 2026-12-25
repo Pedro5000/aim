@@ -397,6 +397,15 @@ public final class QuotaCoordinator: Sendable {
             var priority: Int
             var label: String
             var cookieHeader: String?
+            var forcedProfile: AnthropicProfileConfig?
+        }
+
+        func browserFamily(for label: String) -> String? {
+            let low = label.lowercased()
+            if low.hasPrefix("firefox") { return "firefox" }
+            if low.hasPrefix("safari") { return "safari" }
+            if low.hasPrefix("chrome") { return "chrome" }
+            return nil
         }
 
         var probes: [ProbeSpec] = []
@@ -409,18 +418,29 @@ public final class QuotaCoordinator: Sendable {
                   seenKeys.insert(norm.sessionKey).inserted else {
                 continue
             }
-            probes.append(ProbeSpec(priority: 0, label: "Cookie \(profile.displayName)", cookieHeader: norm.header))
+            probes.append(ProbeSpec(priority: 0, label: "Cookie \(profile.displayName)", cookieHeader: norm.header, forcedProfile: profile))
         }
 
-        // 2. Local browser sessions (Firefox profiles + Safari when readable)
+        // 2. Local browser sessions (Firefox, Safari, Chrome), honoring any per-profile `consoleBrowser` pin
         let discovered = browserCookiesOverride ?? BrowserCookieReader.claudePlatformBrowserCookies(home: home)
         for item in discovered {
             guard seenKeys.insert(item.sessionKey).inserted else { continue }
-            probes.append(ProbeSpec(priority: 1, label: item.label, cookieHeader: item.cookieHeader))
+            let pinned: AnthropicProfileConfig? = browserFamily(for: item.label).flatMap { family in
+                profiles.first { ($0.consoleBrowser ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == family }
+            }
+            probes.append(ProbeSpec(
+                priority: pinned != nil ? 1 : 2,
+                label: item.label,
+                cookieHeader: item.cookieHeader,
+                forcedProfile: pinned
+            ))
         }
 
-        // 3. CodexBar's default browser scan (covers Chrome / Brave / Arc / Edge / etc.)
-        probes.append(ProbeSpec(priority: 2, label: "Navigateur auto", cookieHeader: nil))
+        // 3. CodexBar's default browser scan (fallback for browsers not covered above)
+        let unpinnedProfiles = profiles.filter { ($0.consoleBrowser ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        if !unpinnedProfiles.isEmpty || probes.isEmpty {
+            probes.append(ProbeSpec(priority: 3, label: "Navigateur auto", cookieHeader: nil, forcedProfile: nil))
+        }
 
         struct ProbeOutcome: Sendable {
             var priority: Int
@@ -463,7 +483,13 @@ public final class QuotaCoordinator: Sendable {
                     if res.timedOut {
                         return ProbeOutcome(priority: probe.priority, label: probe.label, parsed: nil, durationMs: ms, unavailable: false, timedOut: true)
                     }
-                    let parsed = CodexBarParser.parseClaudePlatformBilling(data: Data(res.stdout.utf8), profiles: profiles, now: now)
+                    let matchCandidates = (probe.forcedProfile == nil && !unpinnedProfiles.isEmpty) ? unpinnedProfiles : profiles
+                    let parsed = CodexBarParser.parseClaudePlatformBilling(
+                        data: Data(res.stdout.utf8),
+                        profiles: matchCandidates,
+                        forcedProfile: probe.forcedProfile,
+                        now: now
+                    )
                     return ProbeOutcome(priority: probe.priority, label: probe.label, parsed: parsed, durationMs: ms, unavailable: false, timedOut: false)
                 }
             }

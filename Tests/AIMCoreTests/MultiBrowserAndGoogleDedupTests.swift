@@ -193,6 +193,40 @@ final class MultiBrowserAndGoogleDedupTests: XCTestCase {
         }
     }
 
+    func testPinnedConsoleBrowserDisambiguatesIdenticalOrgNames() async throws {
+        let profiles = [
+            AnthropicProfileConfig(id: "claude", displayName: "claude", organizationName: "Cnawak's Individual Org", configDir: "~/.claude", consoleBrowser: "firefox"),
+            AnthropicProfileConfig(id: "claude-enp", displayName: "claude-enp", organizationName: "Tropical Paradise", configDir: "~/.claude-enp", consoleBrowser: "safari"),
+            AnthropicProfileConfig(id: "claude-gema", displayName: "claude-gema", organizationName: "Tropical Paradise", configDir: "~/.claude-gema", consoleBrowser: "chrome")
+        ]
+
+        let runner = CookieDispatchRunner(responsesBySessionKey: [
+            "ff-key": Self.claudePlatformJSON(org: "Cnawak’s Individual Org", primary: nil, monthSpend: "$203.62"),
+            "safari-key": Self.claudePlatformJSON(org: "Tropical Paradise", primary: "$186.19 of $200.00 left · Expires Jan 17, 2027 (UTC)", monthSpend: "$13.81"),
+            "chrome-key": Self.claudePlatformJSON(org: "Tropical Paradise", primary: "$54.56 of $200.00 left · Expires Jan 19, 2027 (UTC)", monthSpend: "$145.44")
+        ])
+        let coordinator = QuotaCoordinator(runner: runner)
+        let browserCookies = [
+            BrowserCookieCandidate(label: "Firefox", cookieHeader: "sessionKey=ff-key", sessionKey: "ff-key"),
+            BrowserCookieCandidate(label: "Safari", cookieHeader: "sessionKey=safari-key", sessionKey: "safari-key"),
+            BrowserCookieCandidate(label: "Chrome", cookieHeader: "sessionKey=chrome-key", sessionKey: "chrome-key")
+        ]
+
+        let (billings, diags) = await coordinator.collectClaudePlatform(
+            profiles: profiles,
+            secrets: ResolvedSecrets(),
+            home: FileManager.default.temporaryDirectory.path,
+            now: now,
+            browserCookiesOverride: browserCookies
+        )
+
+        XCTAssertEqual(billings.map(\.orgID), ["claude", "claude-enp", "claude-gema"])
+        XCTAssertEqual(billings[0].promotionalCredit?.remainingUSD, 0)
+        XCTAssertEqual(billings[1].promotionalCredit?.remainingUSD ?? -1, 186.19, accuracy: 0.01)
+        XCTAssertEqual(billings[2].promotionalCredit?.remainingUSD ?? -1, 54.56, accuracy: 0.01)
+        XCTAssertEqual(diags.count, 3)
+    }
+
     // MARK: - Google Cloud Developer vs Google AI Studio deduplication
 
     func testGoogleCloudDeveloperDeduplicatesManualGeminiPoolAndKeepsPaidPrepaidSeparate() async throws {

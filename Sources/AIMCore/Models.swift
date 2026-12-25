@@ -634,6 +634,7 @@ public struct AnthropicProfileConfig: Codable, Equatable, Sendable, Identifiable
     public var emailHint: String?           // optional display hint
     public var codexBarSource: String       // "web" or "cli"
     public var usesClaudePlatformWeb: Bool  // legacy flag; claudeplatform now matches org automatically
+    public var consoleBrowser: String?      // optional browser pin ("firefox", "safari", "chrome") for disambiguating same-name orgs
     public var apiBudget: ManualBudgetConfig
     public var duetTrial: DuetTrialConfig
     public var subscriptionValidUntil: Date?
@@ -669,6 +670,7 @@ public struct AnthropicProfileConfig: Codable, Equatable, Sendable, Identifiable
         emailHint: String? = nil,
         codexBarSource: String = "cli",
         usesClaudePlatformWeb: Bool = false,
+        consoleBrowser: String? = nil,
         apiBudget: ManualBudgetConfig = ManualBudgetConfig(monthlyLimit: 200, mode: .balance, manualBalance: 200, unit: "USD"),
         duetTrial: DuetTrialConfig = DuetTrialConfig(enabled: true, usedPercent: 0),
         subscriptionValidUntil: Date? = nil
@@ -680,6 +682,7 @@ public struct AnthropicProfileConfig: Codable, Equatable, Sendable, Identifiable
         self.emailHint = emailHint
         self.codexBarSource = codexBarSource
         self.usesClaudePlatformWeb = usesClaudePlatformWeb
+        self.consoleBrowser = consoleBrowser
         self.apiBudget = apiBudget
         self.duetTrial = duetTrial
         self.subscriptionValidUntil = subscriptionValidUntil
