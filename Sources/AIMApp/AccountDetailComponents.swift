@@ -152,16 +152,18 @@ struct AccountCardView: View {
                                 .font(.system(size: 14, weight: .semibold))
                                 .foregroundStyle(.primary)
                                 .lineLimit(1)
+                                .minimumScaleFactor(0.86)
                             if let plan = account.planLabel {
                                 Text(plan)
                                     .font(.system(size: 10, weight: .semibold))
                                     .foregroundStyle(.secondary)
-                                    .padding(.horizontal, 6)
+                                    .padding(.horizontal, 5.5)
                                     .padding(.vertical, 2)
                                     .background(
                                         RoundedRectangle(cornerRadius: 5, style: .continuous)
                                             .fill(Color.primary.opacity(0.07))
                                     )
+                                    .fixedSize()
                             }
                         }
                         HStack(spacing: 5) {
@@ -348,12 +350,14 @@ struct AccountCardView: View {
         let grant = promo?.grantedUSD ?? 200
         let spent = promo?.spentUSD ?? 0
         let frac = grant > 0 ? rem / grant : 0
-        let ringTint: Color = rem <= 1 ? AIMPalette.critical : (frac < 0.25 ? AIMPalette.warm : AIMPalette.consoleBlue)
+        let hasRemaining = rem > 0.5
+        let exp = promo?.expiresAt
+        let ringTint = AIMPalette.creditColor(hasRemaining: hasRemaining, expiresAt: exp, normal: AIMPalette.consoleBlue)
 
         return Button {
             onOpenAPIKeys?()
         } label: {
-            InsetTile(accent: rem >= 50 ? AIMPalette.consoleBlue : nil, padding: 9, cornerRadius: 10) {
+            InsetTile(accent: hasRemaining && rem >= 50 ? ringTint : nil, padding: 9, cornerRadius: 10) {
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
                         CircularCreditRing(remainingFraction: frac, tint: ringTint, size: 17, lineWidth: 2.3)
@@ -363,17 +367,17 @@ struct AccountCardView: View {
                             .textCase(.uppercase)
                             .lineLimit(1)
                         Spacer(minLength: 2)
-                        if let exp = promo?.expiresAt {
+                        if let exp {
                             LiveValidityCountdownText(targetDate: exp)
                                 .font(.system(size: 9.5, weight: .bold, design: .rounded))
-                                .foregroundStyle(validityTint(exp))
+                                .foregroundStyle(AIMPalette.creditColor(hasRemaining: hasRemaining, expiresAt: exp, normal: .secondary))
                         }
                     }
                     HStack(alignment: .firstTextBaseline, spacing: 3) {
                         Text(AIMFormat.amount(rem, unit: nil))
                             .font(.system(size: 13, weight: .bold, design: .rounded))
                             .monospacedDigit()
-                            .foregroundStyle(rem <= 1 ? AIMPalette.critical : .primary)
+                            .foregroundStyle(AIMPalette.creditAmountColor(hasRemaining: hasRemaining, expiresAt: exp))
                         Text("/ \(Int(grant.rounded())) $")
                             .font(.system(size: 10.5))
                             .foregroundStyle(.secondary)
@@ -408,12 +412,13 @@ struct AccountCardView: View {
         } label: {
             if let duet, let balanceText = duet.balanceText {
                 let frac = (duet.remainingPercent ?? 0) / 100.0
-                let ringTint: Color = frac <= 0.02 ? AIMPalette.critical : (frac < 0.25 ? AIMPalette.warm : AIMPalette.anthropic)
+                let hasRemaining = frac > 0.005
+                let ringTint = AIMPalette.creditColor(hasRemaining: hasRemaining, expiresAt: validUntil, normal: AIMPalette.anthropic)
                 let parts = balanceText.components(separatedBy: " / ")
                 let leftAmount = parts.first ?? balanceText
                 let rightLimit = parts.count > 1 ? "/ \(parts[1])" : nil
 
-                InsetTile(accent: frac >= 0.25 ? AIMPalette.anthropic : nil, padding: 9, cornerRadius: 10) {
+                InsetTile(accent: hasRemaining && frac >= 0.25 ? ringTint : nil, padding: 9, cornerRadius: 10) {
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 6) {
                             CircularCreditRing(remainingFraction: frac, tint: ringTint, size: 17, lineWidth: 2.3)
@@ -426,14 +431,14 @@ struct AccountCardView: View {
                             if let validUntil {
                                 LiveValidityCountdownText(targetDate: validUntil)
                                     .font(.system(size: 9.5, weight: .bold, design: .rounded))
-                                    .foregroundStyle(validityTint(validUntil))
+                                    .foregroundStyle(AIMPalette.creditColor(hasRemaining: hasRemaining, expiresAt: validUntil, normal: .secondary))
                             }
                         }
                         HStack(alignment: .firstTextBaseline, spacing: 3) {
                             Text(leftAmount.replacingOccurrences(of: " $", with: ""))
                                 .font(.system(size: 13, weight: .bold, design: .rounded))
                                 .monospacedDigit()
-                                .foregroundStyle(frac <= 0.02 ? AIMPalette.critical : .primary)
+                                .foregroundStyle(AIMPalette.creditAmountColor(hasRemaining: hasRemaining, expiresAt: validUntil))
                             if let rightLimit {
                                 Text(rightLimit)
                                     .font(.system(size: 10.5))
@@ -455,7 +460,8 @@ struct AccountCardView: View {
                             .font(.system(size: 10))
                             .foregroundStyle(.secondary)
                             .monospacedDigit()
-                            .lineLimit(1)
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
             } else {

@@ -24,13 +24,14 @@ struct ProviderFocusView: View {
     }
 
     private var filteredAccounts: [AccountReport] {
+        let now = Date()
         switch filter {
         case .all:
             return summary.accounts
         case .underUsed:
             return summary.accounts.filter(\.isUnderUsed)
         case .alerts:
-            return summary.accounts.filter { $0.worstHealth >= .warm }
+            return summary.accounts.filter { $0.lossRisk(now: now).isUrgent }
         }
     }
 
@@ -162,7 +163,7 @@ struct ProviderFocusView: View {
                     if let promo = pool.promotionalCredit, promo.grantedUSD > 0 {
                         CircularCreditRing(
                             remainingFraction: promo.remainingUSD / promo.grantedUSD,
-                            tint: promo.remainingUSD <= 1 ? AIMPalette.critical : AIMPalette.consoleBlue,
+                            tint: AIMPalette.creditColor(hasRemaining: promo.remainingUSD > 0.5, expiresAt: promo.expiresAt, normal: AIMPalette.consoleBlue),
                             size: 32,
                             lineWidth: 3.2
                         )
@@ -193,7 +194,7 @@ struct ProviderFocusView: View {
                             Text(AIMFormat.amount(promo.remainingUSD, unit: "USD"))
                                 .font(.system(size: 14, weight: .bold, design: .rounded))
                                 .monospacedDigit()
-                                .foregroundStyle(promo.remainingUSD <= 1 ? AIMPalette.critical : .primary)
+                                .foregroundStyle(AIMPalette.creditAmountColor(hasRemaining: promo.remainingUSD > 0.5, expiresAt: promo.expiresAt))
                             Text("sur \(AIMFormat.amount(promo.grantedUSD, unit: "USD"))")
                                 .font(.system(size: 10))
                                 .foregroundStyle(.secondary)

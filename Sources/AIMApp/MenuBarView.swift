@@ -678,7 +678,9 @@ struct MenuBarPopoverView: View {
         let rem = promo?.remainingUSD ?? 0
         let grant = promo?.grantedUSD ?? 0
         let frac = grant > 0 ? rem / grant : 0
-        let ringColor: Color = rem <= 1 ? AIMPalette.critical : (frac < 0.25 ? AIMPalette.warm : AIMPalette.consoleBlue)
+        let hasRemaining = rem > 0.5
+        let exp = promo?.expiresAt
+        let ringColor = AIMPalette.creditColor(hasRemaining: hasRemaining, expiresAt: exp, normal: AIMPalette.consoleBlue)
 
         return HStack(spacing: 9) {
             CircularCreditRing(remainingFraction: frac, tint: ringColor, size: 22, lineWidth: 2.5)
@@ -714,16 +716,16 @@ struct MenuBarPopoverView: View {
                     Text(AIMFormat.amount(rem, unit: "USD"))
                         .font(.system(size: 11.5, weight: .bold, design: .rounded))
                         .monospacedDigit()
-                        .foregroundStyle(rem <= 1 ? AIMPalette.critical : .primary)
+                        .foregroundStyle(AIMPalette.creditAmountColor(hasRemaining: hasRemaining, expiresAt: exp))
                     Text("/ \(Int(grant.rounded())) $")
                         .font(.system(size: 9.5))
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(.secondary)
                         .monospacedDigit()
                 }
-                if let exp = promo?.expiresAt {
+                if let exp {
                     LiveValidityCountdownText(targetDate: exp)
                         .font(.system(size: 9, weight: .semibold, design: .rounded))
-                        .foregroundStyle(exp.timeIntervalSinceNow <= 7 * 86_400 ? AIMPalette.warm : .secondary)
+                        .foregroundStyle(AIMPalette.creditColor(hasRemaining: hasRemaining, expiresAt: exp, normal: .secondary))
                 }
             }
         }
