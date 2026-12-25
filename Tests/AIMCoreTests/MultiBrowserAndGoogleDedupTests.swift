@@ -1,5 +1,7 @@
 import XCTest
 import SQLite3
+import CommonCrypto
+import CryptoKit
 @testable import AIMCore
 
 final class MultiBrowserAndGoogleDedupTests: XCTestCase {
@@ -55,6 +57,97 @@ final class MultiBrowserAndGoogleDedupTests: XCTestCase {
         XCTAssertEqual(cookies["sessionKey"], "exact-ff")
         XCTAssertEqual(cookies["lastActiveOrg"], "org-ff")
         XCTAssertEqual(cookies.count, 2)
+    }
+
+    func testReadChromeCookiesDecryptsV10WithV24DomainHashPrefix() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("aim-ch-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let dbPath = dir.appendingPathComponent("Cookies").path
+
+        let peanutsHex = try XCTUnwrap(BrowserCookieReader.deriveChromeMacKey(password: "peanuts"))
+            .map { String(format: "%02x", $0) }.joined()
+        XCTAssertEqual(peanutsHex, "d9a09d499b4e1b7461f28e67972c6dbd")
+
+        let derivedKey = try XCTUnwrap(BrowserCookieReader.deriveChromeMacKey(password: "test-chrome-storage-secret"))
+        let encParent = try encryptChromeV10(value: "parent-ch", hostKey: ".claude.com", includeV24Prefix: true, key: derivedKey)
+        let encExact = try encryptChromeV10(value: "sk-ant-sid01-chrome", hostKey: ".platform.claude.com", includeV24Prefix: true, key: derivedKey)
+        let encOrg = try encryptChromeV10(value: "org-gema-123", hostKey: ".claude.com", includeV24Prefix: true, key: derivedKey)
+        let encV23 = try encryptChromeV10(value: "legacy-val", hostKey: "platform.claude.com", includeV24Prefix: false, key: derivedKey)
+
+        // Direct v23 decryption without 32-byte hash prefix
+        XCTAssertEqual(
+            BrowserCookieReader.decryptChromeV10Value(encV23, hostKey: "platform.claude.com", dbVersion: 23, derivedKey: derivedKey),
+            "legacy-val"
+        )
+
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(dbPath, &db), SQLITE_OK)
+        defer { sqlite3_close(db) }
+        XCTAssertEqual(sqlite3_exec(db, """
+        CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
+        INSERT INTO meta VALUES ('version', '24');
+        CREATE TABLE cookies (host_key TEXT, name TEXT, value TEXT, encrypted_value BLOB);
+        """, nil, nil, nil), SQLITE_OK)
+
+        func insert(host: String, name: String, enc: Data) {
+            var stmt: OpaquePointer?
+            XCTAssertEqual(sqlite3_prepare_v2(db, "INSERT INTO cookies VALUES (?, ?, '', ?);", -1, &stmt, nil), SQLITE_OK)
+            defer { sqlite3_finalize(stmt) }
+            let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+            sqlite3_bind_text(stmt, 1, host, -1, transient)
+            sqlite3_bind_text(stmt, 2, name, -1, transient)
+            enc.withUnsafeBytes { buf in
+                sqlite3_bind_blob(stmt, 3, buf.baseAddress, Int32(enc.count), transient)
+            }
+            XCTAssertEqual(sqlite3_step(stmt), SQLITE_DONE)
+        }
+        insert(host: ".claude.com", name: "sessionKey", enc: encParent)
+        insert(host: ".platform.claude.com", name: "sessionKey", enc: encExact)
+        insert(host: ".claude.com", name: "lastActiveOrg", enc: encOrg)
+
+        let cookies = BrowserCookieReader.readChromeCookies(
+            databasePath: dbPath,
+            hosts: BrowserCookieReader.claudePlatformHosts,
+            derivedKey: derivedKey
+        )
+        XCTAssertEqual(cookies["sessionKey"], "sk-ant-sid01-chrome")
+        XCTAssertEqual(cookies["lastActiveOrg"], "org-gema-123")
+        XCTAssertEqual(cookies.count, 2)
+    }
+
+    private func encryptChromeV10(value: String, hostKey: String, includeV24Prefix: Bool, key: Data) throws -> Data {
+        var plaintext = Data()
+        if includeV24Prefix {
+            plaintext.append(contentsOf: SHA256.hash(data: Data(hostKey.utf8)))
+        }
+        plaintext.append(contentsOf: value.utf8)
+
+        let iv = Data(repeating: 0x20, count: kCCBlockSizeAES128)
+        var out = Data(count: plaintext.count + kCCBlockSizeAES128)
+        var outLen: size_t = 0
+        let status = out.withUnsafeMutableBytes { outBuf in
+            plaintext.withUnsafeBytes { inBuf in
+                key.withUnsafeBytes { keyBuf in
+                    iv.withUnsafeBytes { ivBuf in
+                        CCCrypt(
+                            CCOperation(kCCEncrypt),
+                            CCAlgorithm(kCCAlgorithmAES128),
+                            CCOptions(kCCOptionPKCS7Padding),
+                            keyBuf.baseAddress, kCCKeySizeAES128,
+                            ivBuf.baseAddress,
+                            inBuf.baseAddress, plaintext.count,
+                            outBuf.baseAddress, outBuf.count,
+                            &outLen
+                        )
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(status, CCCryptorStatus(kCCSuccess))
+        var blob = Data("v10".utf8)
+        blob.append(out.prefix(outLen))
+        return blob
     }
 
     // MARK: - Multi-browser Anthropic Console collection
