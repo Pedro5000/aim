@@ -5,6 +5,9 @@ Application native **macOS 14+ (Apple Silicon)** vivant dans la barre des menus 
 ## Couverture complète
 
 ### Anthropic (multi-profils)
+- **État de Claude Code** — Le badge du compte et la jauge suivent le quota Hebdo. Si Fable est épuisé, les autres modèles peuvent encore utiliser le solde hebdomadaire. Les crédits API et Duet ont leurs propres soldes.
+- **Si le quota hebdomadaire manque sur le web**, AIM interroge Claude Code via CodexBar avec la configuration du profil concerné. Les autres comptes conservent leur relevé web. Une session web expirée reste à renouveler dans CodexBar pour les crédits Duet.
+- **Si les deux sources échouent**, AIM peut afficher le dernier relevé local du même profil pendant 24 h au maximum, jusqu’au prochain reset. La carte indique sa provenance et son âge. Ce relevé ne déclenche aucun lancement automatique. Sans relevé valable, la carte affiche « Hebdo inconnu ».
 - **Profils** : un profil `claude` (`~/.claude`) par défaut. Chaque compte supplémentaire s'ajoute dans Réglages › Anthropic avec son identifiant (ex. `claude-work`), son nom d'organisation Console et son dossier de configuration Claude Code (`~/.claude-work`, passé via `CLAUDE_CONFIG_DIR`).
 - **Abonnements & Claude Code** : relevés en parallèle via CodexBar (`--source web` ou `--source cli` avec `CLAUDE_CONFIG_DIR`), incluant **Hebdo**, **Fable**, **Extra usage**, **Crédits de reset** (et date d'expiration), et **date de renouvellement**. Les sous-quotas dépendants comme **Fable** sont automatiquement plafonnés par le quota **Hebdo** parent (et bloqués / exclus des marges et alertes passives dès que l'Hebdo est épuisé).
 - **Crédits API offerts & prépayés par organisation** : lecture en direct de la Console Anthropic (`codexbar --provider claudeplatform`). L'organisation active est rattachée au bon profil par son e-mail ou son nom, mise en cache SQLite par organisation (changer d'org dans la Console synchronise chaque org sans écraser les autres), avec séparation stricte entre **crédits offerts** (restant / dépensé / date d'expiration) et **prépayé acheté**.
@@ -32,6 +35,10 @@ Application native **macOS 14+ (Apple Silicon)** vivant dans la barre des menus 
 - **Mammouth AI** (optionnel, Réglages › Budgets & Outils) : suivi d'abonnement (plan, % utilisé, date de reset et validité, crédits API inclus), validation `/v1/models` (`MAMMOUTH_API_KEY`) ou sonde shell personnalisée.
 
 ## Affichage, Échéances & Mode passif au bon moment
+- **À utiliser maintenant** : en tête de la vue d'ensemble et de chaque fournisseur, la liste des soldes qui risquent de se perdre (quotas proches de leur réinitialisation, Claude Duet, crédits API offerts qui expirent, au moins une semaine à l'avance), par ordre d'échéance, puis la capacité encore disponible, avec l'heure locale de l'échéance et un bouton qui ouvre le bon profil.
+- **Jauges dans un seul sens** : la partie pleine est ce qui reste, le trait marque le solde attendu à ce stade du cycle avec une consommation régulière. Un solde inconnu affiche un tiret.
+- **Couleurs réservées au risque de perte** : rouge pour une perte imminente (moins de 24 h), orange pour une perte probable au rythme actuel, vert pour une capacité disponible, bleu pour une consommation dans le rythme, gris pour un quota épuisé, bloqué ou sans relevé.
+- **Bilan des cycles** (Historique) : part de quota restée inutilisée à chaque réinitialisation sur 30 jours, par compte ; un cycle sans relevé de clôture est marqué « données insuffisantes » et reste hors de la moyenne.
 - **Focus hebdomadaire par défaut** : les quotas courts `5 h` (sessions) sont masqués par défaut pour concentrer les cartes, la barre des menus, les *Top marges* et le *Mode passif* sur les quotas hebdomadaires et mensuels (réactivable dans Réglages › Général).
 - **Lancement natif dans iTerm2 Hotkey** : par défaut, lancer une session ouvre un nouvel onglet directement dans la fenêtre Hotkey iTerm2 (ou la fenêtre active) au lieu d'empiler de nouvelles fenêtres.
 - **Onglet Échéances** : vue chronologique de toutes les dates de validité, fins d'essai, renouvellements de crédits et prochains resets.

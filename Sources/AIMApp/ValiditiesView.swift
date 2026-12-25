@@ -92,7 +92,7 @@ struct ValiditiesView: View {
 
                 if !upcomingResets.isEmpty {
                     SectionTitleRow(
-                        title: "Prochains resets de quotas (5 h / Hebdo / Fable)",
+                        title: "Prochaines réinitialisations de quotas",
                         trailing: "\(upcomingResets.count)"
                     )
                     SurfaceCard(padding: 0) {
@@ -110,10 +110,9 @@ struct ValiditiesView: View {
     }
 
     private func resetRow(account: AccountReport, window: WindowMetrics, date: Date) -> some View {
-        let canExploitNow = !window.isBlockedByParent && (window.remainingPercent ?? 0) >= 10 && date.timeIntervalSinceNow <= 24 * 3600
-        let dotColor: Color = window.isBlockedByParent
-            ? .secondary
-            : (window.isExhausted ? AIMPalette.critical : AIMPalette.color(for: window.health))
+        let risk = window.lossRisk(now: Date())
+        let canExploitNow = risk == .imminent
+        let dotColor = AIMPalette.color(for: risk)
 
         return HStack(spacing: 12) {
             Circle()
@@ -127,9 +126,9 @@ struct ValiditiesView: View {
                     if window.isBlockedByParent {
                         PillBadge(text: "Bloqué par Hebdo", color: .secondary)
                     } else if window.isExhausted {
-                        PillBadge(text: "Épuisé", color: AIMPalette.critical, filled: true)
+                        PillBadge(text: "Épuisé", color: .secondary)
                     } else if canExploitNow {
-                        PillBadge(text: "À exploiter", color: AIMPalette.surplus)
+                        PillBadge(text: risk.label, color: AIMPalette.critical, filled: true)
                     }
                 }
                 Text(window.remainingPercent.map { "\(AIMFormat.percent($0)) restant" } ?? "—")
@@ -142,10 +141,10 @@ struct ValiditiesView: View {
             VStack(alignment: .trailing, spacing: 2) {
                 LiveCountdownText(resetsAt: date)
                     .font(.system(size: 12, weight: .semibold, design: .rounded))
-                    .foregroundStyle(date.timeIntervalSinceNow <= 6 * 3600 && canExploitNow ? AIMPalette.warm : .primary)
-                Text(date.formatted(date: .abbreviated, time: .shortened))
+                    .foregroundStyle(canExploitNow ? AIMPalette.critical : .primary)
+                Text(AIMFormat.deadline(date, now: Date()))
                     .font(.system(size: 10.5))
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.secondary)
             }
 
             if canExploitNow {
@@ -188,7 +187,7 @@ struct ValiditiesView: View {
                     if notice.isEstimated {
                         Text("(fin de mois par défaut)")
                             .font(.system(size: 10))
-                            .foregroundStyle(.tertiary)
+                            .foregroundStyle(.secondary)
                     }
                 }
                 Text(notice.title + (notice.remainingSummary.map { " · \($0)" } ?? ""))
@@ -202,7 +201,7 @@ struct ValiditiesView: View {
                 LiveValidityCountdownText(targetDate: notice.date)
                     .font(.system(size: 13, weight: .semibold, design: .rounded))
                     .foregroundStyle(color)
-                Text(AIMFormat.shortDate(notice.date))
+                Text(AIMFormat.deadline(notice.date, now: Date()))
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
             }

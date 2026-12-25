@@ -246,6 +246,7 @@ public struct ResolvedSecrets: Equatable, Sendable {
 
 public enum SecretOrigin: Equatable, Sendable {
     case keychain
+    case keychainPending
     case environment(String)
     case sharedEnvFile(String)
     case absent
@@ -253,6 +254,7 @@ public enum SecretOrigin: Equatable, Sendable {
     public var label: String {
         switch self {
         case .keychain: return "Trousseau macOS"
+        case .keychainPending: return "Trousseau en attente"
         case .environment(let name): return "Variable \(name)"
         case .sharedEnvFile(let name): return "Fichier env partagé (\(name))"
         case .absent: return "Non configurée"
@@ -260,14 +262,20 @@ public enum SecretOrigin: Equatable, Sendable {
     }
 
     public var isConfigured: Bool {
-        if case .absent = self { return false }
-        return true
+        self != .absent && self != .keychainPending
     }
 }
 
 public protocol SecretStoring: Sendable {
     func read(_ account: SecretAccount) -> String?
+    func readForRefresh(_ account: SecretAccount) -> (value: String?, pending: Bool)
     func write(_ account: SecretAccount, value: String?) throws
+}
+
+public extension SecretStoring {
+    func readForRefresh(_ account: SecretAccount) -> (value: String?, pending: Bool) {
+        (read(account), false)
+    }
 }
 
 public final class MemorySecretStore: SecretStoring, @unchecked Sendable {
@@ -291,6 +299,57 @@ public final class MemorySecretStore: SecretStoring, @unchecked Sendable {
         } else {
             values[account] = trimmed
         }
+    }
+}
+
+/// A macOS authorization sheet can keep SecItemCopyMatching blocked indefinitely.
+/// Share the outstanding read across refreshes without blocking unrelated collectors.
+final class BackgroundSecretStore: SecretStoring, @unchecked Sendable {
+    private final class Request: @unchecked Sendable {
+        let done = DispatchGroup()
+        var value: String?
+    }
+
+    private let store: SecretStoring
+    private let lock = NSLock()
+    private var pending: [SecretAccount: Request] = [:]
+    private let timeout: DispatchTimeInterval
+
+    init(_ store: SecretStoring, timeout: DispatchTimeInterval = .milliseconds(100)) {
+        self.store = store
+        self.timeout = timeout
+    }
+
+    func readForRefresh(_ account: SecretAccount) -> (value: String?, pending: Bool) {
+        let (request, started) = lock.withLock { () -> (Request, Bool) in
+            if let request = pending[account] { return (request, false) }
+            let request = Request()
+            pending[account] = request
+            request.done.enter()
+            DispatchQueue.global(qos: .utility).async { [store] in
+                request.value = store.read(account)
+                request.done.leave()
+            }
+            return (request, true)
+        }
+
+        guard request.done.wait(timeout: started ? .now() + timeout : .now()) == .success else {
+            return (nil, true)
+        }
+        return lock.withLock {
+            guard pending[account] === request else { return (nil, true) }
+            pending[account] = nil
+            return (request.value, false)
+        }
+    }
+
+    func read(_ account: SecretAccount) -> String? {
+        readForRefresh(account).value
+    }
+
+    func write(_ account: SecretAccount, value: String?) throws {
+        try store.write(account, value: value)
+        lock.withLock { pending[account] = nil }
     }
 }
 
@@ -409,7 +468,10 @@ public enum SecretResolver {
         environment: [String: String],
         envFile: [String: String]
     ) -> (value: String?, origin: SecretOrigin) {
-        if let stored = store.read(account)?.trimmingCharacters(in: .whitespacesAndNewlines), !stored.isEmpty {
+        let result = store.readForRefresh(account)
+        // A pending keychain item still takes precedence over an environment variable.
+        if result.pending { return (nil, .keychainPending) }
+        if let stored = result.value?.trimmingCharacters(in: .whitespacesAndNewlines), !stored.isEmpty {
             return (stored, .keychain)
         }
         for name in account.environmentNames {

@@ -638,6 +638,14 @@ public struct AnthropicProfileConfig: Codable, Equatable, Sendable, Identifiable
     public var duetTrial: DuetTrialConfig
     public var subscriptionValidUntil: Date?
 
+    func claudeEnvironment(home: String) -> [String: String] {
+        guard configDir != "~/.claude" else { return [:] }
+        let directory = configDir.hasPrefix("~/")
+            ? (home as NSString).appendingPathComponent(String(configDir.dropFirst(2)))
+            : configDir
+        return ["CLAUDE_CONFIG_DIR": directory]
+    }
+
     public var resolvedOrganizationName: String {
         if let org = organizationName?.trimmingCharacters(in: .whitespacesAndNewlines), !org.isEmpty {
             return org
@@ -1350,6 +1358,10 @@ public struct WindowMetrics: Equatable, Sendable, Identifiable {
     public var summaryLine: String?
     public var health: QuotaHealth
 
+    public var isCurrentWeekly: Bool {
+        kind == .weekly && hasSignal && !isExpired && !isBlockedByParent && remainingPercent != nil
+    }
+
     public var isExhausted: Bool {
         guard hasSignal, !isBlockedByParent else { return false }
         if let rem = remainingPercent, rem <= 0.5 { return true }
@@ -1513,10 +1525,19 @@ public struct AccountReport: Equatable, Sendable, Identifiable {
     public var launchEnvironmentName: String?
     public var launchEnvOverrides: [String: String]
 
+    public var currentWeekly: WindowMetrics? {
+        windows.first(where: \.isCurrentWeekly)
+    }
+
+    public var isClaudeWeeklyUnknown: Bool {
+        provider == .claudeProfile && currentWeekly == nil
+    }
+
     public var isExhausted: Bool {
+        if provider == .claudeProfile { return currentWeekly?.isExhausted == true }
         let primaries = windows.filter {
             !$0.isBlockedByParent && $0.hasSignal && (
-                $0.kind == .weekly || $0.kind == .daily || ($0.kind == .monthly && provider != .claudeProfile)
+                $0.kind == .weekly || $0.kind == .daily || $0.kind == .monthly
             )
         }
         if !primaries.isEmpty {
@@ -1526,6 +1547,7 @@ public struct AccountReport: Equatable, Sendable, Identifiable {
     }
 
     public var isEndOfCycleOnPace: Bool {
+        if provider == .claudeProfile { return currentWeekly?.isEndOfCycleOnPace == true }
         guard !isExhausted else { return false }
         return headline?.isEndOfCycleOnPace == true
             || windows.contains(where: { ($0.kind == .weekly || $0.kind == .daily) && $0.isEndOfCycleOnPace })
@@ -2040,6 +2062,7 @@ public struct DashboardState: Equatable, Sendable {
         var bestWin: WindowMetrics?
         for acc in matchingActive {
             for win in acc.windows where !win.isBlockedByParent {
+                if acc.provider == .claudeProfile && !win.isCurrentWeekly { continue }
                 guard let rem = win.remainingPercent else { continue }
                 if let current = bestWin?.remainingPercent {
                     if rem > current {

@@ -293,13 +293,13 @@ struct HistoryView: View {
                                     }
 
                                     ForEach(detectedResets, id: \.self) { resetDate in
-                                        RuleMark(x: .value("Reset", resetDate))
+                                        RuleMark(x: .value("Réinitialisation", resetDate))
                                             .foregroundStyle(Color.secondary.opacity(0.35))
                                             .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
                                             .annotation(position: .top, alignment: .leading) {
-                                                Text("Reset")
+                                                Text("Réinit.")
                                                     .font(.system(size: 9, weight: .semibold))
-                                                    .foregroundStyle(.tertiary)
+                                                    .foregroundStyle(.secondary)
                                             }
                                     }
 
@@ -353,8 +353,78 @@ struct HistoryView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
+
+                lossLedgerCard
             }
             .padding(20)
         }
+    }
+
+    // MARK: - Unused quota at the end of each cycle
+
+    private var lossLedgerCard: some View {
+        let now = Date()
+        let summaries = WasteLedger.summary(accounts: accountsWithSignal, now: now)
+        let autoLaunches = model.state.autopilotRuns.filter {
+            $0.succeeded && $0.launchedAt >= now.addingTimeInterval(-30 * 86_400)
+        }.count
+
+        return SurfaceCard(padding: 16) {
+            VStack(alignment: .leading, spacing: 10) {
+                SectionTitleRow(
+                    title: "Quota non utilisé en fin de cycle · 30 jours",
+                    trailing: autoLaunches > 0 ? "\(autoLaunches) lancement\(autoLaunches > 1 ? "s" : "") auto réussi\(autoLaunches > 1 ? "s" : "")" : nil
+                )
+                if summaries.isEmpty {
+                    Text("Aucun cycle terminé avec des relevés sur les 30 derniers jours.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(Array(summaries.enumerated()), id: \.element.id) { index, summary in
+                        if index > 0 { Divider().opacity(0.4) }
+                        lossRow(summary)
+                    }
+                    Text("Dernier relevé avant chaque réinitialisation (Hebdo ou Mensuel, sans compter Fable une seconde fois). Un cycle sans relevé dans les \(Int(WasteLedger.closingTolerance / 3600)) h qui précèdent sa fin est marqué « données insuffisantes » et reste hors de la moyenne.")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+    }
+
+    private func lossRow(_ summary: AccountLossSummary) -> some View {
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(summary.accountName)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .lineLimit(1)
+                if let avg = summary.averageUnusedPercent {
+                    Text("\(AIMFormat.percent(avg)) inutilisés en moyenne · \(summary.documentedCycles.count) cycle\(summary.documentedCycles.count > 1 ? "s" : "") documenté\(summary.documentedCycles.count > 1 ? "s" : "") sur \(summary.cycles.count)")
+                        .font(.system(size: 11))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text("Données insuffisantes · \(summary.cycles.count) cycle\(summary.cycles.count > 1 ? "s" : "") sans relevé de clôture")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .frame(minWidth: 220, alignment: .leading)
+
+            Spacer(minLength: 8)
+
+            HStack(spacing: 6) {
+                ForEach(summary.cycles.suffix(5)) { cycle in
+                    let text = cycle.unusedPercent.map { AIMFormat.percent($0) } ?? "?"
+                    let color: Color = cycle.unusedPercent.map { $0 >= 15 ? AIMPalette.warm : Color.secondary } ?? Color.secondary
+                    PillBadge(text: "\(AIMFormat.shortDate(cycle.cycleEnd)) · \(text)", color: color)
+                        .help(cycle.unusedPercent == nil
+                              ? "Données insuffisantes : aucun relevé dans les \(Int(WasteLedger.closingTolerance / 3600)) h avant la fin du cycle"
+                              : "\(cycle.windowLabel) : part restante au dernier relevé avant la réinitialisation")
+                }
+            }
+        }
+        .padding(.vertical, 2)
     }
 }

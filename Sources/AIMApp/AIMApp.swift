@@ -775,6 +775,7 @@ final class AIMAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationC
                         backing: .buffered,
                         defer: false
                     )
+                    win.isReleasedWhenClosed = false
                     win.appearance = NSAppearance(named: .darkAqua)
                     win.contentView = hosting
                     win.layoutIfNeeded()
@@ -787,6 +788,43 @@ final class AIMAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationC
                         }
                     }
                     win.close()
+                }
+                let selections: [(String, SidebarSelection)] = [
+                    ("overview", .tab(.overview)),
+                    ("anthropic", .provider(.anthropic)),
+                    ("history", .tab(.history))
+                ]
+                for (name, selection) in selections {
+                    for (schemeName, scheme, appearance) in [
+                        ("dark", ColorScheme.dark, NSAppearance.Name.darkAqua),
+                        ("light", ColorScheme.light, NSAppearance.Name.aqua)
+                    ] {
+                        demoModel.dashboardSelection = selection
+                        let view = DashboardView(model: demoModel).environment(\.colorScheme, scheme)
+                        let hosting = NSHostingView(rootView: view)
+                        let size = NSSize(width: 1280, height: 900)
+                        hosting.frame = NSRect(origin: .zero, size: size)
+                        let win = NSWindow(
+                            contentRect: NSRect(origin: NSPoint(x: -5000, y: -5000), size: size),
+                            styleMask: [.borderless],
+                            backing: .buffered,
+                            defer: false
+                        )
+                        win.isReleasedWhenClosed = false
+                        win.appearance = NSAppearance(named: appearance)
+                        win.contentView = hosting
+                        win.layoutIfNeeded()
+                        hosting.layoutSubtreeIfNeeded()
+                        try? await Task.sleep(nanoseconds: 300_000_000)
+                        if let rep = hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds) {
+                            hosting.cacheDisplay(in: hosting.bounds, to: rep)
+                            if let png = rep.representation(using: .png, properties: [:]) {
+                                let path = (outDir as NSString).appendingPathComponent("dashboard_\(name)_\(schemeName).png")
+                                try? png.write(to: URL(fileURLWithPath: path))
+                            }
+                        }
+                        win.close()
+                    }
                 }
                 NSApp.terminate(nil)
             }

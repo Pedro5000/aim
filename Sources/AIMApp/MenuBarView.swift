@@ -18,6 +18,7 @@ struct MenuBarLabelView: View {
 
     private var needleRemainingPercent: Double? {
         guard let acc = pinnedAccount else { return nil }
+        if acc.provider == .claudeProfile { return acc.currentWeekly?.remainingPercent }
         let win = acc.windows.first(where: { $0.kind == .weekly && $0.hasSignal })
             ?? acc.headline
             ?? acc.windows.first(where: \.hasSignal)
@@ -176,7 +177,7 @@ struct MenuBarPopoverView: View {
             if model.state.usingDemoData {
                 PillBadge(text: "Démo", color: AIMPalette.warm)
             } else {
-                Text(model.isRefreshing ? "Synchro…" : model.state.generatedAt.formatted(date: .omitted, time: .shortened))
+                Text(model.isRefreshing ? "Actualisation…" : model.state.generatedAt.formatted(date: .omitted, time: .shortened))
                     .font(.system(size: 10.5))
                     .monospacedDigit()
                     .foregroundStyle(.tertiary)
@@ -237,33 +238,36 @@ struct MenuBarPopoverView: View {
     private func quotasTabContent(tokens t: AIMSurfaceTokens) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 6.5) {
-                if let topOpp = model.state.opportunities.first, topOpp.urgency == .high {
+                if let top = UsageActionEngine.actions(in: model.state, now: Date()).first(where: { $0.risk.isUrgent }) {
+                    let color = AIMPalette.color(for: top.risk)
                     Button {
-                        withAnimation(.easeOut(duration: 0.15)) { selectedTab = .passive }
+                        openDashboard(selecting: .tab(.overview))
                     } label: {
                         HStack(spacing: 6) {
-                            Image(systemName: "bolt.fill")
-                                .font(.system(size: 9.5))
-                                .foregroundStyle(AIMPalette.warm)
-                            Text(topOpp.accountName)
+                            Image(systemName: "hourglass")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(color)
+                            Text("\(top.title) · \(top.resource)")
                                 .font(.system(size: 10.5, weight: .semibold))
                                 .foregroundStyle(.primary)
                                 .lineLimit(1)
-                            Text("· \(topOpp.headline)")
+                            Text("\(top.amount)\(top.deadline.map { " avant \(AIMFormat.shortDeadline($0, now: Date()))" } ?? "")")
                                 .font(.system(size: 10.5))
+                                .monospacedDigit()
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                             Spacer(minLength: 4)
                             Image(systemName: "chevron.right")
                                 .font(.system(size: 9, weight: .bold))
-                                .foregroundStyle(AIMPalette.warm.opacity(0.85))
+                                .foregroundStyle(color.opacity(0.85))
                         }
                         .padding(.horizontal, 9)
                         .padding(.vertical, 5.5)
-                        .background(RoundedRectangle(cornerRadius: 7.5, style: .continuous).fill(AIMPalette.warm.opacity(0.11)))
-                        .overlay(RoundedRectangle(cornerRadius: 7.5, style: .continuous).strokeBorder(AIMPalette.warm.opacity(0.24), lineWidth: 1))
+                        .background(RoundedRectangle(cornerRadius: 7.5, style: .continuous).fill(color.opacity(0.11)))
+                        .overlay(RoundedRectangle(cornerRadius: 7.5, style: .continuous).strokeBorder(color.opacity(0.24), lineWidth: 1))
                     }
                     .buttonStyle(.plain)
+                    .help("À utiliser en priorité : voir la liste dans la vue d'ensemble")
                 }
 
                 ForEach(model.state.activeSections) { section in
@@ -298,11 +302,8 @@ struct MenuBarPopoverView: View {
 
     private func syntheticQuotaRow(_ account: AccountReport, tokens t: AIMSurfaceTokens) -> some View {
         let primary = primaryWindow(for: account)
-        let tint: Color = {
-            if account.isExhausted { return AIMPalette.critical }
-            if let primary { return AIMPalette.color(for: primary.health) }
-            return AIMPalette.color(for: account.worstHealth)
-        }()
+        let risk = account.lossRisk(now: Date())
+        let tint = AIMPalette.color(for: risk)
         let hasBurnWarning = account.rolling?.exhaustionLabel != nil
         let subtitle = compactSubtitle(for: account, primary: primary)
         let isHovered = hoveredRowID == account.id
@@ -315,7 +316,8 @@ struct MenuBarPopoverView: View {
                 Circle()
                     .fill(tint)
                     .frame(width: 6, height: 6)
-                    .shadow(color: tint.opacity(0.55), radius: 2.5)
+                    .shadow(color: tint.opacity(risk.isInactive ? 0 : 0.55), radius: 2.5)
+                    .help(risk.label)
 
                 VStack(alignment: .leading, spacing: 0.5) {
                     HStack(spacing: 4) {
@@ -341,13 +343,11 @@ struct MenuBarPopoverView: View {
             .frame(width: 158, alignment: .leading)
 
             // 2. Vertically aligned precision gauge
-            if let used = primary?.usedPercent {
+            if let remaining = primary?.remainingPercent {
                 PrecisionQuotaBar(
-                    usedFraction: used / 100.0,
-                    elapsedFraction: (primary?.isExpired == true || primary?.kind == .trial)
-                        ? nil
-                        : primary?.elapsedPercent.map { $0 / 100.0 },
-                    tint: tint,
+                    remainingFraction: remaining / 100.0,
+                    expectedRemainingFraction: primary?.expectedRemainingPercent.map { $0 / 100.0 },
+                    tint: tint.opacity(risk.isInactive ? 0.55 : 1),
                     barHeight: 4.5
                 )
             } else {
@@ -380,9 +380,7 @@ struct MenuBarPopoverView: View {
                             .font(.system(size: primary?.isExhausted == true ? 10.5 : 11.5, weight: .bold, design: .rounded))
                             .monospacedDigit()
                             .foregroundStyle(
-                                (primary?.isExhausted == true || primary?.health == .critical)
-                                    ? AIMPalette.critical
-                                    : (primary?.isUnderUsed == true ? AIMPalette.surplus : Color.primary)
+                                risk.isInactive ? Color.secondary : (risk == .imminent ? AIMPalette.critical : Color.primary)
                             )
                     } else if let bal = primary?.balanceText {
                         Text(bal)
@@ -477,11 +475,7 @@ struct MenuBarPopoverView: View {
     }
 
     private func primaryWindow(for account: AccountReport) -> WindowMetrics? {
-        if account.provider == .claudeProfile {
-            return account.windows.first(where: { $0.kind == .weekly && $0.hasSignal })
-                ?? account.windows.first(where: { $0.kind != .monthly && $0.kind != .trial && !$0.isBlockedByParent && $0.hasSignal })
-                ?? account.headline
-        }
+        if account.provider == .claudeProfile { return account.currentWeekly }
         return account.windows.first(where: { $0.kind == .weekly && $0.hasSignal })
             ?? account.windows.first(where: { $0.kind == .monthly && $0.hasSignal })
             ?? account.headline
@@ -500,7 +494,11 @@ struct MenuBarPopoverView: View {
 
     private func compactSubtitle(for account: AccountReport, primary: WindowMetrics?) -> String? {
         var parts: [String] = []
-        // Put burn-rate ETA first so urgent saturation forecasts never get truncated
+        if account.isClaudeWeeklyUnknown {
+            parts.append("Hebdo inconnu")
+        } else if account.source == AIMSource.localClaude, let capturedAt = account.capturedAt {
+            parts.append("Cache \(AIMFormat.relativeAge(from: capturedAt, now: Date()))")
+        }
         if let burn = account.rolling?.exhaustionLabel {
             parts.append("🔥 \(burn)")
         }
@@ -521,10 +519,10 @@ struct MenuBarPopoverView: View {
         }
 
         if parts.isEmpty, account.isUnderUsed, let surplus = account.surplusPercent, surplus >= 15 {
-            parts.append("+\(Int(surplus.rounded())) % marge")
+            parts.append("+\(Int(surplus.rounded())) % d'avance")
         }
 
-        if account.isStale, let capturedAt = account.capturedAt {
+        if account.isStale, account.source != AIMSource.localClaude, let capturedAt = account.capturedAt {
             parts.append(AIMFormat.relativeAge(from: capturedAt, now: Date()))
         }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")

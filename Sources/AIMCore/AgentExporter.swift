@@ -168,6 +168,9 @@ public struct AgentQuotaExport: Codable, Sendable {
         public var display_name: String
         public var provider: String
         public var plan: String?
+        public var source: String?
+        public var captured_at: Date?
+        public var is_stale: Bool?
         public var health: String
         public var is_under_used: Bool
         public var surplus_percent: Double?
@@ -314,6 +317,9 @@ public enum AgentSnapshotExporter {
                 display_name: acc.displayName,
                 provider: acc.provider.rawValue,
                 plan: acc.planLabel,
+                source: acc.source,
+                captured_at: acc.capturedAt,
+                is_stale: acc.isStale,
                 health: acc.worstHealth.rawValue,
                 is_under_used: acc.isUnderUsed,
                 surplus_percent: acc.surplusPercent.map(round2),

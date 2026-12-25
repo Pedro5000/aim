@@ -223,50 +223,30 @@ public final class QuotaCoordinator: Sendable {
         var allSnaps: [AccountSnapshot] = []
         var allBillings: [CachedPlatformBilling] = []
         var allDiags: [CollectorDiagnostic] = []
-        var coveredProfileIDs = Set<String>()
+        let start = Date()
+        var webSnapshots: [AccountSnapshot] = []
 
         if profiles.count > 1 {
-            let start = Date()
             let args = ["usage", "--provider", "claude", "--source", "web", "--all-accounts", "--json-only", "--web-timeout", "10"]
             let result = await runner.run(executable: "codexbar", arguments: args, timeout: 22, currentDirectory: home)
-            let ms = elapsedMs(since: start)
             if result.launchError == nil, !result.timedOut {
                 let parsed = CodexBarParser.parseClaudeAllAccounts(data: Data(result.stdout.utf8), profiles: profiles, home: home, now: now)
                 allBillings.append(contentsOf: parsed.billings)
-                for snap in parsed.snapshots {
-                    coveredProfileIDs.insert(snap.accountID)
-                    allSnaps.append(snap)
-                    if let profile = profiles.first(where: { $0.id == snap.accountID }) {
-                        let windowsDesc = snap.windows.prefix(2).compactMap { w -> String? in
-                            w.remainingPercent.map { "\(w.label) \(AIMFormat.percent($0)) restant" }
-                        }.joined(separator: " · ")
-                        allDiags.append(CollectorDiagnostic(
-                            id: profile.id,
-                            name: "Claude · \(profile.displayName)",
-                            status: .ok,
-                            snapshotCount: 1,
-                            durationMs: ms,
-                            message: windowsDesc.isEmpty ? "Quota web lu." : windowsDesc,
-                            checkedAt: now
-                        ))
-                    }
-                }
+                webSnapshots = parsed.snapshots
             }
         }
 
-        let remaining = profiles.filter { !coveredProfileIDs.contains($0.id) }
-        if !remaining.isEmpty {
-            await withTaskGroup(of: ([AccountSnapshot], [CachedPlatformBilling], [CollectorDiagnostic]).self) { group in
-                for profile in remaining {
-                    group.addTask {
-                        await self.collectAnthropicProfile(profile, allProfiles: profiles, home: home, now: now)
-                    }
+        await withTaskGroup(of: ([AccountSnapshot], [CachedPlatformBilling], CollectorDiagnostic).self) { group in
+            for profile in profiles {
+                let web = webSnapshots.first { $0.accountID == profile.id }
+                group.addTask {
+                    await self.collectAnthropicProfile(profile, web: web, allProfiles: profiles, home: home, start: start, now: now)
                 }
-                for await (snaps, billings, diags) in group {
-                    allSnaps.append(contentsOf: snaps)
-                    allBillings.append(contentsOf: billings)
-                    allDiags.append(contentsOf: diags)
-                }
+            }
+            for await (snaps, billings, diagnostic) in group {
+                allSnaps.append(contentsOf: snaps)
+                allBillings.append(contentsOf: billings)
+                allDiags.append(diagnostic)
             }
         }
 
@@ -275,44 +255,93 @@ public final class QuotaCoordinator: Sendable {
 
     private func collectAnthropicProfile(
         _ profile: AnthropicProfileConfig,
+        web: AccountSnapshot?,
         allProfiles: [AnthropicProfileConfig],
         home: String,
+        start: Date,
         now: Date
-    ) async -> ([AccountSnapshot], [CachedPlatformBilling], [CollectorDiagnostic]) {
-        let start = Date()
-        var diagnostics: [CollectorDiagnostic] = []
+    ) async -> ([AccountSnapshot], [CachedPlatformBilling], CollectorDiagnostic) {
+        var profileSnapshot = web
         var billings: [CachedPlatformBilling] = []
-        let expandedDir = (profile.configDir as NSString).expandingTildeInPath
-        let env: [String: String] = profile.configDir == "~/.claude" ? [:] : ["CLAUDE_CONFIG_DIR": expandedDir]
+        var webExpired = false
+        var status = DiagnosticStatus.empty
+        var message = "Quota hebdomadaire indisponible."
 
-        let source = profile.codexBarSource
-        let args = ["usage", "--provider", "claude", "--source", source, "--json-only", "--web-timeout", "6"]
-        let result = await runner.run(executable: "codexbar", arguments: args, timeout: 18, currentDirectory: home, environment: env)
-        let ms = elapsedMs(since: start)
-
-        var profileSnapshot: AccountSnapshot?
-        if result.launchError != nil {
-            diagnostics.append(CollectorDiagnostic(id: profile.id, name: "Claude · \(profile.displayName)", status: .unavailable, snapshotCount: 0, durationMs: ms, message: "CodexBar non installé.", checkedAt: now))
-        } else if result.timedOut {
-            diagnostics.append(CollectorDiagnostic(id: profile.id, name: "Claude · \(profile.displayName)", status: .error, snapshotCount: 0, durationMs: ms, message: "Délai dépassé sur CodexBar (\(source)).", checkedAt: now))
-        } else if let parsed = CodexBarParser.parseClaudeProfile(
-            data: Data(result.stdout.utf8),
-            profile: profile,
-            sourceTag: source == "web" ? AIMSource.codexbarWeb : AIMSource.codexbarCLI,
-            home: home,
-            now: now
-        ) {
-            profileSnapshot = parsed
-            if source == "web" {
-                billings.append(contentsOf: CodexBarParser.parseClaudeWebDuetBillings(data: Data(result.stdout.utf8), profiles: allProfiles, now: now))
-            }
-            let windowsDesc = parsed.windows.prefix(2).compactMap { w -> String? in
-                w.remainingPercent.map { "\(w.label) \(AIMFormat.percent($0)) restant" }
-            }.joined(separator: " · ")
-            diagnostics.append(CollectorDiagnostic(id: profile.id, name: "Claude · \(profile.displayName)", status: .ok, snapshotCount: 1, durationMs: ms, message: windowsDesc.isEmpty ? "Quota lu." : windowsDesc, checkedAt: now))
-        } else {
-            diagnostics.append(CollectorDiagnostic(id: profile.id, name: "Claude · \(profile.displayName)", status: .empty, snapshotCount: 0, durationMs: ms, message: "Pas de réponse exploitable (\(source)).", checkedAt: now))
+        func hasWeekly(_ snapshot: AccountSnapshot?) -> Bool {
+            snapshot?.windows.contains {
+                $0.kind == .weekly && $0.remainingPercent != nil && ($0.resetsAt ?? .distantFuture) > now
+            } == true
         }
+
+        let sources = web == nil && profile.codexBarSource == "web" ? ["web", "cli"] : ["cli"]
+        for source in sources {
+            if hasWeekly(profileSnapshot) { break }
+            var env = profile.claudeEnvironment(home: home)
+            if source == "cli" {
+                // Saved web accounts override --source cli. An unused config path selects CodexBar defaults.
+                env["CODEXBAR_CONFIG"] = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("aim-\(UUID().uuidString).json").path
+            }
+            let args = ["usage", "--provider", "claude", "--source", source, "--json-only", "--web-timeout", "6"]
+            let result = await runner.run(
+                executable: "codexbar", arguments: args, timeout: source == "cli" ? 30 : 18,
+                currentDirectory: home, environment: env
+            )
+            if result.launchError != nil {
+                status = .unavailable
+                message = "CodexBar non installé."
+                break
+            }
+            if result.timedOut {
+                status = .error
+                message = "Délai dépassé sur CodexBar (\(source))."
+                continue
+            }
+
+            let data = Data(result.stdout.utf8)
+            guard let parsed = CodexBarParser.parseClaudeProfile(
+                data: data, profile: profile, sourceTag: source == "web" ? AIMSource.codexbarWeb : AIMSource.codexbarCLI,
+                home: home, now: now
+            ) else {
+                if source == "web" {
+                    let response = JSON.parse(data)
+                    let error = (response?.array?.first ?? response)?["error"]?["message"]?.string
+                    webExpired = error?.localizedCaseInsensitiveContains("sign in to claude.ai") == true
+                }
+                continue
+            }
+
+            if source == "web" {
+                billings = CodexBarParser.parseClaudeWebDuetBillings(data: data, profiles: allProfiles, now: now)
+                profileSnapshot = parsed
+            } else if var partial = profileSnapshot, hasWeekly(parsed) {
+                partial.windows.removeAll { $0.kind == .weekly || $0.kind == .scopedWeekly }
+                profileSnapshot = SnapshotMerge.merge([parsed, partial]).first
+            } else if profileSnapshot == nil {
+                profileSnapshot = parsed
+            }
+        }
+
+        if let snapshot = profileSnapshot, hasWeekly(snapshot) {
+            status = .ok
+            let source = snapshot.source == AIMSource.codexbarCLI ? "Claude Code" : "Web"
+            let quotas = snapshot.windows.filter { $0.kind == .weekly || $0.kind == .scopedWeekly }
+            message = ([source] + quotas.prefix(2).compactMap { window in
+                window.remainingPercent.map { "\(window.label) \(AIMFormat.percent($0)) restant" }
+            }).joined(separator: " · ")
+        }
+        if webExpired {
+            message += status == .ok
+                ? " · Session web expirée. Reconnecte ce compte dans CodexBar pour actualiser Duet."
+                : " Session web expirée. Reconnecte ce compte dans CodexBar."
+        }
+        let diagnostic = CollectorDiagnostic(
+            id: profile.id, name: "Claude · \(profile.displayName)", status: status,
+            snapshotCount: profileSnapshot == nil ? 0 : 1, durationMs: elapsedMs(since: start),
+            message: message, checkedAt: now
+        )
+
+        if let web, hasWeekly(web) { return ([web], [], diagnostic) }
 
         // Optional shell probes attached to the profile's API budget or Duet trial
         if let apiProbe = profile.apiBudget.probeCommand?.trimmingCharacters(in: .whitespacesAndNewlines), !apiProbe.isEmpty {
@@ -345,7 +374,7 @@ public final class QuotaCoordinator: Sendable {
             }
         }
 
-        return (profileSnapshot.map { [$0] } ?? [], billings, diagnostics)
+        return (profileSnapshot.map { [$0] } ?? [], billings, diagnostic)
     }
 
     /// Reads the currently active Claude Console org (`platform.claude.com/spending/billing`) via CodexBar

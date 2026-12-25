@@ -98,6 +98,10 @@ public struct SurplusEngine: Sendable {
                 copy.summaryLine = "Inutilisable tant que \(parentWeekly.label) est épuisé"
                 return copy
             }
+            if win.isExhausted && !win.isExpired {
+                copy.summaryLine = "Il reste \(AIMFormat.percent(parentRemaining)) hors \(win.label)"
+                return copy
+            }
             if let scopedRem = copy.remainingPercent, parentRemaining < scopedRem {
                 if let rawSurplus = copy.surplusPercent {
                     let capped = min(rawSurplus, parentRemaining)
@@ -106,7 +110,8 @@ public struct SurplusEngine: Sendable {
                     copy.isUnderUsed = !copy.isExpired && elapsed >= minimumElapsedPercent && capped >= minimumSurplusPercent
                     copy.health = QuotaHealth.evaluate(usedPercent: copy.usedPercent, elapsedPercent: copy.elapsedPercent, underUsed: copy.isUnderUsed, hasSignal: copy.hasSignal)
                 }
-                let capNote = "plafonné à \(AIMFormat.percent(parentRemaining)) par \(parentWeekly.label)"
+                // The two percentages may not share the same base, so the parent is shown as a limit rather than a converted figure.
+                let capNote = "limité par \(parentWeekly.label) (\(AIMFormat.percent(parentRemaining)) restants)"
                 if let existing = copy.summaryLine, !existing.isEmpty {
                     copy.summaryLine = "\(existing) · \(capNote)"
                 } else {
@@ -475,6 +480,7 @@ public enum AutopilotEngine {
 
         var triggered: [TriggeredWindow] = []
         for report in reports where report.hasSignal {
+            if report.provider == .claudeProfile && (report.source == AIMSource.localClaude || report.isClaudeWeeklyUnknown) { continue }
             // Only accounts that can actually launch an interactive CLI session in a terminal tab.
             if report.provider == .xaiAPI || report.provider == .openaiAPI || report.provider == .anthropicAPI { continue }
             guard let cli = report.launchCLI, LaunchSafety.isSafeExecutable(cli), cli != "zsh" else { continue }

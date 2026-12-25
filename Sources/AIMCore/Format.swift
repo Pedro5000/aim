@@ -65,6 +65,44 @@ public enum AIMFormat {
         return f.string(from: date)
     }
 
+    /// Local wall-clock deadline: "aujourd'hui à 6 h", "demain à 14 h 30", "vendredi à 16 h", "le 3 janv. à 9 h".
+    public static func deadline(_ date: Date, now: Date, calendar: Calendar = .current) -> String {
+        let parts = calendar.dateComponents([.hour, .minute], from: date)
+        let hour = parts.hour ?? 0
+        let minute = parts.minute ?? 0
+        let time = minute == 0 ? "\(hour) h" : String(format: "%d h %02d", hour, minute)
+        let days = calendar.dateComponents(
+            [.day],
+            from: calendar.startOfDay(for: now),
+            to: calendar.startOfDay(for: date)
+        ).day ?? 0
+
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "fr_FR")
+        f.calendar = calendar
+        f.timeZone = calendar.timeZone
+        switch days {
+        case 0: return "aujourd'hui à \(time)"
+        case 1: return "demain à \(time)"
+        case -1: return "hier à \(time)"
+        case 2...6:
+            f.dateFormat = "EEEE"
+            return "\(f.string(from: date)) à \(time)"
+        default:
+            let sameYear = calendar.component(.year, from: date) == calendar.component(.year, from: now)
+            f.dateFormat = sameYear ? "d MMM" : "d MMM yyyy"
+            return "le \(f.string(from: date)) à \(time)"
+        }
+    }
+
+    /// Compact form for badges: "6 h", "demain 6 h", "vendredi 16 h 30", "31 déc. 9 h".
+    public static func shortDeadline(_ date: Date, now: Date, calendar: Calendar = .current) -> String {
+        let full = deadline(date, now: now, calendar: calendar)
+        if full.hasPrefix("aujourd'hui à ") { return String(full.dropFirst("aujourd'hui à ".count)) }
+        let trimmed = full.hasPrefix("le ") ? String(full.dropFirst(3)) : full
+        return trimmed.replacingOccurrences(of: " à ", with: " ")
+    }
+
     public static func validityCountdown(to date: Date, now: Date) -> String {
         let seconds = date.timeIntervalSince(now)
         if seconds <= 0 { return "Expiré" }
@@ -112,7 +150,7 @@ public enum AIMFormat {
         let u = Int(used.rounded())
         let e = Int(elapsed.rounded())
         let diff = elapsed - used
-        if used >= 95 {
+        if used >= 99.5 {
             return "Quota atteint (\(u) % utilisé à \(e) % de la période)"
         }
         if diff >= 15 && elapsed >= 20 {
@@ -124,7 +162,7 @@ public enum AIMFormat {
         if used > elapsed + 8 {
             return "\(u) % utilisé à \(e) % de la période · rythme élevé"
         }
-        return "\(u) % utilisé à \(e) % de la période · dans le rythme"
+        return "\(u) % utilisés · \(e) % du cycle écoulé"
     }
 
     public static func sourceDisplayName(_ source: String) -> String {
@@ -137,6 +175,7 @@ public enum AIMFormat {
         case AIMSource.codexbarPlatform: return "Console Anthropic"
         case AIMSource.codexbarGoogleDev: return "Google Cloud Console"
         case AIMSource.localCodex: return "Session Codex locale"
+        case AIMSource.localClaude: return "Cache Claude Code"
         case AIMSource.anthropicAPI: return "API Anthropic"
         case AIMSource.openaiAPI: return "API OpenAI"
         case AIMSource.xaiAPI: return "API xAI"
