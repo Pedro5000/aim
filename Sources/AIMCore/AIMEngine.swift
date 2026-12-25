@@ -800,6 +800,37 @@ public actor AIMEngine {
                 launchEnvOverrides: profile.claudeEnvironment(home: home)
             ))
         }
+
+        // Replace the default manual Gemini 100 $/mo budget with the live Google Cloud Developer
+        // credits readout when available so the two never double-count the same Ultra/Cloud grant.
+        if let gdev = platformCache["google-cloud"], let promo = gdev.promotionalCredit {
+            let start = promo.dateGranted ?? ResetCalendar.startOfMonth(containing: now)
+            let expiry = promo.expiresAt ?? ResetCalendar.startOfNextMonth(after: now)
+            let duration = max(24 * 3600, expiry.timeIntervalSince(start))
+            let win = QuotaMath.normalize(QuotaWindow(
+                kind: .monthly,
+                label: promo.name,
+                usedAmount: promo.spentUSD,
+                limitAmount: promo.grantedUSD,
+                unit: "USD",
+                resetsAt: expiry,
+                validUntil: expiry,
+                windowSeconds: duration,
+                balance: promo.remainingUSD,
+                detail: "Dépensé \(AIMFormat.amount(promo.spentUSD, unit: "USD")) · Google Developer"
+            ))
+            out.append(AccountSnapshot(
+                accountID: ProviderKind.geminiAPI.accountID,
+                provider: .geminiAPI,
+                displayName: "Google Cloud · API Gemini",
+                capturedAt: gdev.capturedAt,
+                source: gdev.source,
+                windows: [win],
+                accountEmail: settings.showIdentity ? gdev.accountEmail : nil,
+                note: "Crédits Google Developer Program / AI Ultra lus en direct (utilisables via Google AI Studio & Vertex AI).",
+                launchCLI: "gemini"
+            ))
+        }
         return out
     }
 
@@ -941,8 +972,60 @@ public actor AIMEngine {
             ))
         }
 
-        // 2. Gemini API (Google AI Studio · 100 $/mois)
-        do {
+        // 2 & 3. Google Cloud Developer Credits (live) or manual Gemini API 100 $/mo fallback.
+        // When `googledeveloper` returns live Cloud/Ultra credits, attach the local Gemini API keys
+        // directly to it instead of showing a second manual 100 $/mo pool for the same grant.
+        let liveGoogleCloud = platformCache["google-cloud"]
+        let googleTargetOrgID = liveGoogleCloud?.promotionalCredit != nil
+            ? "google-cloud"
+            : ProviderKind.geminiAPI.accountID
+
+        var geminiPromoKeys: [APIKeyRecord] = settings.manualAPIKeys.filter {
+            $0.orgID == googleTargetOrgID
+                || (googleTargetOrgID == "google-cloud" && $0.orgID == ProviderKind.geminiAPI.accountID)
+        }
+        var seenGeminiKeys = Set(geminiPromoKeys.map { $0.keyHint.lowercased() })
+        for cand in updatedLocals where cand.providerFamily == "gemini"
+            && (cand.assignedOrgID == nil
+                || cand.assignedOrgID == googleTargetOrgID
+                || cand.assignedOrgID == ProviderKind.geminiAPI.accountID) {
+            if seenGeminiKeys.insert(cand.keyHint.lowercased()).inserted {
+                geminiPromoKeys.append(APIKeyRecord(
+                    id: "local:\(cand.id)",
+                    orgID: googleTargetOrgID,
+                    name: cand.suggestedKeyName,
+                    keyHint: cand.keyHint,
+                    linkedAccount: googleTargetOrgID == "google-cloud" ? "Google Cloud / AI Studio" : "Google AI Studio",
+                    scope: GeminiAPIParser.tierLabel(settings.geminiAPITier),
+                    status: "active",
+                    createdAt: cand.modifiedAt,
+                    localEnvFile: cand.filePath,
+                    localEnvVar: cand.envVar,
+                    source: "local-env"
+                ))
+            }
+        }
+
+        if let gdev = liveGoogleCloud, gdev.promotionalCredit != nil {
+            pools.append(APICreditPoolReport(
+                orgID: "google-cloud",
+                profileID: ProviderKind.geminiAPI.accountID,
+                providerFamily: "gemini",
+                displayName: "Google Cloud Credits",
+                organizationName: gdev.organizationName,
+                accountEmail: settings.showIdentity ? gdev.accountEmail : nil,
+                promotionalCredit: gdev.promotionalCredit,
+                purchasedCredit: gdev.purchasedCredit,
+                totalBalanceUSD: gdev.totalBalanceUSD,
+                monthlySpendUSD: gdev.monthlySpendUSD,
+                syncedAt: gdev.capturedAt,
+                isLive: true,
+                sourceLabel: AIMFormat.sourceDisplayName(gdev.source),
+                hasAdminKey: false,
+                keys: geminiPromoKeys,
+                consoleURL: "https://me.developers.google.com/benefits"
+            ))
+        } else {
             let cfg = settings.geminiAPI
             let cap = cfg.monthlyLimit ?? 100.0
             let rem = cfg.mode == .balance ? (cfg.manualBalance ?? cap) : max(0, cap - (cfg.manualSpend ?? 0))
@@ -958,25 +1041,6 @@ public actor AIMEngine {
                 appliesTo: "Google AI Studio · Gemini API",
                 isEstimated: cfg.validUntil == nil
             )
-            var geminiKeys: [APIKeyRecord] = settings.manualAPIKeys.filter { $0.orgID == ProviderKind.geminiAPI.accountID }
-            var seen = Set(geminiKeys.map { $0.keyHint.lowercased() })
-            for cand in updatedLocals where cand.providerFamily == "gemini" && (cand.assignedOrgID == nil || cand.assignedOrgID == ProviderKind.geminiAPI.accountID) {
-                if seen.insert(cand.keyHint.lowercased()).inserted {
-                    geminiKeys.append(APIKeyRecord(
-                        id: "local:\(cand.id)",
-                        orgID: ProviderKind.geminiAPI.accountID,
-                        name: cand.suggestedKeyName,
-                        keyHint: cand.keyHint,
-                        linkedAccount: "Google AI Studio",
-                        scope: GeminiAPIParser.tierLabel(settings.geminiAPITier),
-                        status: "active",
-                        createdAt: cand.modifiedAt,
-                        localEnvFile: cand.filePath,
-                        localEnvVar: cand.envVar,
-                        source: "local-env"
-                    ))
-                }
-            }
             pools.append(APICreditPoolReport(
                 orgID: ProviderKind.geminiAPI.accountID,
                 providerFamily: "gemini",
@@ -991,29 +1055,8 @@ public actor AIMEngine {
                 isLive: resolvedSecrets.gemini != nil,
                 sourceLabel: resolvedSecrets.gemini != nil ? "Clé vérifiée + suivi" : "Suivi manuel",
                 hasAdminKey: false,
-                keys: geminiKeys,
+                keys: geminiPromoKeys,
                 consoleURL: "https://aistudio.google.com/apikey"
-            ))
-        }
-
-        // 3. Google Cloud Developer Credits (live via `codexbar --provider googledeveloper`)
-        if let gdev = platformCache["google-cloud"] {
-            pools.append(APICreditPoolReport(
-                orgID: "google-cloud",
-                providerFamily: "gemini",
-                displayName: "Google Cloud Credits",
-                organizationName: gdev.organizationName,
-                accountEmail: settings.showIdentity ? gdev.accountEmail : nil,
-                promotionalCredit: gdev.promotionalCredit,
-                purchasedCredit: gdev.purchasedCredit,
-                totalBalanceUSD: gdev.totalBalanceUSD,
-                monthlySpendUSD: gdev.monthlySpendUSD,
-                syncedAt: gdev.capturedAt,
-                isLive: true,
-                sourceLabel: AIMFormat.sourceDisplayName(gdev.source),
-                hasAdminKey: false,
-                keys: settings.manualAPIKeys.filter { $0.orgID == "google-cloud" },
-                consoleURL: "https://me.developers.google.com/benefits"
             ))
         }
 

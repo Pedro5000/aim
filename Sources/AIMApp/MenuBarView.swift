@@ -486,7 +486,7 @@ struct MenuBarPopoverView: View {
         switch account.provider {
         case .antigravityGemini: return "Antigravity · Gemini"
         case .antigravityClaude: return "Antigravity · Claude"
-        case .geminiAPI: return "API Gemini · 100 $"
+        case .geminiAPI: return account.source == AIMSource.codexbarGoogleDev ? "Google Cloud · API" : "API Gemini · 100 $"
         case .grok: return "Grok Build"
         default: return account.displayName
         }

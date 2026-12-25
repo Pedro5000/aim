@@ -89,12 +89,14 @@ cat > "$APP/Contents/Info.plist" <<'EOF'
 EOF
 
 SIGN_ID=""
-if security find-identity -v -p codesigning 2>/dev/null | grep -q "AIM Dev"; then
-  SIGN_ID="AIM Dev"
+SIGN_LABEL=""
+if LINE="$(security find-identity -p codesigning 2>/dev/null | grep '"AIM Dev"' | head -n 1)" && [[ -n "$LINE" ]]; then
+  SIGN_ID="$(echo "$LINE" | awk '{print $2}')"
+  SIGN_LABEL="AIM Dev"
 fi
 
 if [[ -n "$SIGN_ID" ]]; then
-  echo "Signature avec l'identité stable « $SIGN_ID »…"
+  echo "Signature avec l'identité stable « $SIGN_LABEL » ($SIGN_ID)…"
   codesign --force --deep --sign "$SIGN_ID" "$APP"
 else
   echo "Signature ad-hoc…"

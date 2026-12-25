@@ -109,7 +109,17 @@ final class APIAndSecretTests: XCTestCase {
         XCTAssertNil(SecretAccount.xai.anthropicSuffix)
 
         let accounts = SecretAccount.all(profiles: DemoData.sampleProfiles).map(\.rawValue)
-        XCTAssertEqual(accounts, ["anthropic", "anthropic-work", "anthropic-client", "openai", "openai-admin", "xai", "xai-management", "gemini", "elevenlabs", "mammouth"])
+        XCTAssertEqual(accounts, [
+            "anthropic", "claude-console-cookie",
+            "anthropic-work", "claude-console-cookie-work",
+            "anthropic-client", "claude-console-cookie-client",
+            "openai", "openai-admin", "xai", "xai-management", "gemini", "elevenlabs", "mammouth"
+        ])
+
+        XCTAssertEqual(SecretAccount.anthropicConsoleCookie(profileID: "claude").rawValue, "claude-console-cookie")
+        XCTAssertEqual(SecretAccount.anthropicConsoleCookie(profileID: "claude-enp").rawValue, "claude-console-cookie-enp")
+        XCTAssertEqual(SecretAccount.anthropicConsoleCookie(profileID: "claude-enp").environmentNames, ["ANTHROPIC_CONSOLE_COOKIE_ENP"])
+        XCTAssertNil(SecretAccount.anthropicConsoleCookie(profileID: "claude-enp").anthropicSuffix)
     }
 
     func testPerProfileAdminKeysResolveFromKeychainAndEnvironment() {
