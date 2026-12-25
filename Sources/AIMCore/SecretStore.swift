@@ -29,6 +29,11 @@ public struct SecretAccount: Hashable, Sendable, Identifiable {
         return suffix.isEmpty ? .anthropic : SecretAccount(rawValue: "anthropic-\(suffix)")
     }
 
+    public static func anthropicConsoleCookie(profileID: String) -> SecretAccount {
+        let suffix = profileSuffix(profileID)
+        return suffix.isEmpty ? SecretAccount(rawValue: "claude-console-cookie") : SecretAccount(rawValue: "claude-console-cookie-\(suffix)")
+    }
+
     public static func openaiAPI(orgID: String) -> SecretAccount {
         let suffix = openaiOrgSuffix(orgID)
         if suffix.isEmpty { return .openai }
@@ -52,6 +57,8 @@ public struct SecretAccount: Hashable, Sendable, Identifiable {
         for profile in profiles {
             let account = anthropicAdmin(profileID: profile.id)
             if !out.contains(account) { out.append(account) }
+            let cookie = anthropicConsoleCookie(profileID: profile.id)
+            if !out.contains(cookie) { out.append(cookie) }
         }
         out.append(contentsOf: [.openai, .openaiAdmin])
         for org in openaiOrgs {
@@ -87,6 +94,15 @@ public struct SecretAccount: Hashable, Sendable, Identifiable {
         return nil
     }
 
+    /// Suffix of an Anthropic Console cookie slot ("" for `claude-console-cookie`), nil for other slots.
+    public var anthropicConsoleCookieSuffix: String? {
+        if rawValue == "claude-console-cookie" { return "" }
+        if rawValue.hasPrefix("claude-console-cookie-") {
+            return String(rawValue.dropFirst("claude-console-cookie-".count))
+        }
+        return nil
+    }
+
     /// Suffix of an OpenAI Admin slot ("" for `openai-admin`), nil for other slots.
     public var openaiAdminSuffix: String? {
         if rawValue == "openai-admin" { return "" }
@@ -104,6 +120,7 @@ public struct SecretAccount: Hashable, Sendable, Identifiable {
     }
 
     public var isAnthropicAdmin: Bool { anthropicSuffix != nil }
+    public var isAnthropicConsoleCookie: Bool { anthropicConsoleCookieSuffix != nil }
     public var isOpenAIAdmin: Bool { openaiAdminSuffix != nil }
     public var isOpenAIKey: Bool { openaiKeySuffix != nil }
 
@@ -112,6 +129,11 @@ public struct SecretAccount: Hashable, Sendable, Identifiable {
             if suffix.isEmpty { return ["ANTHROPIC_ADMIN_KEY", "ANTHROPIC_API_KEY"] }
             let envSuffix = suffix.uppercased().map { $0.isLetter || $0.isNumber ? String($0) : "_" }.joined()
             return ["ANTHROPIC_ADMIN_KEY_\(envSuffix)"]
+        }
+        if let suffix = anthropicConsoleCookieSuffix {
+            if suffix.isEmpty { return ["ANTHROPIC_CONSOLE_COOKIE"] }
+            let envSuffix = suffix.uppercased().map { $0.isLetter || $0.isNumber ? String($0) : "_" }.joined()
+            return ["ANTHROPIC_CONSOLE_COOKIE_\(envSuffix)"]
         }
         if let suffix = openaiAdminSuffix {
             if suffix.isEmpty { return ["OPENAI_ADMIN_KEY"] }
@@ -135,6 +157,7 @@ public struct SecretAccount: Hashable, Sendable, Identifiable {
 
     public var primaryEnvironmentName: String {
         if isAnthropicAdmin { return "ANTHROPIC_API_KEY" }
+        if isAnthropicConsoleCookie { return "ANTHROPIC_CONSOLE_COOKIE" }
         if isOpenAIAdmin { return "OPENAI_ADMIN_KEY" }
         if isOpenAIKey { return "OPENAI_API_KEY" }
         switch rawValue {
@@ -150,6 +173,9 @@ public struct SecretAccount: Hashable, Sendable, Identifiable {
     public var title: String {
         if let suffix = anthropicSuffix {
             return suffix.isEmpty ? "Clé Admin Anthropic (claude)" : "Clé Admin Anthropic (claude-\(suffix))"
+        }
+        if let suffix = anthropicConsoleCookieSuffix {
+            return suffix.isEmpty ? "Cookie Console Anthropic (claude)" : "Cookie Console Anthropic (claude-\(suffix))"
         }
         if let suffix = openaiAdminSuffix {
             return suffix.isEmpty ? "Clé Admin OpenAI" : "Clé Admin OpenAI (openai-\(suffix))"
@@ -171,6 +197,8 @@ public struct SecretAccount: Hashable, Sendable, Identifiable {
 public struct ResolvedSecrets: Equatable, Sendable {
     /// Anthropic Admin keys keyed by slot (`anthropic`, `anthropic-work`, …).
     public var anthropicAdmin: [String: String]
+    /// Anthropic Console session cookies keyed by slot (`claude-console-cookie`, `claude-console-cookie-enp`, …).
+    public var anthropicConsoleCookies: [String: String]
     /// OpenAI API keys keyed by slot (`openai`, `openai-openclaw`, …).
     public var openaiKeys: [String: String]
     /// OpenAI Admin keys keyed by slot (`openai-admin`, `openai-admin-openclaw`, …).
@@ -184,6 +212,7 @@ public struct ResolvedSecrets: Equatable, Sendable {
     public init(
         anthropic: String? = nil,
         anthropicAdmin: [String: String] = [:],
+        anthropicConsoleCookies: [String: String] = [:],
         openai: String? = nil,
         openaiAdmin: String? = nil,
         openaiKeys: [String: String] = [:],
@@ -197,6 +226,7 @@ public struct ResolvedSecrets: Equatable, Sendable {
         var admin = anthropicAdmin
         if let anthropic { admin[SecretAccount.anthropic.rawValue] = anthropic }
         self.anthropicAdmin = admin
+        self.anthropicConsoleCookies = anthropicConsoleCookies
 
         var oKeys = openaiKeys
         if let openai { oKeys[SecretAccount.openai.rawValue] = openai }
@@ -220,6 +250,7 @@ public struct ResolvedSecrets: Equatable, Sendable {
     public func value(for account: SecretAccount) -> String? {
         if account.isOpenAIKey { return openaiKeys[account.rawValue] }
         if account.isOpenAIAdmin { return openaiAdmins[account.rawValue] }
+        if account.isAnthropicConsoleCookie { return anthropicConsoleCookies[account.rawValue] }
         if account.isAnthropicAdmin { return anthropicAdmin[account.rawValue] }
         switch account {
         case .xai: return xai
@@ -233,6 +264,10 @@ public struct ResolvedSecrets: Equatable, Sendable {
 
     public func anthropicAdminKey(for profileID: String) -> String? {
         anthropicAdmin[SecretAccount.anthropicAdmin(profileID: profileID).rawValue]
+    }
+
+    public func anthropicConsoleCookie(for profileID: String) -> String? {
+        anthropicConsoleCookies[SecretAccount.anthropicConsoleCookie(profileID: profileID).rawValue]
     }
 
     public func openaiKey(for orgID: String) -> String? {
@@ -419,12 +454,17 @@ public enum SecretResolver {
     ) -> ResolvedSecrets {
         let envFile = sharedEnvPath.flatMap(parseDotEnv(at:)) ?? [:]
         var admin: [String: String] = [:]
+        var cookies: [String: String] = [:]
         var oKeys: [String: String] = [:]
         var oAdmins: [String: String] = [:]
         for account in SecretAccount.all(profiles: profiles, openaiOrgs: openaiOrgs) {
             if account.isAnthropicAdmin {
                 if let value = lookup(account, store: store, environment: environment, envFile: envFile).value {
                     admin[account.rawValue] = value
+                }
+            } else if account.isAnthropicConsoleCookie {
+                if let value = lookup(account, store: store, environment: environment, envFile: envFile).value {
+                    cookies[account.rawValue] = value
                 }
             } else if account.isOpenAIKey {
                 if let value = lookup(account, store: store, environment: environment, envFile: envFile).value {
@@ -438,6 +478,7 @@ public enum SecretResolver {
         }
         return ResolvedSecrets(
             anthropicAdmin: admin,
+            anthropicConsoleCookies: cookies,
             openaiKeys: oKeys,
             openaiAdmins: oAdmins,
             xai: lookup(.xai, store: store, environment: environment, envFile: envFile).value,

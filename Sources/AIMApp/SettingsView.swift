@@ -532,7 +532,7 @@ struct SettingsView: View {
 
     @ViewBuilder
     private var anthropicTab: some View {
-        Text("Chaque profil Anthropic regroupe son abonnement Claude Code (via CodexBar), son suivi Claude Duet et ses crédits API. Un profil supplémentaire correspond à un autre dossier de configuration Claude Code (CLAUDE_CONFIG_DIR).")
+        Text("Chaque profil Anthropic regroupe son abonnement Claude Code (via CodexBar), son suivi Claude Duet et ses crédits API. AIM interroge automatiquement Firefox, Safari et le navigateur par défaut en parallèle pour lire les crédits de chaque org ; le champ Cookie Console (sessionKey) ne sert que pour un navigateur bloqué (ex. Chrome).")
             .font(.system(size: 11.5))
             .foregroundStyle(.secondary)
 
@@ -665,6 +665,19 @@ struct SettingsView: View {
                         }
                         Spacer()
                     }
+                }
+
+                Divider().opacity(0.45)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Cookie Console platform.claude.com (optionnel · Trousseau)")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                    secretControls(
+                        account: profile.consoleCookieSecretAccount,
+                        placeholder: "sessionKey=sk-ant-sid01-… (ou valeur sessionKey brute)",
+                        draft: anthropicDraftBinding(profile.consoleCookieSecretAccount)
+                    )
                 }
             }
         }

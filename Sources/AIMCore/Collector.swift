@@ -52,9 +52,15 @@ public final class QuotaCoordinator: Sendable {
                 return Part(snapshots: snaps, diagnostics: diags, billings: billings)
             }
 
-            // 1b. Anthropic Console Billing (`codexbar --provider claudeplatform`) — auto-matches active org!
+            // 1b. Anthropic Console Billing (`codexbar --provider claudeplatform`) — probes per-profile cookies,
+            //     Firefox/Safari sessions, and CodexBar auto in parallel so multiple browser-signed orgs sync together.
             group.addTask {
-                let (billings, diags) = await self.collectClaudePlatform(profiles: settings.anthropicProfiles, home: home, now: now)
+                let (billings, diags) = await self.collectClaudePlatform(
+                    profiles: settings.anthropicProfiles,
+                    secrets: secrets,
+                    home: home,
+                    now: now
+                )
                 return Part(snapshots: [], diagnostics: diags, billings: billings)
             }
 
@@ -377,48 +383,188 @@ public final class QuotaCoordinator: Sendable {
         return (profileSnapshot.map { [$0] } ?? [], billings, diagnostic)
     }
 
-    /// Reads the currently active Claude Console org (`platform.claude.com/spending/billing`) via CodexBar
-    /// and matches it by `accountOrganization` to the right Anthropic profile.
-    private func collectClaudePlatform(
+    /// Reads Claude Console organizations (`platform.claude.com`) via CodexBar across all available
+    /// browser sessions (per-profile stored cookies, Firefox, Safari, and CodexBar's default browser scan)
+    /// and matches each returned org by `accountOrganization` to the right Anthropic profile.
+    func collectClaudePlatform(
         profiles: [AnthropicProfileConfig],
+        secrets: ResolvedSecrets = ResolvedSecrets(),
         home: String,
-        now: Date
+        now: Date,
+        browserCookiesOverride: [BrowserCookieCandidate]? = nil
     ) async -> ([CachedPlatformBilling], [CollectorDiagnostic]) {
-        let start = Date()
-        let res = await runner.run(
-            executable: "codexbar",
-            arguments: ["usage", "--provider", "claudeplatform", "--json-only", "--web-timeout", "6"],
-            timeout: 14,
-            currentDirectory: home
-        )
-        let ms = elapsedMs(since: start)
-        if res.launchError != nil {
-            return ([], [CollectorDiagnostic(id: "claudeplatform", name: "Console Anthropic (crédits API)", status: .unavailable, snapshotCount: 0, durationMs: ms, message: "CodexBar non installé.", checkedAt: now)])
+        struct ProbeSpec: Sendable {
+            var priority: Int
+            var label: String
+            var cookieHeader: String?
         }
-        if res.timedOut {
-            return ([], [CollectorDiagnostic(id: "claudeplatform", name: "Console Anthropic (crédits API)", status: .error, snapshotCount: 0, durationMs: ms, message: "Délai dépassé sur `claudeplatform`.", checkedAt: now)])
+
+        var probes: [ProbeSpec] = []
+        var seenKeys = Set<String>()
+
+        // 1. Explicit per-profile Console cookies (Keychain / ANTHROPIC_CONSOLE_COOKIE[_SUFFIX])
+        for profile in profiles {
+            guard let raw = secrets.anthropicConsoleCookie(for: profile.id),
+                  let norm = BrowserCookieReader.normalizeCookieHeader(raw),
+                  seenKeys.insert(norm.sessionKey).inserted else {
+                continue
+            }
+            probes.append(ProbeSpec(priority: 0, label: "Cookie \(profile.displayName)", cookieHeader: norm.header))
         }
-        guard let parsed = CodexBarParser.parseClaudePlatformBilling(data: Data(res.stdout.utf8), profiles: profiles, now: now) else {
-            return ([], [CollectorDiagnostic(id: "claudeplatform", name: "Console Anthropic (crédits API)", status: .empty, snapshotCount: 0, durationMs: ms, message: "Session platform.claude.com absente du navigateur.", checkedAt: now)])
+
+        // 2. Local browser sessions (Firefox profiles + Safari when readable)
+        let discovered = browserCookiesOverride ?? BrowserCookieReader.claudePlatformBrowserCookies(home: home)
+        for item in discovered {
+            guard seenKeys.insert(item.sessionKey).inserted else { continue }
+            probes.append(ProbeSpec(priority: 1, label: item.label, cookieHeader: item.cookieHeader))
         }
-        let promoMsg: String = parsed.billing.promotionalCredit.map {
-            "Offerts : \(AIMFormat.amount($0.remainingUSD, unit: "USD")) / \(AIMFormat.amount($0.grantedUSD, unit: "USD"))"
-        } ?? "Soldes lus"
-        let purchMsg: String = parsed.billing.purchasedCredit.map {
-            " · Prépayé \(AIMFormat.amount($0.remainingUSD, unit: "USD"))"
-        } ?? ""
-        return (
-            [parsed.billing],
-            [CollectorDiagnostic(
+
+        // 3. CodexBar's default browser scan (covers Chrome / Brave / Arc / Edge / etc.)
+        probes.append(ProbeSpec(priority: 2, label: "Navigateur auto", cookieHeader: nil))
+
+        struct ProbeOutcome: Sendable {
+            var priority: Int
+            var label: String
+            var parsed: CodexBarParser.ClaudePlatformResult?
+            var durationMs: Int
+            var unavailable: Bool
+            var timedOut: Bool
+        }
+
+        let startAll = Date()
+        var outcomes: [ProbeOutcome] = []
+        await withTaskGroup(of: ProbeOutcome.self) { group in
+            for probe in probes {
+                group.addTask {
+                    let start = Date()
+                    var env: [String: String] = [:]
+                    var tempConfigURL: URL?
+                    if let header = probe.cookieHeader, let cfgURL = Self.writeTempClaudePlatformConfig(cookieHeader: header) {
+                        env["CODEXBAR_CONFIG"] = cfgURL.path
+                        tempConfigURL = cfgURL
+                    }
+                    defer {
+                        if let tempConfigURL {
+                            try? FileManager.default.removeItem(at: tempConfigURL)
+                        }
+                    }
+
+                    let res = await self.runner.run(
+                        executable: "codexbar",
+                        arguments: ["usage", "--provider", "claudeplatform", "--json-only", "--web-timeout", "6"],
+                        timeout: 14,
+                        currentDirectory: home,
+                        environment: env
+                    )
+                    let ms = self.elapsedMs(since: start)
+                    if res.launchError != nil {
+                        return ProbeOutcome(priority: probe.priority, label: probe.label, parsed: nil, durationMs: ms, unavailable: true, timedOut: false)
+                    }
+                    if res.timedOut {
+                        return ProbeOutcome(priority: probe.priority, label: probe.label, parsed: nil, durationMs: ms, unavailable: false, timedOut: true)
+                    }
+                    let parsed = CodexBarParser.parseClaudePlatformBilling(data: Data(res.stdout.utf8), profiles: profiles, now: now)
+                    return ProbeOutcome(priority: probe.priority, label: probe.label, parsed: parsed, durationMs: ms, unavailable: false, timedOut: false)
+                }
+            }
+            for await outcome in group {
+                outcomes.append(outcome)
+            }
+        }
+
+        outcomes.sort { a, b in
+            if a.priority != b.priority { return a.priority < b.priority }
+            return a.label < b.label
+        }
+
+        if outcomes.allSatisfy(\.unavailable) {
+            return ([], [CollectorDiagnostic(
                 id: "claudeplatform",
+                name: "Console Anthropic (crédits API)",
+                status: .unavailable,
+                snapshotCount: 0,
+                durationMs: elapsedMs(since: startAll),
+                message: "CodexBar non installé.",
+                checkedAt: now
+            )])
+        }
+
+        var matchedByProfile: [String: (outcome: ProbeOutcome, result: CodexBarParser.ClaudePlatformResult)] = [:]
+        for outcome in outcomes {
+            guard let parsed = outcome.parsed else { continue }
+            if matchedByProfile[parsed.matchedProfileID] == nil {
+                matchedByProfile[parsed.matchedProfileID] = (outcome, parsed)
+            }
+        }
+
+        if matchedByProfile.isEmpty {
+            let anyTimeout = outcomes.contains(where: \.timedOut)
+            return ([], [CollectorDiagnostic(
+                id: "claudeplatform",
+                name: "Console Anthropic (crédits API)",
+                status: anyTimeout ? .error : .empty,
+                snapshotCount: 0,
+                durationMs: elapsedMs(since: startAll),
+                message: anyTimeout
+                    ? "Délai dépassé sur `claudeplatform`."
+                    : "Session platform.claude.com absente des navigateurs.",
+                checkedAt: now
+            )])
+        }
+
+        var billings: [CachedPlatformBilling] = []
+        var diags: [CollectorDiagnostic] = []
+        let profileOrder = Dictionary(uniqueKeysWithValues: profiles.enumerated().map { ($0.element.id, $0.offset) })
+        let sortedEntries = matchedByProfile.values.sorted {
+            (profileOrder[$0.result.matchedProfileID] ?? 999) < (profileOrder[$1.result.matchedProfileID] ?? 999)
+        }
+
+        for entry in sortedEntries {
+            let parsed = entry.result
+            billings.append(parsed.billing)
+            let promoMsg: String = parsed.billing.promotionalCredit.map {
+                "Offerts : \(AIMFormat.amount($0.remainingUSD, unit: "USD")) / \(AIMFormat.amount($0.grantedUSD, unit: "USD"))"
+            } ?? "Soldes lus"
+            let purchMsg: String = parsed.billing.purchasedCredit.map {
+                " · Prépayé \(AIMFormat.amount($0.remainingUSD, unit: "USD"))"
+            } ?? ""
+            diags.append(CollectorDiagnostic(
+                id: "claudeplatform-\(parsed.matchedProfileID)",
                 name: "Console Anthropic · \(parsed.organizationName)",
                 status: .ok,
                 snapshotCount: 1,
-                durationMs: ms,
-                message: "Org « \(parsed.organizationName) » → \(parsed.matchedProfileID) · \(promoMsg)\(purchMsg).",
+                durationMs: entry.outcome.durationMs,
+                message: "Org « \(parsed.organizationName) » (\(entry.outcome.label)) → \(parsed.matchedProfileID) · \(promoMsg)\(purchMsg).",
                 checkedAt: now
-            )]
-        )
+            ))
+        }
+        return (billings, diags)
+    }
+
+    private static func writeTempClaudePlatformConfig(cookieHeader: String) -> URL? {
+        let payload: [String: Any] = [
+            "version": 1,
+            "providers": [
+                [
+                    "id": "claudeplatform",
+                    "enabled": true,
+                    "source": "web",
+                    "cookieSource": "manual",
+                    "cookieHeader": cookieHeader
+                ]
+            ]
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: payload, options: []) else { return nil }
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("aim-cb-\(UUID().uuidString).json")
+        guard FileManager.default.createFile(
+            atPath: url.path,
+            contents: data,
+            attributes: [.posixPermissions: 0o600]
+        ) else {
+            return nil
+        }
+        return url
     }
 
     private func collectGoogleDeveloper(home: String, now: Date) async -> ([CachedPlatformBilling], CollectorDiagnostic?) {

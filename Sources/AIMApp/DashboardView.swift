@@ -832,6 +832,9 @@ struct DashboardView: View {
             let isLiveSynced = model.state.apiPools.first(where: { $0.orgID == account.accountID })?.isLive == true
             return !isLiveSynced
         }
+        if account.provider == .geminiAPI, account.source == AIMSource.codexbarGoogleDev {
+            return false
+        }
         if account.provider == .geminiOpenClaw,
            account.source == AIMSource.openClaw || account.source == AIMSource.probe {
             return false

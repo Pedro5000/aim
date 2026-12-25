@@ -657,6 +657,10 @@ public struct AnthropicProfileConfig: Codable, Equatable, Sendable, Identifiable
         SecretAccount.anthropicAdmin(profileID: id)
     }
 
+    public var consoleCookieSecretAccount: SecretAccount {
+        SecretAccount.anthropicConsoleCookie(profileID: id)
+    }
+
     public init(
         id: String,
         displayName: String,
