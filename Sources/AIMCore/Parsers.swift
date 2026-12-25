@@ -579,6 +579,7 @@ public enum CodexBarParser {
     public static func parseClaudePlatformBilling(
         data: Data,
         profiles: [AnthropicProfileConfig],
+        forcedProfile: AnthropicProfileConfig? = nil,
         now: Date
     ) -> ClaudePlatformResult? {
         guard let root = JSON.parse(data), let obj = firstValidProviderObject(root) else { return nil }
@@ -593,7 +594,7 @@ public enum CodexBarParser {
         let rawEmail = JSONWalk.firstString(usage, keys: ["accountEmail"])
             ?? JSONWalk.firstString(identity, keys: ["accountEmail"])
 
-        guard let profile = matchAnthropicProfile(organizationName: rawOrg, email: rawEmail, profiles: profiles) else {
+        guard let profile = forcedProfile ?? matchAnthropicProfile(organizationName: rawOrg, email: rawEmail, profiles: profiles) else {
             return nil
         }
         let orgName = rawOrg?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false

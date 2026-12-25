@@ -669,6 +669,28 @@ struct SettingsView: View {
 
                 Divider().opacity(0.45)
 
+                HStack {
+                    Text("Navigateur Console (crédits API)")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Picker("Navigateur Console", selection: Binding(
+                        get: { profile.consoleBrowser ?? "" },
+                        set: { v in
+                            updateProfile(profile.id) {
+                                $0.consoleBrowser = v.isEmpty ? nil : v
+                            }
+                        }
+                    )) {
+                        Text("Auto (nom d'org)").tag("")
+                        Text("Firefox").tag("firefox")
+                        Text("Safari").tag("safari")
+                        Text("Chrome").tag("chrome")
+                    }
+                    .labelsHidden()
+                    .frame(width: 150)
+                }
+
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Cookie Console platform.claude.com (optionnel · Trousseau)")
                         .font(.system(size: 11, weight: .semibold))
