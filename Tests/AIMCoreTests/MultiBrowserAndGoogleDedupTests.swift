@@ -307,6 +307,156 @@ final class MultiBrowserAndGoogleDedupTests: XCTestCase {
         XCTAssertEqual(geminiPromos.first?.promotionalRemainingUSD, 100)
     }
 
+    // MARK: - OpenAI Platform Web (Snappy, Firefox/Safari localStorage & credit_grants)
+
+    func testSnappyDecompressHandlesLiteralsAndBackReferences() throws {
+        // Compress "aaaaabbbbb" (10 bytes): varint 10 (0x0a), literal "a" (0x00, 'a'),
+        // copy len=4 off=1 (0x01, 0x01), literal "b" (0x00, 'b'), copy len=4 off=1 (0x01, 0x01)
+        let compressed = Data([0x0A, 0x00, 0x61, 0x01, 0x01, 0x00, 0x62, 0x01, 0x01])
+        let out = try XCTUnwrap(BrowserCookieReader.snappyDecompress(compressed))
+        XCTAssertEqual(String(data: out, encoding: .utf8), "aaaaabbbbb")
+        XCTAssertNil(BrowserCookieReader.snappyDecompress(Data([0xFF])))
+    }
+
+    func testReadFirefoxAndSafariOpenAISessionsFromLocalStorage() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("aim-oai-ls-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // 1. Firefox ls/data.sqlite (uncompressed UTF-8 + Snappy-compressed UTF-8)
+        let ffPath = dir.appendingPathComponent("ff.sqlite").path
+        var ffDB: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(ffPath, &ffDB), SQLITE_OK)
+        defer { sqlite3_close(ffDB) }
+        XCTAssertEqual(sqlite3_exec(ffDB, """
+        CREATE TABLE data (key TEXT PRIMARY KEY, value BLOB, compression_type INTEGER, conversion_type INTEGER);
+        """, nil, nil, nil), SQLITE_OK)
+
+        let onboard = #"{"accessToken":"jwt-ff-123"}"#
+        // Literal-only Snappy block for onboard (28 bytes < 60)
+        var snappy = Data([UInt8(onboard.utf8.count), UInt8((onboard.utf8.count - 1) << 2)])
+        snappy.append(contentsOf: onboard.utf8)
+
+        func insertFF(_ key: String, _ blob: Data, comp: Int32, conv: Int32) {
+            var stmt: OpaquePointer?
+            XCTAssertEqual(sqlite3_prepare_v2(ffDB, "INSERT INTO data VALUES (?, ?, ?, ?);", -1, &stmt, nil), SQLITE_OK)
+            defer { sqlite3_finalize(stmt) }
+            let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+            sqlite3_bind_text(stmt, 1, key, -1, transient)
+            blob.withUnsafeBytes { sqlite3_bind_blob(stmt, 2, $0.baseAddress, Int32(blob.count), transient) }
+            sqlite3_bind_int(stmt, 3, comp)
+            sqlite3_bind_int(stmt, 4, conv)
+            XCTAssertEqual(sqlite3_step(stmt), SQLITE_DONE)
+        }
+        insertFF("oai-auth:onboard", snappy, comp: 1, conv: 1)
+        insertFF("oai/activeOrg", Data(#""org-ff-1""#.utf8), comp: 0, conv: 1)
+
+        let ffSession = try XCTUnwrap(BrowserCookieReader.readFirefoxOpenAISession(databasePath: ffPath))
+        XCTAssertEqual(ffSession.label, "Firefox")
+        XCTAssertEqual(ffSession.accessToken, "jwt-ff-123")
+        XCTAssertEqual(ffSession.activeOrgID, "org-ff-1")
+
+        // 2. Safari localstorage.sqlite3 (ItemTable UTF-16LE)
+        let safPath = dir.appendingPathComponent("safari.sqlite3").path
+        var safDB: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(safPath, &safDB), SQLITE_OK)
+        defer { sqlite3_close(safDB) }
+        XCTAssertEqual(sqlite3_exec(safDB, "CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value BLOB);", nil, nil, nil), SQLITE_OK)
+
+        func insertSaf(_ key: String, _ text: String) {
+            var stmt: OpaquePointer?
+            XCTAssertEqual(sqlite3_prepare_v2(safDB, "INSERT INTO ItemTable VALUES (?, ?);", -1, &stmt, nil), SQLITE_OK)
+            defer { sqlite3_finalize(stmt) }
+            let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+            let data = text.data(using: .utf16LittleEndian)!
+            sqlite3_bind_text(stmt, 1, key, -1, transient)
+            data.withUnsafeBytes { sqlite3_bind_blob(stmt, 2, $0.baseAddress, Int32(data.count), transient) }
+            XCTAssertEqual(sqlite3_step(stmt), SQLITE_DONE)
+        }
+        insertSaf("oai-auth:onboard", #"{"accessToken":"jwt-saf-456"}"#)
+        insertSaf("oai/activeOrg", #""org-saf-2""#)
+
+        let safSession = try XCTUnwrap(BrowserCookieReader.readSafariOpenAISession(databasePath: safPath))
+        XCTAssertEqual(safSession.label, "Safari")
+        XCTAssertEqual(safSession.accessToken, "jwt-saf-456")
+        XCTAssertEqual(safSession.activeOrgID, "org-saf-2")
+    }
+
+    func testCollectOpenAIPlatformWebSplitsMultiTranchePromoAndPaidCreditsForBothOrgs() async throws {
+        let jan15 = now.addingTimeInterval(21 * 86_400)
+        let jan18 = now.addingTimeInterval(24 * 86_400)
+        let jan22 = now.addingTimeInterval(28 * 86_400)
+        let oct01 = now.addingTimeInterval(280 * 86_400)
+
+        let orgs = [
+            OpenAIOrgConfig(id: "openai-api", displayName: "API OpenAI", organizationName: "OpenAI Platform", emailHint: "alice@example.org", subscriptionBenefitEnabled: true),
+            OpenAIOrgConfig(id: "openai-openclaw", displayName: "openai-openclaw", organizationName: "OpenAI · OpenClaw", emailHint: "bob@example.org", subscriptionBenefitEnabled: true)
+        ]
+
+        let http = MockOpenAIWebHTTP(
+            loginsByToken: [
+                "tok-ff": #"{"user":{"email":"alice@example.org","session":{"sensitive_id":"sess-alice"},"orgs":{"data":[{"id":"org-alice","title":"Alice","is_default":true}]}}}"#,
+                "tok-saf": #"{"user":{"email":"bob@example.org","session":{"sensitive_id":"sess-bob"},"orgs":{"data":[{"id":"org-bob","title":"Personal","is_default":true}]}}}"#
+            ],
+            grantsBySession: [
+                "sess-alice": """
+                {
+                  "total_available": 206.03,
+                  "total_paid_available": 6.04,
+                  "grants": {"data": [
+                    {"id":"chatgpt_api_credits_promo_1","grant_amount":79.0,"used_amount":0.01,"effective_at":\(now.timeIntervalSince1970 - 3*86400),"expires_at":\(jan15.timeIntervalSince1970),"is_scheduled":false},
+                    {"id":"chatgpt_api_credits_promo_2","grant_amount":121.0,"used_amount":0.0,"effective_at":\(now.timeIntervalSince1970 - 2*86400),"expires_at":\(jan22.timeIntervalSince1970),"is_scheduled":false},
+                    {"id":"in_paid_1","grant_amount":45.0,"used_amount":38.96,"effective_at":\(now.timeIntervalSince1970 - 100*86400),"expires_at":\(oct01.timeIntervalSince1970),"is_scheduled":false},
+                    {"id":"in_old_exhausted","grant_amount":42.0,"used_amount":42.0,"effective_at":\(now.timeIntervalSince1970 - 200*86400),"expires_at":null,"is_scheduled":false}
+                  ]}
+                }
+                """,
+                "sess-bob": """
+                {
+                  "total_available": 96.58,
+                  "total_paid_available": 7.93,
+                  "grants": {"data": [
+                    {"id":"chatgpt_api_credits_promo_3","grant_amount":89.0,"used_amount":0.35,"effective_at":\(now.timeIntervalSince1970 - 3*86400),"expires_at":\(jan18.timeIntervalSince1970),"is_scheduled":false},
+                    {"id":"in_paid_2","grant_amount":10.0,"used_amount":2.07,"effective_at":\(now.timeIntervalSince1970 - 100*86400),"expires_at":\(oct01.timeIntervalSince1970),"is_scheduled":false}
+                  ]}
+                }
+                """
+            ]
+        )
+
+        let coordinator = QuotaCoordinator(http: http)
+        let (billings, diags) = await coordinator.collectOpenAIPlatformWeb(
+            orgs: orgs,
+            home: FileManager.default.temporaryDirectory.path,
+            now: now,
+            sessionsOverride: [
+                OpenAIPlatformBrowserSession(label: "Firefox", accessToken: "tok-ff", activeOrgID: "org-alice"),
+                OpenAIPlatformBrowserSession(label: "Safari", accessToken: "tok-saf", activeOrgID: "org-bob")
+            ]
+        )
+
+        XCTAssertEqual(billings.map(\.orgID), ["openai-api", "openai-openclaw"])
+        XCTAssertEqual(diags.count, 2)
+
+        // Primary org (Firefox): 78.99 + 121.00 = 199.99 promo on 200 granted, 6.04 paid, 206.03 total
+        let alice = billings[0]
+        XCTAssertEqual(alice.promotionalCredit?.grantedUSD ?? -1, 200.0, accuracy: 0.01)
+        XCTAssertEqual(alice.promotionalCredit?.remainingUSD ?? -1, 199.99, accuracy: 0.01)
+        XCTAssertEqual(alice.promotionalCredit?.spentUSD ?? -1, 0.01, accuracy: 0.01)
+        XCTAssertEqual(alice.promotionalCredit?.expiresAt?.timeIntervalSince1970 ?? 0, jan15.timeIntervalSince1970, accuracy: 1.0)
+        XCTAssertTrue(alice.promotionalCredit?.appliesTo?.contains("121") == true)
+        XCTAssertEqual(alice.purchasedCredit?.remainingUSD ?? -1, 6.04, accuracy: 0.01)
+        XCTAssertEqual(alice.totalBalanceUSD ?? -1, 206.03, accuracy: 0.01)
+
+        // Secondary org (Safari): 88.65 / 89 promo, 7.93 paid, 96.58 total
+        let bob = billings[1]
+        XCTAssertEqual(bob.promotionalCredit?.grantedUSD ?? -1, 89.0, accuracy: 0.01)
+        XCTAssertEqual(bob.promotionalCredit?.remainingUSD ?? -1, 88.65, accuracy: 0.01)
+        XCTAssertEqual(bob.promotionalCredit?.expiresAt?.timeIntervalSince1970 ?? 0, jan18.timeIntervalSince1970, accuracy: 1.0)
+        XCTAssertEqual(bob.purchasedCredit?.remainingUSD ?? -1, 7.93, accuracy: 0.01)
+        XCTAssertEqual(bob.totalBalanceUSD ?? -1, 96.58, accuracy: 0.01)
+    }
+
     // MARK: - Helpers
 
     private static func claudePlatformJSON(org: String, primary: String?, monthSpend: String) -> String {
@@ -401,5 +551,33 @@ private final class CookieDispatchRunner: CommandRunning, @unchecked Sendable {
 
     func runShell(_ command: String, timeout: TimeInterval, currentDirectory: String?) async -> CommandResult {
         CommandResult(exitCode: 1, stdout: "", stderr: "")
+    }
+}
+
+private final class MockOpenAIWebHTTP: HTTPFetching, @unchecked Sendable {
+    let loginsByToken: [String: String]
+    let grantsBySession: [String: String]
+
+    init(loginsByToken: [String: String], grantsBySession: [String: String]) {
+        self.loginsByToken = loginsByToken
+        self.grantsBySession = grantsBySession
+    }
+
+    func post(url: URL, headers: [String: String], body: Data, timeout: TimeInterval) async -> HTTPResponse {
+        guard url.path.contains("/dashboard/onboarding/login"),
+              let auth = headers["Authorization"], auth.hasPrefix("Bearer "),
+              let reply = loginsByToken[String(auth.dropFirst("Bearer ".count))] else {
+            return HTTPResponse(status: 401, body: Data())
+        }
+        return HTTPResponse(status: 200, body: Data(reply.utf8))
+    }
+
+    func get(url: URL, headers: [String: String], timeout: TimeInterval) async -> HTTPResponse {
+        guard url.path.contains("/dashboard/billing/credit_grants"),
+              let auth = headers["Authorization"], auth.hasPrefix("Bearer "),
+              let reply = grantsBySession[String(auth.dropFirst("Bearer ".count))] else {
+            return HTTPResponse(status: 401, body: Data())
+        }
+        return HTTPResponse(status: 200, body: Data(reply.utf8))
     }
 }

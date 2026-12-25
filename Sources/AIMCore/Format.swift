@@ -178,6 +178,7 @@ public enum AIMFormat {
         case AIMSource.localClaude: return "Cache Claude Code"
         case AIMSource.anthropicAPI: return "API Anthropic"
         case AIMSource.openaiAPI: return "API OpenAI"
+        case AIMSource.openaiPlatformWeb: return "OpenAI Platform Web"
         case AIMSource.xaiAPI: return "API xAI"
         case AIMSource.geminiAPI: return "API Gemini"
         case AIMSource.elevenLabsAPI: return "API ElevenLabs"

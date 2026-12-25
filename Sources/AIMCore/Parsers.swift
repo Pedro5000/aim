@@ -12,6 +12,7 @@ public enum AIMSource {
     public static let localClaude = "local-claude"
     public static let anthropicAPI = "anthropic-api"
     public static let openaiAPI = "openai-api"
+    public static let openaiPlatformWeb = "openai-platform-web"
     public static let xaiAPI = "xai-api"
     public static let geminiAPI = "gemini-api"
     public static let elevenLabsAPI = "elevenlabs-api"
@@ -26,7 +27,7 @@ public enum SourcePriority {
     public static func rank(_ source: String) -> Int {
         switch source {
         case AIMSource.probe, AIMSource.openClaw: return 95
-        case AIMSource.codexbarWeb, AIMSource.codexbarCLI, AIMSource.codexbar, AIMSource.codexbarPlatform, AIMSource.codexbarGoogleDev: return 90
+        case AIMSource.codexbarWeb, AIMSource.codexbarCLI, AIMSource.codexbar, AIMSource.codexbarPlatform, AIMSource.codexbarGoogleDev, AIMSource.openaiPlatformWeb: return 90
         case AIMSource.anthropicAPI, AIMSource.openaiAPI, AIMSource.xaiAPI, AIMSource.geminiAPI, AIMSource.elevenLabsAPI, AIMSource.mammouth: return 85
         case AIMSource.agy, AIMSource.grok: return 80
         case AIMSource.localCodex, AIMSource.localClaude: return 60
@@ -1754,6 +1755,194 @@ public enum GeminiAPIParser {
 }
 
 public enum OpenAIAPIParser {
+    public struct DashboardLoginInfo: Equatable, Sendable {
+        public var sessionToken: String
+        public var email: String?
+        public var defaultOrgID: String?
+        public var orgTitleByID: [String: String]
+    }
+
+    public static func parseDashboardLogin(_ data: Data) -> DashboardLoginInfo? {
+        guard let root = JSON.parse(data),
+              let user = root["user"],
+              let sess = user["session"]?["sensitive_id"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !sess.isEmpty else {
+            return nil
+        }
+        let email = user["email"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines)
+        var titles: [String: String] = [:]
+        var defaultOrgID: String?
+        for item in user["orgs"]?["data"]?.array ?? [] {
+            guard let id = item["id"]?.string, !id.isEmpty else { continue }
+            if let title = item["title"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
+                titles[id] = title
+            }
+            if item["is_default"]?.bool == true {
+                defaultOrgID = id
+            }
+        }
+        return DashboardLoginInfo(
+            sessionToken: sess,
+            email: (email?.isEmpty == false) ? email : nil,
+            defaultOrgID: defaultOrgID,
+            orgTitleByID: titles
+        )
+    }
+
+    public static func matchOpenAIOrg(
+        email: String?,
+        orgTitle: String?,
+        orgs: [OpenAIOrgConfig]
+    ) -> OpenAIOrgConfig? {
+        guard !orgs.isEmpty else { return nil }
+        let emailLow = (email ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !emailLow.isEmpty,
+           let byEmail = orgs.first(where: { ($0.emailHint ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == emailLow }) {
+            return byEmail
+        }
+        let titleLow = (orgTitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !titleLow.isEmpty {
+            if let exact = orgs.first(where: { $0.resolvedOrganizationName.lowercased() == titleLow }) {
+                return exact
+            }
+            if let partial = orgs.first(where: {
+                let target = $0.resolvedOrganizationName.lowercased()
+                return !target.isEmpty && (titleLow.contains(target) || target.contains(titleLow))
+            }) {
+                return partial
+            }
+        }
+        return orgs.count == 1 ? orgs.first : nil
+    }
+
+    /// Parses `GET https://api.openai.com/dashboard/billing/credit_grants` into a live `CachedPlatformBilling`
+    /// with exact separation between expiring promotional/subscription grants (`chatgpt_api_credits_promo_*`)
+    /// and purchased prepaid credits (`total_paid_available` / `in_*`).
+    public static func parseDashboardCreditGrants(
+        _ data: Data,
+        orgID: String,
+        organizationName: String,
+        email: String?,
+        now: Date
+    ) -> CachedPlatformBilling? {
+        guard let root = JSON.parse(data),
+              let totalAvailable = root["total_available"]?.double else {
+            return nil
+        }
+
+        struct GrantEntry {
+            var id: String
+            var amount: Double
+            var used: Double
+            var remaining: Double
+            var effectiveAt: Date?
+            var expiresAt: Date?
+            var isPaid: Bool
+        }
+
+        var activePromo: [GrantEntry] = []
+        var activePaid: [GrantEntry] = []
+
+        for item in root["grants"]?["data"]?.array ?? [] {
+            if item["is_scheduled"]?.bool == true { continue }
+            let id = item["id"]?.string ?? ""
+            let amount = item["grant_amount"]?.double ?? 0
+            let used = item["used_amount"]?.double ?? 0
+            let remaining = max(0, amount - used)
+            let effectiveAt = item["effective_at"]?.double.map { Date(timeIntervalSince1970: $0) }
+            let expiresAt = item["expires_at"]?.double.map { Date(timeIntervalSince1970: $0) }
+
+            if let expiresAt, expiresAt <= now { continue }
+            let isPaid: Bool = {
+                if id.hasPrefix("in_") { return true }
+                if id.lowercased().contains("promo") || id.lowercased().contains("chatgpt") { return false }
+                if let eff = effectiveAt, let exp = expiresAt, exp.timeIntervalSince(eff) > 120 * 86_400 {
+                    return true
+                }
+                return false
+            }()
+
+            if isPaid {
+                if remaining > 0.004 {
+                    activePaid.append(GrantEntry(id: id, amount: amount, used: used, remaining: remaining, effectiveAt: effectiveAt, expiresAt: expiresAt, isPaid: true))
+                }
+            } else {
+                // Keep active promo grants (remaining > 0 or still within an unexpired cycle)
+                if remaining > 0.004 || expiresAt != nil {
+                    activePromo.append(GrantEntry(id: id, amount: amount, used: used, remaining: remaining, effectiveAt: effectiveAt, expiresAt: expiresAt, isPaid: false))
+                }
+            }
+        }
+
+        activePromo.sort { ($0.expiresAt ?? .distantFuture) < ($1.expiresAt ?? .distantFuture) }
+        activePaid.sort { ($0.expiresAt ?? .distantFuture) < ($1.expiresAt ?? .distantFuture) }
+
+        let paidAvailable = root["total_paid_available"]?.double
+            ?? activePaid.reduce(0.0) { $0 + $1.remaining }
+        let paidCredit: PurchasedCreditInfo? = paidAvailable >= 0.01
+            ? PurchasedCreditInfo(
+                remainingUSD: paidAvailable,
+                grantedUSD: activePaid.isEmpty ? nil : activePaid.reduce(0.0) { $0 + $1.amount },
+                expiresAt: activePaid.compactMap(\.expiresAt).min()
+            )
+            : nil
+
+        var promoCredit: PromotionalCreditInfo?
+        if !activePromo.isEmpty {
+            let granted = activePromo.reduce(0.0) { $0 + $1.amount }
+            let used = activePromo.reduce(0.0) { $0 + $1.used }
+            let remaining = max(0, activePromo.reduce(0.0) { $0 + $1.remaining })
+            let earliestExpiry = activePromo.compactMap(\.expiresAt).min()
+            let earliestEffective = activePromo.compactMap(\.effectiveAt).min()
+            let detail: String
+            let positivePromo = activePromo.filter { $0.remaining >= 0.01 }
+            if positivePromo.count > 1 {
+                let parts = positivePromo.map { g -> String in
+                    let amt = AIMFormat.amount(g.remaining, unit: "USD")
+                    if let exp = g.expiresAt {
+                        return "\(amt) exp. \(AIMFormat.shortDate(exp))"
+                    }
+                    return amt
+                }
+                detail = parts.joined(separator: " · ") + " · hors Codex via clé API"
+            } else {
+                detail = "API OpenAI (crédits abonnement ChatGPT · hors Codex via clé API)"
+            }
+            promoCredit = PromotionalCreditInfo(
+                name: "Crédits API (abonnement ChatGPT)",
+                grantedUSD: granted,
+                remainingUSD: remaining,
+                spentUSD: used,
+                dateGranted: earliestEffective,
+                expiresAt: earliestExpiry,
+                appliesTo: detail,
+                isEstimated: false
+            )
+        } else if totalAvailable - paidAvailable > 0.01 {
+            let promoRem = max(0, totalAvailable - paidAvailable)
+            promoCredit = PromotionalCreditInfo(
+                name: "Crédits API (abonnement ChatGPT)",
+                grantedUSD: promoRem,
+                remainingUSD: promoRem,
+                spentUSD: 0,
+                appliesTo: "API OpenAI (crédits abonnement ChatGPT · hors Codex via clé API)",
+                isEstimated: true
+            )
+        }
+
+        return CachedPlatformBilling(
+            orgID: orgID,
+            organizationName: organizationName,
+            accountEmail: email,
+            capturedAt: now,
+            source: AIMSource.openaiPlatformWeb,
+            promotionalCredit: promoCredit,
+            purchasedCredit: paidCredit,
+            totalBalanceUSD: totalAvailable,
+            monthlySpendUSD: promoCredit?.spentUSD
+        )
+    }
+
     public static func modelCount(from data: Data) -> Int? {
         guard let root = JSON.parse(data), let items = root["data"]?.array else { return nil }
         return items.count

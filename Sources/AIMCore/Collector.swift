@@ -111,6 +111,16 @@ public final class QuotaCoordinator: Sendable {
                 }
             }
 
+            // 6c. OpenAI Platform Web (`dashboard/billing/credit_grants` via Firefox & Safari localStorage)
+            group.addTask {
+                let (billings, diags) = await self.collectOpenAIPlatformWeb(
+                    orgs: settings.effectiveOpenAIOrgs,
+                    home: home,
+                    now: now
+                )
+                return Part(snapshots: [], diagnostics: diags, billings: billings)
+            }
+
             // 7. xAI API & Management prepaid balance
             group.addTask {
                 let (snaps, billings, diags) = await self.collectXAI(settings: settings, secrets: secrets, home: home, now: now)
@@ -1057,6 +1067,122 @@ public final class QuotaCoordinator: Sendable {
             checkedAt: now
         )
         return (billing, diag)
+    }
+
+    /// Reads live OpenAI Platform credit grants (`dashboard/billing/credit_grants`) from signed-in
+    /// Firefox and Safari browser sessions (`oai-auth:onboard`) and matches each account to its `OpenAIOrgConfig`.
+    func collectOpenAIPlatformWeb(
+        orgs: [OpenAIOrgConfig],
+        home: String,
+        now: Date,
+        sessionsOverride: [OpenAIPlatformBrowserSession]? = nil
+    ) async -> ([CachedPlatformBilling], [CollectorDiagnostic]) {
+        guard !orgs.isEmpty else { return ([], []) }
+        let sessions = sessionsOverride ?? BrowserCookieReader.openAIPlatformBrowserSessions(home: home)
+        guard !sessions.isEmpty else { return ([], []) }
+
+        struct WebOutcome: Sendable {
+            var label: String
+            var orgID: String
+            var billing: CachedPlatformBilling
+            var durationMs: Int
+        }
+
+        let baseHeaders: [String: String] = [
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)",
+            "Origin": "https://platform.openai.com",
+            "Referer": "https://platform.openai.com/"
+        ]
+
+        var outcomes: [WebOutcome] = []
+        await withTaskGroup(of: WebOutcome?.self) { group in
+            for session in sessions {
+                group.addTask {
+                    let start = Date()
+                    guard let loginURL = URL(string: "https://api.openai.com/dashboard/onboarding/login"),
+                          let grantsURL = URL(string: "https://api.openai.com/dashboard/billing/credit_grants") else {
+                        return nil
+                    }
+                    var loginHeaders = baseHeaders
+                    loginHeaders["Authorization"] = "Bearer \(session.accessToken)"
+                    let loginResp = await self.http.post(
+                        url: loginURL,
+                        headers: loginHeaders,
+                        body: Data("{}".utf8),
+                        timeout: 12
+                    )
+                    guard loginResp.error == nil, (200..<300).contains(loginResp.status),
+                          let login = OpenAIAPIParser.parseDashboardLogin(loginResp.body) else {
+                        return nil
+                    }
+
+                    let orgHeader = session.activeOrgID ?? login.defaultOrgID
+                    let orgTitle = orgHeader.flatMap { login.orgTitleByID[$0] }
+                    guard let matched = OpenAIAPIParser.matchOpenAIOrg(
+                        email: login.email,
+                        orgTitle: orgTitle,
+                        orgs: orgs
+                    ) else {
+                        return nil
+                    }
+
+                    var grantsHeaders = baseHeaders
+                    grantsHeaders["Authorization"] = "Bearer \(login.sessionToken)"
+                    if let orgHeader, !orgHeader.isEmpty {
+                        grantsHeaders["OpenAI-Organization"] = orgHeader
+                    }
+                    let grantsResp = await self.http.get(url: grantsURL, headers: grantsHeaders, timeout: 12)
+                    guard grantsResp.error == nil, (200..<300).contains(grantsResp.status),
+                          let billing = OpenAIAPIParser.parseDashboardCreditGrants(
+                            grantsResp.body,
+                            orgID: matched.id,
+                            organizationName: matched.resolvedOrganizationName,
+                            email: login.email ?? matched.emailHint,
+                            now: now
+                          ) else {
+                        return nil
+                    }
+
+                    return WebOutcome(
+                        label: session.label,
+                        orgID: matched.id,
+                        billing: billing,
+                        durationMs: self.elapsedMs(since: start)
+                    )
+                }
+            }
+            for await outcome in group {
+                if let outcome { outcomes.append(outcome) }
+            }
+        }
+
+        let order = Dictionary(uniqueKeysWithValues: orgs.enumerated().map { ($0.element.id, $0.offset) })
+        outcomes.sort { (order[$0.orgID] ?? 999) < (order[$1.orgID] ?? 999) }
+
+        var seen = Set<String>()
+        var billings: [CachedPlatformBilling] = []
+        var diags: [CollectorDiagnostic] = []
+        for item in outcomes where seen.insert(item.orgID).inserted {
+            billings.append(item.billing)
+            let promoMsg = item.billing.promotionalCredit.map {
+                "Offerts : \(AIMFormat.amount($0.remainingUSD, unit: "USD")) / \(AIMFormat.amount($0.grantedUSD, unit: "USD"))"
+            } ?? "Soldes lus"
+            let purchMsg = item.billing.purchasedCredit.map {
+                " · Prépayé \(AIMFormat.amount($0.remainingUSD, unit: "USD"))"
+            } ?? ""
+            diags.append(CollectorDiagnostic(
+                id: "openai-web-\(item.orgID)",
+                name: "OpenAI Platform · \(item.billing.organizationName)",
+                status: .ok,
+                snapshotCount: 1,
+                durationMs: item.durationMs,
+                message: "\(item.label) → \(item.orgID) · \(promoMsg)\(purchMsg).",
+                checkedAt: now
+            ))
+        }
+        return (billings, diags)
     }
 
     private func collectXAI(settings: AppSettings, secrets: ResolvedSecrets, home: String, now: Date) async -> ([AccountSnapshot], [CachedPlatformBilling], [CollectorDiagnostic]) {
