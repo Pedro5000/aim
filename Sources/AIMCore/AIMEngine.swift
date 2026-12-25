@@ -740,9 +740,11 @@ public actor AIMEngine {
     private func mergePlatformBillings(_ incoming: [CachedPlatformBilling]) {
         for item in incoming {
             if var existing = platformCache[item.orgID] {
-                if item.source == AIMSource.codexbarPlatform || item.source == AIMSource.codexbarGoogleDev {
+                if item.source == AIMSource.codexbarPlatform || item.source == AIMSource.codexbarGoogleDev || item.source == AIMSource.openaiPlatformWeb {
                     existing.organizationName = item.organizationName
-                    if let email = item.accountEmail { existing.accountEmail = email }
+                    if let email = item.accountEmail, item.source != AIMSource.openaiPlatformWeb || existing.accountEmail == nil {
+                        existing.accountEmail = email
+                    }
                     existing.capturedAt = item.capturedAt
                     existing.source = item.source
                     if let promo = item.promotionalCredit { existing.promotionalCredit = promo }
@@ -761,7 +763,20 @@ public actor AIMEngine {
                 } else if item.source == AIMSource.codexbarWeb {
                     if let duet = item.duetCredit { existing.duetCredit = duet }
                     if let email = item.accountEmail { existing.accountEmail = email }
-                } else if item.source == AIMSource.openaiAPI || item.source == AIMSource.xaiAPI || item.source == AIMSource.geminiAPI {
+                } else if item.source == AIMSource.openaiAPI {
+                    if let note = item.accountEmail { existing.accountEmail = note }
+                    if !item.adminKeys.isEmpty { existing.adminKeys = item.adminKeys }
+                    if !item.workspaceCosts.isEmpty { existing.workspaceCosts = item.workspaceCosts }
+                    if existing.source != AIMSource.openaiPlatformWeb {
+                        existing.organizationName = item.organizationName
+                        existing.capturedAt = item.capturedAt
+                        existing.source = item.source
+                        if let promo = item.promotionalCredit { existing.promotionalCredit = promo }
+                        if let purch = item.purchasedCredit { existing.purchasedCredit = purch }
+                        if let tot = item.totalBalanceUSD { existing.totalBalanceUSD = tot }
+                        if let ms = item.monthlySpendUSD { existing.monthlySpendUSD = ms }
+                    }
+                } else if item.source == AIMSource.xaiAPI || item.source == AIMSource.geminiAPI {
                     existing.organizationName = item.organizationName
                     if let note = item.accountEmail { existing.accountEmail = note }
                     existing.capturedAt = item.capturedAt
@@ -1143,53 +1158,72 @@ public actor AIMEngine {
                 return raw
             }()
 
-            if org.hasPromotionalCredits {
-                let cycle = ResetCalendar.monthlyBillingCycle(
-                    anchor: cfg.validUntil ?? cfg.resetsAt,
-                    dateGranted: cfg.dateGranted,
-                    now: now
-                )
-                let granted = cycle.rolledOver
-                    ? (org.recurringMonthlyUSD ?? cfg.monthlyLimit ?? 100.0)
-                    : (cfg.monthlyLimit ?? org.recurringMonthlyUSD ?? 100.0)
+            if org.hasPromotionalCredits || cached?.promotionalCredit != nil {
+                let promo: PromotionalCreditInfo
+                let purchased: PurchasedCreditInfo?
+                let totalBal: Double
+                let monthlySpend: Double?
+                let isLive: Bool
+                let srcLabel: String
 
-                let rem: Double
-                let spent: Double
-                let hasFreshLiveSpend = cached?.monthlySpendUSD != nil && (cached?.capturedAt ?? .distantPast) >= cycle.start
-                if hasFreshLiveSpend, let liveSpend = cached?.monthlySpendUSD {
-                    spent = min(granted, max(0, liveSpend))
-                    rem = max(0, granted - spent)
-                } else if cycle.rolledOver {
-                    spent = 0
-                    rem = granted
-                } else if cfg.mode == .balance {
-                    rem = min(granted, max(0, cfg.manualBalance ?? granted))
-                    spent = max(0, granted - rem)
+                if cached?.source == AIMSource.openaiPlatformWeb,
+                   let livePromo = cached?.promotionalCredit,
+                   (livePromo.expiresAt.map { $0 > now } ?? true) {
+                    promo = livePromo
+                    purchased = cached?.purchasedCredit ?? cfg.purchasedBalanceUSD.map {
+                        PurchasedCreditInfo(remainingUSD: $0, expiresAt: cfg.purchasedExpiresAt)
+                    }
+                    totalBal = cached?.totalBalanceUSD ?? (livePromo.remainingUSD + (purchased?.remainingUSD ?? 0))
+                    monthlySpend = cached?.monthlySpendUSD ?? livePromo.spentUSD
+                    isLive = true
+                    srcLabel = (hasAdmin && !(cached?.adminKeys.isEmpty ?? true))
+                        ? "Admin API + Web"
+                        : "OpenAI Platform Web"
                 } else {
-                    spent = min(granted, max(0, cfg.manualSpend ?? 0))
-                    rem = max(0, granted - spent)
-                }
+                    let cycle = ResetCalendar.monthlyBillingCycle(
+                        anchor: cfg.validUntil ?? cfg.resetsAt,
+                        dateGranted: cfg.dateGranted,
+                        now: now
+                    )
+                    let granted = cycle.rolledOver
+                        ? (org.recurringMonthlyUSD ?? cfg.monthlyLimit ?? 100.0)
+                        : (cfg.monthlyLimit ?? org.recurringMonthlyUSD ?? 100.0)
 
-                let promo = PromotionalCreditInfo(
-                    name: "Crédits API (abonnement ChatGPT)",
-                    grantedUSD: granted,
-                    remainingUSD: rem,
-                    spentUSD: spent,
-                    dateGranted: cycle.rolledOver ? cycle.start : cfg.dateGranted,
-                    expiresAt: cycle.end,
-                    appliesTo: "API OpenAI (Responses, Agents, Images, Realtime · hors Codex via clé API)",
-                    isEstimated: cycle.isEstimated
-                )
-                let purchased = cfg.purchasedBalanceUSD.map {
-                    PurchasedCreditInfo(remainingUSD: $0, expiresAt: cfg.purchasedExpiresAt)
-                } ?? cached?.purchasedCredit
-                let totalBal = rem + (purchased?.remainingUSD ?? 0)
-                let isLive = cached != nil && (hasFreshLiveSpend || hasDirectKey)
-                let srcLabel: String = {
-                    if hasFreshLiveSpend { return "Admin API OpenAI" }
-                    if cached != nil { return "Clé vérifiée + suivi" }
-                    return "Suivi manuel"
-                }()
+                    let rem: Double
+                    let spent: Double
+                    let hasFreshLiveSpend = cached?.monthlySpendUSD != nil && (cached?.capturedAt ?? .distantPast) >= cycle.start
+                    if hasFreshLiveSpend, let liveSpend = cached?.monthlySpendUSD {
+                        spent = min(granted, max(0, liveSpend))
+                        rem = max(0, granted - spent)
+                    } else if cycle.rolledOver {
+                        spent = 0
+                        rem = granted
+                    } else if cfg.mode == .balance {
+                        rem = min(granted, max(0, cfg.manualBalance ?? granted))
+                        spent = max(0, granted - rem)
+                    } else {
+                        spent = min(granted, max(0, cfg.manualSpend ?? 0))
+                        rem = max(0, granted - spent)
+                    }
+
+                    promo = PromotionalCreditInfo(
+                        name: "Crédits API (abonnement ChatGPT)",
+                        grantedUSD: granted,
+                        remainingUSD: rem,
+                        spentUSD: spent,
+                        dateGranted: cycle.rolledOver ? cycle.start : cfg.dateGranted,
+                        expiresAt: cycle.end,
+                        appliesTo: "API OpenAI (Responses, Agents, Images, Realtime · hors Codex via clé API)",
+                        isEstimated: cycle.isEstimated
+                    )
+                    purchased = cfg.purchasedBalanceUSD.map {
+                        PurchasedCreditInfo(remainingUSD: $0, expiresAt: cfg.purchasedExpiresAt)
+                    } ?? cached?.purchasedCredit
+                    totalBal = rem + (purchased?.remainingUSD ?? 0)
+                    monthlySpend = hasFreshLiveSpend ? cached?.monthlySpendUSD : spent
+                    isLive = cached != nil && (hasFreshLiveSpend || hasDirectKey)
+                    srcLabel = hasFreshLiveSpend ? "Admin API OpenAI" : (cached != nil ? "Clé vérifiée + suivi" : "Suivi manuel")
+                }
 
                 pools.append(APICreditPoolReport(
                     orgID: org.id,
@@ -1202,7 +1236,7 @@ public actor AIMEngine {
                     promotionalCredit: promo,
                     purchasedCredit: purchased,
                     totalBalanceUSD: totalBal,
-                    monthlySpendUSD: hasFreshLiveSpend ? cached?.monthlySpendUSD : spent,
+                    monthlySpendUSD: monthlySpend,
                     syncedAt: cached?.capturedAt ?? now,
                     isLive: isLive,
                     sourceLabel: srcLabel,

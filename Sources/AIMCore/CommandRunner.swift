@@ -256,6 +256,13 @@ public struct HTTPResponse: Equatable, Sendable {
 
 public protocol HTTPFetching: Sendable {
     func get(url: URL, headers: [String: String], timeout: TimeInterval) async -> HTTPResponse
+    func post(url: URL, headers: [String: String], body: Data, timeout: TimeInterval) async -> HTTPResponse
+}
+
+public extension HTTPFetching {
+    func post(url: URL, headers: [String: String], body: Data, timeout: TimeInterval) async -> HTTPResponse {
+        HTTPResponse(status: 0, body: Data(), error: "POST non pris en charge")
+    }
 }
 
 public final class URLSessionHTTP: HTTPFetching, @unchecked Sendable {
@@ -266,8 +273,17 @@ public final class URLSessionHTTP: HTTPFetching, @unchecked Sendable {
     }
 
     public func get(url: URL, headers: [String: String], timeout: TimeInterval) async -> HTTPResponse {
+        await send(method: "GET", url: url, headers: headers, body: nil, timeout: timeout)
+    }
+
+    public func post(url: URL, headers: [String: String], body: Data, timeout: TimeInterval) async -> HTTPResponse {
+        await send(method: "POST", url: url, headers: headers, body: body, timeout: timeout)
+    }
+
+    private func send(method: String, url: URL, headers: [String: String], body: Data?, timeout: TimeInterval) async -> HTTPResponse {
         var request = URLRequest(url: url, timeoutInterval: timeout)
-        request.httpMethod = "GET"
+        request.httpMethod = method
+        request.httpBody = body
         request.cachePolicy = .reloadIgnoringLocalCacheData
         for (key, value) in headers {
             request.setValue(value, forHTTPHeaderField: key)

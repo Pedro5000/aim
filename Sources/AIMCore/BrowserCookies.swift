@@ -17,6 +17,19 @@ public struct BrowserCookieCandidate: Equatable, Sendable {
     }
 }
 
+/// An OpenAI Platform OAuth onboarding session discovered in a browser's localStorage.
+public struct OpenAIPlatformBrowserSession: Equatable, Sendable {
+    public var label: String
+    public var accessToken: String
+    public var activeOrgID: String?
+
+    public init(label: String, accessToken: String, activeOrgID: String? = nil) {
+        self.label = label
+        self.accessToken = accessToken
+        self.activeOrgID = activeOrgID
+    }
+}
+
 /// Non-blocking cache for the macOS `Chrome Safe Storage` Keychain secret so a pending
 /// user authorization sheet never stalls unrelated quota collectors.
 private final class ChromeKeychainCache: @unchecked Sendable {
@@ -195,6 +208,219 @@ public enum BrowserCookieReader {
         }
 
         return candidates
+    }
+
+    // MARK: - OpenAI Platform browser localStorage (Firefox & Safari)
+
+    /// Scans Firefox and Safari `platform.openai.com` localStorage for signed-in sessions.
+    public static func openAIPlatformBrowserSessions(home: String) -> [OpenAIPlatformBrowserSession] {
+        var out: [OpenAIPlatformBrowserSession] = []
+        var seenTokens = Set<String>()
+
+        // 1. Firefox profiles (`storage/default/https+++platform.openai.com/ls/data.sqlite`)
+        let ffRoot = (home as NSString).appendingPathComponent("Library/Application Support/Firefox/Profiles")
+        if let dirs = try? FileManager.default.contentsOfDirectory(atPath: ffRoot) {
+            for dir in dirs.sorted() {
+                let lsPath = ((ffRoot as NSString).appendingPathComponent(dir) as NSString)
+                    .appendingPathComponent("storage/default/https+++platform.openai.com/ls/data.sqlite")
+                guard FileManager.default.isReadableFile(atPath: lsPath),
+                      let session = readFirefoxOpenAISession(databasePath: lsPath),
+                      seenTokens.insert(session.accessToken).inserted else {
+                    continue
+                }
+                out.append(session)
+            }
+        }
+
+        // 2. Safari WebKit WebsiteData (`origin` file mentioning `platform.openai.com` + `LocalStorage/localstorage.sqlite3`)
+        let safariWebData = (home as NSString)
+            .appendingPathComponent("Library/Containers/com.apple.Safari/Data/Library/WebKit/WebsiteData/Default")
+        for lsPath in safariOpenAILocalStoragePaths(root: safariWebData) {
+            guard let session = readSafariOpenAISession(databasePath: lsPath),
+                  seenTokens.insert(session.accessToken).inserted else {
+                continue
+            }
+            out.append(session)
+        }
+
+        return out
+    }
+
+    /// Reads `oai-auth:onboard` and `oai/activeOrg` from a Firefox `ls/data.sqlite` database.
+    public static func readFirefoxOpenAISession(databasePath: String) -> OpenAIPlatformBrowserSession? {
+        withCopiedSQLite(at: databasePath) { db -> OpenAIPlatformBrowserSession? in
+            let sql = "SELECT key, value, compression_type, conversion_type FROM data WHERE key IN ('oai-auth:onboard', 'oai/activeOrg');"
+            var stmt: OpaquePointer?
+            guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return nil }
+            defer { sqlite3_finalize(stmt) }
+
+            var values: [String: String] = [:]
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                guard let keyPtr = sqlite3_column_text(stmt, 0) else { continue }
+                let key = String(cString: keyPtr)
+                let blobBytes = sqlite3_column_bytes(stmt, 1)
+                guard blobBytes > 0, let blobPtr = sqlite3_column_blob(stmt, 1) else { continue }
+                let rawBlob = Data(bytes: blobPtr, count: Int(blobBytes))
+                let compType = Int(sqlite3_column_int(stmt, 2))
+                let convType = Int(sqlite3_column_int(stmt, 3))
+
+                let payload: Data
+                if compType == 1 {
+                    guard let decompressed = snappyDecompress(rawBlob) else { continue }
+                    payload = decompressed
+                } else {
+                    payload = rawBlob
+                }
+                let text = convType == 0
+                    ? String(data: payload, encoding: .utf16LittleEndian)
+                    : String(data: payload, encoding: .utf8)
+                if let text { values[key] = text }
+            }
+            return buildOpenAISession(label: "Firefox", onboardJSON: values["oai-auth:onboard"], activeOrgRaw: values["oai/activeOrg"])
+        } ?? nil
+    }
+
+    /// Reads `oai-auth:onboard` and `oai/activeOrg` from a Safari `localstorage.sqlite3` database.
+    public static func readSafariOpenAISession(databasePath: String) -> OpenAIPlatformBrowserSession? {
+        withCopiedSQLite(at: databasePath) { db -> OpenAIPlatformBrowserSession? in
+            let sql = "SELECT key, value FROM ItemTable WHERE key IN ('oai-auth:onboard', 'oai/activeOrg');"
+            var stmt: OpaquePointer?
+            guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return nil }
+            defer { sqlite3_finalize(stmt) }
+
+            var values: [String: String] = [:]
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                guard let keyPtr = sqlite3_column_text(stmt, 0) else { continue }
+                let key = String(cString: keyPtr)
+                let blobBytes = sqlite3_column_bytes(stmt, 1)
+                guard blobBytes > 0, let blobPtr = sqlite3_column_blob(stmt, 1) else { continue }
+                let data = Data(bytes: blobPtr, count: Int(blobBytes))
+                if let text = String(data: data, encoding: .utf16LittleEndian) ?? String(data: data, encoding: .utf8) {
+                    values[key] = text
+                }
+            }
+            return buildOpenAISession(label: "Safari", onboardJSON: values["oai-auth:onboard"], activeOrgRaw: values["oai/activeOrg"])
+        } ?? nil
+    }
+
+    /// Decompresses raw Snappy blocks (used by Firefox `ls/data.sqlite` `compression_type = 1`).
+    public static func snappyDecompress(_ src: Data) -> Data? {
+        let bytes = [UInt8](src)
+        guard !bytes.isEmpty else { return nil }
+
+        // Read uncompressed length varint
+        var idx = 0
+        var uncompressedLength = 0
+        var shift = 0
+        while idx < bytes.count {
+            let b = bytes[idx]; idx += 1
+            uncompressedLength |= Int(b & 0x7F) << shift
+            if (b & 0x80) == 0 { break }
+            shift += 7
+            if shift > 28 { return nil }
+        }
+        guard uncompressedLength >= 0, uncompressedLength <= 4 * 1024 * 1024 else { return nil }
+
+        var out: [UInt8] = []
+        out.reserveCapacity(uncompressedLength)
+
+        while idx < bytes.count {
+            let tag = bytes[idx]; idx += 1
+            let tagType = tag & 0x03
+            if tagType == 0 {
+                // Literal
+                var length = Int(tag >> 2)
+                if length < 60 {
+                    length += 1
+                } else {
+                    let extraBytes = length - 59
+                    guard idx + extraBytes <= bytes.count else { return nil }
+                    var len = 0
+                    for bIdx in 0..<extraBytes {
+                        len |= Int(bytes[idx + bIdx]) << (8 * bIdx)
+                    }
+                    idx += extraBytes
+                    length = len + 1
+                }
+                guard length > 0, idx + length <= bytes.count, out.count + length <= uncompressedLength else { return nil }
+                out.append(contentsOf: bytes[idx..<(idx + length)])
+                idx += length
+            } else {
+                // Copy with 1-, 2-, or 4-byte offset
+                let length: Int
+                let offset: Int
+                if tagType == 1 {
+                    guard idx < bytes.count else { return nil }
+                    length = Int((tag >> 2) & 0x07) + 4
+                    offset = (Int(tag & 0xE0) << 3) | Int(bytes[idx])
+                    idx += 1
+                } else if tagType == 2 {
+                    guard idx + 2 <= bytes.count else { return nil }
+                    length = Int(tag >> 2) + 1
+                    offset = Int(bytes[idx]) | (Int(bytes[idx + 1]) << 8)
+                    idx += 2
+                } else {
+                    guard idx + 4 <= bytes.count else { return nil }
+                    length = Int(tag >> 2) + 1
+                    offset = Int(bytes[idx])
+                        | (Int(bytes[idx + 1]) << 8)
+                        | (Int(bytes[idx + 2]) << 16)
+                        | (Int(bytes[idx + 3]) << 24)
+                    idx += 4
+                }
+                guard offset > 0, offset <= out.count, out.count + length <= uncompressedLength else { return nil }
+                for _ in 0..<length {
+                    out.append(out[out.count - offset])
+                }
+            }
+        }
+        guard out.count == uncompressedLength else { return nil }
+        return Data(out)
+    }
+
+    private static func buildOpenAISession(
+        label: String,
+        onboardJSON: String?,
+        activeOrgRaw: String?
+    ) -> OpenAIPlatformBrowserSession? {
+        guard let onboardJSON, let data = onboardJSON.data(using: .utf8),
+              let root = JSON.parse(data),
+              let token = root["accessToken"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !token.isEmpty else {
+            return nil
+        }
+        let cleanedOrg = activeOrgRaw?
+            .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\"")))
+        return OpenAIPlatformBrowserSession(
+            label: label,
+            accessToken: token,
+            activeOrgID: (cleanedOrg?.isEmpty == false) ? cleanedOrg : nil
+        )
+    }
+
+    private static func safariOpenAILocalStoragePaths(root: String) -> [String] {
+        let fm = FileManager.default
+        guard let topDirs = try? fm.contentsOfDirectory(atPath: root) else { return [] }
+        let needle = Data("platform.openai.com".utf8)
+        var paths: [String] = []
+        for top in topDirs.sorted() {
+            let topPath = (root as NSString).appendingPathComponent(top)
+            guard let subDirs = try? fm.contentsOfDirectory(atPath: topPath) else { continue }
+            for sub in subDirs.sorted() {
+                let subPath = (topPath as NSString).appendingPathComponent(sub)
+                let originPath = (subPath as NSString).appendingPathComponent("origin")
+                guard let originData = try? Data(contentsOf: URL(fileURLWithPath: originPath)),
+                      originData.range(of: needle) != nil else {
+                    continue
+                }
+                let lsPath = ((subPath as NSString).appendingPathComponent("LocalStorage") as NSString)
+                    .appendingPathComponent("localstorage.sqlite3")
+                if fm.isReadableFile(atPath: lsPath) {
+                    paths.append(lsPath)
+                }
+            }
+        }
+        return paths
     }
 
     /// Copies a Firefox `cookies.sqlite` (with WAL/SHM if present) to a private temp directory
