@@ -1,7 +1,7 @@
 import Foundation
 
 public enum AIMVersion {
-    public static let current = "3.0.0"
+    public static let current = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
     public static let keychainService = "com.aim.monitor"
 }
 

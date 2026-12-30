@@ -347,29 +347,29 @@ struct DashboardView: View {
 
             Rectangle().fill(t.hairline).frame(height: 1)
 
-            // Bottom Utility Footer
-            UpdateButton().padding(.top, 8)
-            HStack(spacing: 6) {
-                Button {
-                    model.copyAgentExportPath()
-                } label: {
-                    Label("quotas.json", systemImage: "curlybraces")
-                        .font(.system(size: 10.5, weight: .medium))
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.aimGhost)
-                .controlSize(.small)
-                .help("Copier le chemin de l'export JSON pour agents IA")
+            VStack(spacing: 7) {
+                UpdateButton()
 
-                Button {
-                    openSettingsWindow()
-                } label: {
-                    Image(systemName: "gearshape")
+                HStack(spacing: 6) {
+                    Button {
+                        model.copyAgentExportPath()
+                    } label: {
+                        Label("quotas.json", systemImage: "curlybraces")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .help("Copier le chemin de l'export JSON pour agents IA")
+
+                    Button {
+                        openSettingsWindow()
+                    } label: {
+                        Image(systemName: "gearshape")
+                    }
+                    .help("Réglages (⌘,)")
                 }
-                .buttonStyle(.aimGhost)
-                .controlSize(.small)
-                .help("Réglages (⌘,)")
             }
+            .buttonStyle(.aimGhost)
+            .controlSize(.small)
             .padding(11)
         }
         .frame(width: 224)

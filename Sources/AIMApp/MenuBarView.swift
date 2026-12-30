@@ -1062,6 +1062,7 @@ struct MenuBarPopoverView: View {
 
             Spacer()
             UpdateButton(compact: true)
+                .buttonStyle(.plain)
 
             Button {
                 openSettings()

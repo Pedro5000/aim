@@ -6,7 +6,7 @@ import AIMCore
 final class AppUpdater {
     static let shared = AppUpdater()
     private static let releases = "https://github.com/Pedro5000/aim/releases"
-    private let current = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
+    private let current = AIMVersion.current
     private var available: AppRelease?
     private var phase: String?
     private var checked = false
@@ -145,9 +145,8 @@ struct UpdateButton: View {
                 }
                 if !compact { Text(updater.title) }
             }
-            .frame(minWidth: 24, minHeight: 24)
+            .frame(minWidth: 24, maxWidth: compact ? nil : .infinity, minHeight: compact ? 24 : 18)
         }
-        .buttonStyle(.plain)
         .font(.system(size: 11, weight: .medium))
         .disabled(updater.busy)
         .accessibilityLabel(updater.title)
