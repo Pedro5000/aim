@@ -32,7 +32,7 @@ enum SidebarTab: String, CaseIterable, Identifiable {
 
     var subtitle: String {
         switch self {
-        case .overview: return "Quotas temps réel, marges et cadence"
+        case .overview: return "Quotas, marges et cadence"
         case .apiKeys: return "Crédits offerts, prépayés, clés API et export agent"
         case .validities: return "Expirations, renouvellements et prochains resets"
         case .projects: return "Projets à exploiter dès qu'un quota expire"
@@ -170,7 +170,7 @@ struct DashboardView: View {
                         Circle()
                             .fill(model.isRefreshing ? AIMPalette.warm : AIMPalette.surplus)
                             .frame(width: 6, height: 6)
-                        Text(model.isRefreshing ? "Actualisation…" : "En direct · \(model.state.generatedAt.formatted(date: .omitted, time: .shortened))")
+                        RefreshAge(model: model)
                             .font(.system(size: 10))
                             .monospacedDigit()
                             .foregroundStyle(.secondary)
@@ -314,8 +314,7 @@ struct DashboardView: View {
                                         Text(rank.title)
                                             .font(.system(size: 11.5, weight: .medium))
                                             .foregroundStyle(.primary.opacity(isHovered ? 1.0 : 0.88))
-                                            .lineLimit(1)
-                                            .truncationMode(.tail)
+                                            .fixedSize(horizontal: false, vertical: true)
                                         Spacer(minLength: 4)
                                         Text("+\(Int(rank.surplusPercent.rounded()))%")
                                             .font(.system(size: 11, weight: .bold, design: .rounded))
@@ -767,11 +766,7 @@ struct DashboardView: View {
                                     .fixedSize()
                                 }
                             }
-                            LazyVGrid(
-                                columns: [GridItem(.adaptive(minimum: 310, maximum: 520), spacing: 14, alignment: .top)],
-                                alignment: .leading,
-                                spacing: 14
-                            ) {
+                            AccountGrid {
                                 ForEach(section.accounts) { account in
                                     let matchingPool = model.state.apiPools.first(where: {
                                         $0.orgID == account.accountID || $0.profileID == account.accountID

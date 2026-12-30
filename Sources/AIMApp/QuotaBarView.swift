@@ -126,87 +126,122 @@ struct LiveValidityCountdownText: View {
     }
 }
 
-struct QuotaWindowRow: View {
-    var window: WindowMetrics
-    var compact: Bool = false
+struct QuotaWindows: View {
+    let windows: [WindowMetrics]
 
+    var body: some View {
+        let shared = windows.sharedWeeklyReset
+        let parent = windows.first { $0.isCurrentWeekly }
+        VStack(alignment: .leading, spacing: 9) {
+            ForEach(windows) { window in
+                let weekly = window.kind == .weekly || window.kind == .scopedWeekly
+                QuotaWindowRow(window: window, hideReset: weekly && shared != nil, parent: parent)
+            }
+            if let shared {
+                ResetLine(date: shared, shared: true)
+            }
+        }
+    }
+}
+
+private struct ResetLine: View {
+    let date: Date
+    var shared = false
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 60)) { context in
+            HStack(spacing: 5) {
+                Image(systemName: "arrow.clockwise")
+                Text((shared ? "Réinit. commune · " : "") + AIMFormat.compactReset(date, now: context.date))
+                    .monospacedDigit()
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .font(.system(size: 10.5, weight: .medium))
+            .foregroundStyle(.secondary)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(helpText)
+        .help(helpText)
+    }
+
+    private var helpText: String {
+        (shared ? "Réinitialisation commune des quotas hebdomadaires" : "Réinitialisation")
+            + " · " + date.formatted(date: .complete, time: .shortened)
+    }
+}
+
+private struct QuotaWindowRow: View {
+    let window: WindowMetrics
+    let hideReset: Bool
+    let parent: WindowMetrics?
     private var risk: LossRisk { window.lossRisk(now: Date()) }
 
-    private var tint: Color {
-        AIMPalette.color(for: risk).opacity(risk.isInactive ? 0.55 : 1)
+    private var limitation: String? {
+        guard window.kind == .scopedWeekly, !window.isBlockedByParent,
+              let parent, let cap = parent.remainingPercent, let rem = window.remainingPercent,
+              cap < rem else { return nil }
+        return "Limité par \(parent.label)"
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: compact ? 3 : 4) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(window.label)
-                    .font(.system(size: compact ? 11 : 12, weight: .semibold))
-                    .foregroundStyle(risk.isInactive ? Color.secondary : Color.primary.opacity(0.92))
-                    .lineLimit(1)
-
-                if !compact { statusBadge }
-
-                Spacer(minLength: 4)
-
-                readoutView
-            }
-
-            if let remaining = window.remainingPercent, !window.isBlockedByParent {
-                PrecisionQuotaBar(
-                    remainingFraction: remaining / 100.0,
-                    expectedRemainingFraction: window.expectedRemainingPercent.map { $0 / 100.0 },
-                    tint: tint,
-                    barHeight: compact ? 4.5 : 6
-                )
-                .animation(.spring(response: 0.6, dampingFraction: 0.86), value: remaining)
-                .help(barTooltip)
-            }
-
-            if !compact {
-                // Side by side when both fit, otherwise the deadline goes under the caption instead of truncating.
-                ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        captionText.lineLimit(1).fixedSize()
-                        Spacer(minLength: 4)
-                        deadlineText.fixedSize()
-                    }
-                    VStack(alignment: .leading, spacing: 2) {
-                        captionText
-                            .lineLimit(2)
-                            .fixedSize(horizontal: false, vertical: true)
-                        deadlineText.lineLimit(1)
-                    }
+        VStack(alignment: .leading, spacing: 3) {
+            ViewThatFits(in: .horizontal) {
+                gaugeHeader(compact: false)
+                gaugeHeader(compact: true)
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack { title; Spacer(minLength: 4); readout(compact: true) }
+                    status
                 }
             }
+            .frame(minHeight: 19)
+            if window.isBlockedByParent {
+                Color.clear.frame(height: 11).accessibilityHidden(true)
+            } else if let remaining = window.remainingPercent {
+                PrecisionQuotaBar(
+                    remainingFraction: remaining / 100,
+                    expectedRemainingFraction: window.expectedRemainingPercent.map { $0 / 100 },
+                    tint: AIMPalette.color(for: risk).opacity(risk.isInactive ? 0.55 : 1),
+                    barHeight: 6
+                )
+                .animation(.spring(response: 0.6, dampingFraction: 0.86), value: remaining)
+            }
+            if let balance = window.balanceText, window.remainingPercent != nil {
+                Text(balance).font(.system(size: 11)).foregroundStyle(.secondary)
+            } else if !window.hasSignal, let detail = window.detail {
+                Text(detail).font(.system(size: 11)).foregroundStyle(.secondary)
+            }
+            if let until = window.validUntil, window.kind == .trial || window.kind == .monthly {
+                LiveDeadlineText(date: until, prefix: "Validité · ", showCountdown: false, short: true)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(risk == .imminent ? AIMPalette.critical : .secondary)
+            } else if !hideReset, let date = window.resetsAt, !window.isExpired {
+                ResetLine(date: date)
+            }
         }
+        .fixedSize(horizontal: false, vertical: true)
+        .contentShape(Rectangle())
+        .help(details)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(accessibilityText)
+        .accessibilityHint(details)
     }
 
-    @ViewBuilder
-    private var captionText: some View {
-        if let line = secondaryCaption {
-            Text(line)
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
+    private func gaugeHeader(compact: Bool) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            title.fixedSize()
+            status
+            Spacer(minLength: 2)
+            readout(compact: compact).fixedSize()
         }
     }
 
-    @ViewBuilder
-    private var deadlineText: some View {
-        if let validUntil = window.validUntil, window.kind == .trial || window.kind == .monthly {
-            LiveDeadlineText(date: validUntil, prefix: "Validité : ", showCountdown: false, short: true)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(risk == .imminent ? AIMPalette.critical : .secondary)
-        } else if let resetsAt = window.resetsAt, !window.isExpired {
-            LiveDeadlineText(date: resetsAt, prefix: "Réinitialisation ", short: true)
-                .font(.system(size: 11))
-                .foregroundStyle(risk == .imminent ? AIMPalette.critical : .secondary)
-        }
+    private var title: some View {
+        Text(window.label)
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(risk.isInactive ? Color.secondary : Color.primary.opacity(0.92))
+            .fixedSize(horizontal: false, vertical: true)
     }
 
-    @ViewBuilder
-    private var statusBadge: some View {
+    @ViewBuilder private var status: some View {
         switch risk {
         case .blocked:
             PillBadge(text: window.blockedReason ?? "Bloqué", color: .secondary)
@@ -214,79 +249,58 @@ struct QuotaWindowRow: View {
             PillBadge(text: "Épuisé", color: .secondary)
         case .unknown where window.isExpired:
             PillBadge(text: "Échu", color: .secondary)
-        case .imminent:
-            PillBadge(text: AIMPalette.label(for: risk, deadline: window.lossDeadline), color: AIMPalette.critical)
-        case .likely:
-            PillBadge(text: risk.label, color: AIMPalette.warm)
-        case .available where window.isUnderUsed:
-            if let surplus = window.surplusPercent {
-                PillBadge(text: "+\(Int(surplus.rounded())) % d'avance", color: AIMPalette.surplus)
-            }
+        case .imminent, .likely:
+            PillBadge(text: AIMPalette.label(for: risk, deadline: window.lossDeadline), color: AIMPalette.color(for: risk))
         default:
-            EmptyView()
+            if let limitation {
+                Text(limitation)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .fixedSize()
+            }
         }
     }
 
-    @ViewBuilder
-    private var readoutView: some View {
+    @ViewBuilder private func readout(compact: Bool) -> some View {
         if let rem = window.remainingPercent {
-            HStack(spacing: 3) {
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
                 Text(AIMFormat.percent(rem))
-                    .font(.system(size: compact ? 11.5 : 13, weight: .bold, design: .rounded))
-                    .monospacedDigit()
+                    .font(.system(size: 13, weight: .bold, design: .rounded))
                     .foregroundStyle(risk.isInactive ? Color.secondary : (risk == .imminent ? AIMPalette.critical : Color.primary))
                     .strikethrough(window.isBlockedByParent)
                     .contentTransition(.numericText())
                     .animation(.snappy(duration: 0.35), value: rem)
-                Text(window.isBlockedByParent ? "bloqué" : "restant")
-                    .font(.system(size: compact ? 9.5 : 10.5))
-                    .foregroundStyle(.secondary)
+                if !window.isBlockedByParent && !compact {
+                    Text("restants").font(.system(size: 10.5)).foregroundStyle(.secondary)
+                }
+                if let delta = window.paceDifference, delta != 0 {
+                    let suffix = delta > 0 && !compact ? " d’avance" : ""
+                    Text("· \(delta > 0 ? "+" : "−")\(abs(delta)) pt\(abs(delta) > 1 ? "s" : "")\(suffix)")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(window.isUnderUsed && !risk.isUrgent ? AIMPalette.surplus : Color.secondary)
+                }
             }
+            .monospacedDigit()
             .fixedSize()
-        } else if let balance = window.balanceText {
-            Text(balance)
-                .font(.system(size: compact ? 11 : 12.5, weight: .bold, design: .rounded))
-                .monospacedDigit()
-                .foregroundStyle(.primary)
-                .fixedSize()
         } else {
-            HStack(spacing: 4) {
-                Text("—")
-                    .font(.system(size: compact ? 11.5 : 13, weight: .bold, design: .rounded))
-                Text("Inconnu")
-                    .font(.system(size: compact ? 9.5 : 10.5))
-            }
-            .foregroundStyle(.secondary)
-            .fixedSize()
+            Text(window.balanceText ?? "Non relevé")
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(window.balanceText == nil ? Color.secondary : Color.primary)
+                .monospacedDigit()
         }
     }
 
-    private var secondaryCaption: String? {
-        if let balance = window.balanceText, window.usedPercent != nil {
-            return balance
-        }
-        if window.kind == .trial || window.usedPercent == nil {
-            return window.detail ?? window.summaryLine
-        }
-        return window.summaryLine ?? window.detail
-    }
-
-    private var barTooltip: String {
-        var parts: [String] = []
-        if let rem = window.remainingPercent {
-            parts.append("Restant : \(AIMFormat.percent(rem))")
-        }
+    private var details: String {
+        var lines = [window.summaryLine, window.detail, limitation].compactMap { $0 }
         if let expected = window.expectedRemainingPercent {
-            parts.append("Repère : \(AIMFormat.percent(expected)) attendus à ce stade du cycle")
+            lines.append("Solde attendu à ce stade : \(AIMFormat.percent(expected))")
         }
-        if let surplus = window.surplusPercent, surplus >= 1, !window.isBlockedByParent {
-            parts.append("Avance sur le rythme : +\(Int(surplus.rounded())) pts")
+        if let delta = window.paceDifference, delta != 0 {
+            lines.append("\(abs(delta)) point\(abs(delta) == 1 ? "" : "s") \(delta > 0 ? "d’avance" : "sous le solde attendu")")
         }
-        return parts.joined(separator: " · ")
-    }
-
-    private var accessibilityText: String {
-        let pct = window.remainingPercent.map { "\(AIMFormat.percent($0)) restant" } ?? window.balanceText ?? "solde inconnu"
-        return "\(window.label), \(pct), \(risk.label)"
+        if let date = window.resetsAt {
+            lines.append("Réinitialisation · \(date.formatted(date: .complete, time: .shortened))")
+        }
+        return lines.isEmpty ? risk.label : lines.joined(separator: "\n")
     }
 }

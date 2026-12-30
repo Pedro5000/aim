@@ -98,11 +98,7 @@ struct ProviderFocusView: View {
                     .frame(maxWidth: .infinity)
                 }
             } else {
-                LazyVGrid(
-                    columns: [GridItem(.adaptive(minimum: 310, maximum: 520), spacing: 14, alignment: .top)],
-                    alignment: .leading,
-                    spacing: 14
-                ) {
+                AccountGrid {
                     ForEach(filteredAccounts) { account in
                         let matchingPool = model.state.apiPools.first(where: {
                             $0.orgID == account.accountID || $0.profileID == account.accountID
@@ -173,9 +169,8 @@ struct ProviderFocusView: View {
 
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 6) {
-                            Text(pool.displayName)
+                            CopyableIdentity(pool.displayName, id: pool.orgID)
                                 .font(.system(size: 13, weight: .semibold))
-                                .lineLimit(1)
                             PillBadge(
                                 text: isPaid ? "Crédit payé" : "Offerts",
                                 color: badgeColor
@@ -198,7 +193,7 @@ struct ProviderFocusView: View {
                             Text("sur \(AIMFormat.amount(promo.grantedUSD, unit: "USD"))")
                                 .font(.system(size: 10))
                                 .foregroundStyle(.secondary)
-                        } else if let paid = pool.purchasedCredit {
+                        } else if isPaid, let paid = pool.purchasedCredit {
                             Text(AIMFormat.amount(paid.remainingUSD, unit: "USD"))
                                 .font(.system(size: 14, weight: .bold, design: .rounded))
                                 .monospacedDigit()
@@ -208,8 +203,8 @@ struct ProviderFocusView: View {
                                 .foregroundStyle(.tertiary)
                         } else {
                             PillBadge(
-                                text: pool.isLive ? "En direct" : pool.sourceLabel,
-                                color: pool.isLive ? AIMPalette.surplus : .secondary
+                                text: isPaid && pool.providerFamily == "gemini" ? "Post-payé" : "Non relevé",
+                                color: .secondary
                             )
                         }
                     }

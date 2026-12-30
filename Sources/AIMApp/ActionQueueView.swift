@@ -10,9 +10,6 @@ struct ActionQueueView: View {
 
     @State private var showAll = false
 
-    private static let collapsedCount = 4
-    private static let maxUrgentShown = 6
-
     private var actions: [UsageAction] {
         UsageActionEngine.actions(in: model.state, family: family, now: Date())
     }
@@ -20,31 +17,16 @@ struct ActionQueueView: View {
     var body: some View {
         let all = actions
         let urgentCount = all.filter { $0.risk.isUrgent }.count
-        let collapsed = min(all.count, max(Self.collapsedCount, min(urgentCount, Self.maxUrgentShown)))
-        let shown = showAll ? all : Array(all.prefix(collapsed))
-        let hidden = all.count - collapsed
+        let shown = all.visibleRecommendations(expanded: showAll)
+        let hidden = all.count - urgentCount
 
         VStack(alignment: .leading, spacing: 10) {
             SectionTitleRow(
                 title: "À utiliser maintenant",
-                trailing: urgentCount > 0
-                    ? "\(urgentCount) à risque"
-                    : (all.isEmpty ? nil : "\(all.count) disponible\(all.count > 1 ? "s" : "")")
+                trailing: urgentCount > 0 ? "\(urgentCount) à risque" : "Aucune urgence"
             )
 
-            if all.isEmpty {
-                SurfaceCard(padding: 14) {
-                    HStack(spacing: 10) {
-                        Image(systemName: "checkmark.circle")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                        Text("Rien ne risque de se perdre d'ici \(model.state.settings.expiryWarningDays) jours, et aucun quota n'a de marge notable.")
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-            } else {
+            if !all.isEmpty {
                 SurfaceCard(padding: 0) {
                     VStack(spacing: 0) {
                         ForEach(Array(shown.enumerated()), id: \.element.id) { index, action in
@@ -52,12 +34,12 @@ struct ActionQueueView: View {
                             row(action)
                         }
                         if hidden > 0 {
-                            Divider().opacity(0.4)
+                            if !shown.isEmpty { Divider().opacity(0.4) }
                             Button {
                                 withAnimation(.easeOut(duration: 0.18)) { showAll.toggle() }
                             } label: {
                                 HStack(spacing: 5) {
-                                    Text(showAll ? "Réduire" : "Tout afficher · \(hidden) de plus")
+                                    Text(showAll ? "Masquer les suggestions" : "Voir \(hidden) suggestion\(hidden > 1 ? "s" : "")")
                                         .font(.system(size: 11.5, weight: .semibold))
                                     Image(systemName: showAll ? "chevron.up" : "chevron.down")
                                         .font(.system(size: 9.5, weight: .bold))
@@ -73,6 +55,7 @@ struct ActionQueueView: View {
                 }
             }
         }
+        .onChange(of: family) { showAll = false }
     }
 
     private func row(_ action: UsageAction) -> some View {
@@ -91,25 +74,24 @@ struct ActionQueueView: View {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(action.title)
                         .font(.system(size: 12.5, weight: .semibold))
-                        .lineLimit(1)
+                        .fixedSize(horizontal: false, vertical: true)
                     Text(action.resource)
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(action.amount)
                         .font(.system(size: 14, weight: .bold, design: .rounded))
                         .monospacedDigit()
                         .foregroundStyle(action.risk == .imminent ? AIMPalette.critical : Color.primary)
-                    Text(action.resource.hasPrefix("Crédits") || action.resource == "Claude Duet" ? "restants" : "restant")
+                    Text("restants")
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                     if !action.notes.isEmpty {
                         Text("· " + action.notes.joined(separator: " · "))
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(.secondary)
-                            .lineLimit(2)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -117,10 +99,9 @@ struct ActionQueueView: View {
                     HStack(spacing: 4) {
                         Image(systemName: "arrow.turn.down.right")
                             .font(.system(size: 9.5, weight: .semibold))
-                        Text("Tâche prête : \(task)")
+                        Text("Tâche prête · \(task)")
                             .font(.system(size: 11))
-                            .lineLimit(1)
-                            .truncationMode(.tail)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     .foregroundStyle(.secondary)
                 }

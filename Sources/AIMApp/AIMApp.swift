@@ -72,6 +72,7 @@ enum NotificationManager {
 final class AppModel {
     var state: DashboardState
     var isRefreshing = false
+    private(set) var lastRefreshAt: Date?
     var statusMessage: String?
     var launchDraft: LaunchDraft?
     var quickEditTarget: QuickEditTarget?
@@ -132,6 +133,7 @@ final class AppModel {
         Task {
             let next = await engine.refresh()
             self.state = next
+            self.lastRefreshAt = Date()
             self.secretOrigins = await engine.secretOrigins()
             self.isRefreshing = false
             let toNotify = await engine.drainNewNotifiableOpportunities(from: next)

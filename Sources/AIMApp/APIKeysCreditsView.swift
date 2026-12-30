@@ -45,8 +45,8 @@ struct APIKeysCreditsView: View {
         model.state.localEnvKeys.filter { ($0.assignedOrgID ?? "").isEmpty }
     }
 
-    private var totalPaidOnlyUSD: Double {
-        model.state.totalPaidBalanceUSD
+    private var totalPaidOnlyUSD: Double? {
+        model.state.paidPools.contains { $0.purchasedCredit != nil } ? model.state.totalPaidBalanceUSD : nil
     }
 
     private var totalPurchasedOnPromoOrgsUSD: Double {
@@ -176,6 +176,7 @@ struct APIKeysCreditsView: View {
     // MARK: - Hero Summary Row
 
     private var heroSummaryRow: some View {
+        let count = model.state.promotionalPools.filter { $0.promotionalCredit != nil }.count
         let rem = model.state.totalPromotionalRemainingUSD
         let granted = model.state.totalPromotionalGrantedUSD
         let spent = model.state.totalPromotionalSpentUSD
@@ -184,30 +185,38 @@ struct APIKeysCreditsView: View {
         return HStack(spacing: 12) {
             SurfaceCard(accent: AIMPalette.consoleBlue, padding: 14) {
                 HStack(spacing: 14) {
-                    CircularCreditRing(
-                        remainingFraction: frac,
-                        tint: frac > 0.25 ? AIMPalette.surplus : AIMPalette.warm,
-                        size: 44,
-                        lineWidth: 4.5
-                    )
+                    if granted > 0 {
+                        CircularCreditRing(
+                            remainingFraction: frac,
+                            tint: frac > 0.25 ? AIMPalette.surplus : AIMPalette.warm,
+                            size: 44,
+                            lineWidth: 4.5
+                        )
+                    }
                     VStack(alignment: .leading, spacing: 3) {
                         Text("CRÉDITS OFFERTS RESTANTS")
                             .font(.system(size: 10, weight: .bold))
                             .foregroundStyle(.secondary)
                             .tracking(0.8)
-                        HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            Text(AIMFormat.amount(rem, unit: "USD"))
-                                .font(.system(size: 24, weight: .bold, design: .rounded))
-                                .monospacedDigit()
-                            Text("/ \(AIMFormat.amount(granted, unit: "USD"))")
-                                .font(.system(size: 12.5, weight: .medium, design: .rounded))
+                        if count > 0 {
+                            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                Text(AIMFormat.amount(rem, unit: "USD"))
+                                    .font(.system(size: 24, weight: .bold, design: .rounded))
+                                    .monospacedDigit()
+                                Text("/ \(AIMFormat.amount(granted, unit: "USD"))")
+                                    .font(.system(size: 12.5, weight: .medium, design: .rounded))
+                                    .foregroundStyle(.secondary)
+                                    .monospacedDigit()
+                            }
+                            Text("Dépensé \(AIMFormat.amount(spent, unit: "USD")) · \(count)/\(model.state.promotionalPools.count) soldes relevés")
+                                .font(.system(size: 11))
                                 .foregroundStyle(.secondary)
                                 .monospacedDigit()
+                        } else {
+                            Text("Non relevé")
+                                .font(.system(size: 19, weight: .semibold, design: .rounded))
+                                .foregroundStyle(.secondary)
                         }
-                        Text("Dépensé : \(AIMFormat.amount(spent, unit: "USD")) sur \(model.state.promotionalPools.count) pools")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                            .monospacedDigit()
                     }
                     Spacer(minLength: 0)
                 }
@@ -228,7 +237,7 @@ struct APIKeysCreditsView: View {
                                 .tracking(0.8)
                         }
                         let configuredCount = model.state.paidPools.filter { $0.isLive || !$0.keys.isEmpty }.count
-                        Text(totalPaidOnlyUSD > 0 ? AIMFormat.amount(totalPaidOnlyUSD, unit: "USD") : "\(configuredCount) / \(model.state.paidPools.count) actives")
+                        Text(AIMFormat.reportedUSD(totalPaidOnlyUSD))
                             .font(.system(size: 22, weight: .bold, design: .rounded))
                             .monospacedDigit()
                         let extraNote: String = {
@@ -237,10 +246,10 @@ struct APIKeysCreditsView: View {
                             let suffix = families == ["anthropic"] ? "Anthropic" : (families == ["openai"] ? "OpenAI" : "pools offerts")
                             return " · +\(AIMFormat.amount(totalPurchasedOnPromoOrgsUSD, unit: "USD")) \(suffix)"
                         }()
-                        Text(totalPaidOnlyUSD > 0 ? "\(configuredCount) / \(model.state.paidPools.count) configurées\(extraNote)" : "Prépayé xAI live\(extraNote)")
+                        Text("\(configuredCount) / \(model.state.paidPools.count) configurées\(extraNote)")
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
             }
@@ -439,7 +448,7 @@ struct APIKeysCreditsView: View {
 
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 7) {
-                            Text(pool.displayName)
+                            CopyableIdentity(pool.displayName, id: pool.orgID)
                                 .font(.system(size: 14, weight: .semibold))
                             PillBadge(text: "Crédit payé", color: .secondary)
                             PillBadge(
@@ -476,6 +485,9 @@ struct APIKeysCreditsView: View {
                                 .font(.system(size: 8.5, weight: .bold))
                                 .foregroundStyle(.tertiary)
                                 .tracking(0.6)
+                            if pool.purchasedCredit == nil && !isGeminiPostpaid {
+                                Text("Non relevé").font(.system(size: 11.5)).foregroundStyle(.secondary)
+                            }
                             if let purch = pool.purchasedCredit {
                                 Text(AIMFormat.amount(purch.remainingUSD, unit: "USD"))
                                     .font(.system(size: 14, weight: .bold, design: .rounded))
@@ -621,7 +633,7 @@ struct APIKeysCreditsView: View {
                         HStack(spacing: 7) {
                             Text(pool.organizationName)
                                 .font(.system(size: 14.5, weight: .semibold))
-                            Text(pool.displayName)
+                            CopyableIdentity(pool.displayName, id: pool.orgID)
                                 .font(.system(size: 10.5, weight: .medium, design: .monospaced))
                                 .foregroundStyle(.secondary)
                                 .padding(.horizontal, 6)
@@ -637,7 +649,7 @@ struct APIKeysCreditsView: View {
                         }
                         HStack(spacing: 6) {
                             if let email = pool.accountEmail {
-                                Text(email)
+                                CopyableIdentity(email: email)
                                     .font(.system(size: 11))
                                     .foregroundStyle(.secondary)
                             }
@@ -794,9 +806,16 @@ struct APIKeysCreditsView: View {
                                 }
                             }
                         }
+                    } else {
+                        InsetTile(padding: 12) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("CRÉDITS OFFERTS").font(.caption.bold()).foregroundStyle(.secondary)
+                                Text("Non relevé").font(.headline).foregroundStyle(.secondary)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
                     }
 
-                    // Separate Purchased Credit Balance Tile (like "$4.68" above Promotional Credits in Screenshot 0)
                     InsetTile(padding: 12) {
                         VStack(alignment: .leading, spacing: 4) {
                             Text("PRÉPAYÉ")
@@ -819,13 +838,9 @@ struct APIKeysCreditsView: View {
                                         .foregroundStyle(.tertiary)
                                 }
                             } else {
-                                Text("0 $")
-                                    .font(.system(size: 15.5, weight: .semibold, design: .rounded))
-                                    .foregroundStyle(.tertiary)
-                                Text("Aucun prépayé")
-                                    .font(.system(size: 10))
-                                    .foregroundStyle(.tertiary)
-                                    .lineLimit(1)
+                                Text("Non relevé")
+                                    .font(.system(size: 13, weight: .semibold, design: .rounded))
+                                    .foregroundStyle(.secondary)
                             }
                         }
                     }

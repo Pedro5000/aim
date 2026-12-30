@@ -177,7 +177,7 @@ struct MenuBarPopoverView: View {
             if model.state.usingDemoData {
                 PillBadge(text: "Démo", color: AIMPalette.warm)
             } else {
-                Text(model.isRefreshing ? "Actualisation…" : model.state.generatedAt.formatted(date: .omitted, time: .shortened))
+                RefreshAge(model: model, compact: true)
                     .font(.system(size: 10.5))
                     .monospacedDigit()
                     .foregroundStyle(.tertiary)
@@ -627,7 +627,9 @@ struct MenuBarPopoverView: View {
                                 .foregroundStyle(.tertiary)
                                 .tracking(0.9)
                             Spacer()
-                            Text("\(AIMFormat.amount(model.state.totalPromotionalRemainingUSD, unit: "USD")) / \(Int(model.state.totalPromotionalGrantedUSD.rounded())) $")
+                            Text(model.state.promotionalPools.contains { $0.promotionalCredit != nil }
+                                ? "\(AIMFormat.amount(model.state.totalPromotionalRemainingUSD, unit: "USD")) / \(Int(model.state.totalPromotionalGrantedUSD.rounded())) $"
+                                : "Non relevé")
                                 .font(.system(size: 9.5, weight: .semibold, design: .rounded))
                                 .monospacedDigit()
                                 .foregroundStyle(.secondary)
@@ -683,7 +685,11 @@ struct MenuBarPopoverView: View {
         let ringColor = AIMPalette.creditColor(hasRemaining: hasRemaining, expiresAt: exp, normal: AIMPalette.consoleBlue)
 
         return HStack(spacing: 9) {
-            CircularCreditRing(remainingFraction: frac, tint: ringColor, size: 22, lineWidth: 2.5)
+            if grant > 0 {
+                CircularCreditRing(remainingFraction: frac, tint: ringColor, size: 22, lineWidth: 2.5)
+            } else {
+                ProviderIconBadge(icon: .pool(pool.providerFamily), color: .secondary, size: 22)
+            }
 
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 5) {
@@ -713,14 +719,16 @@ struct MenuBarPopoverView: View {
 
             VStack(alignment: .trailing, spacing: 1) {
                 HStack(alignment: .firstTextBaseline, spacing: 2.5) {
-                    Text(AIMFormat.amount(rem, unit: "USD"))
+                    Text(AIMFormat.reportedUSD(promo?.remainingUSD))
                         .font(.system(size: 11.5, weight: .bold, design: .rounded))
                         .monospacedDigit()
-                        .foregroundStyle(AIMPalette.creditAmountColor(hasRemaining: hasRemaining, expiresAt: exp))
-                    Text("/ \(Int(grant.rounded())) $")
-                        .font(.system(size: 9.5))
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
+                        .foregroundStyle(promo == nil ? Color.secondary : AIMPalette.creditAmountColor(hasRemaining: hasRemaining, expiresAt: exp))
+                    if promo != nil {
+                        Text("/ \(Int(grant.rounded())) $")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
                 }
                 if let exp {
                     LiveValidityCountdownText(targetDate: exp)
@@ -762,9 +770,9 @@ struct MenuBarPopoverView: View {
                     .font(.system(size: 11.5, weight: .bold, design: .rounded))
                     .monospacedDigit()
             } else {
-                Text(pool.isLive ? "Active" : "—")
+                Text(pool.providerFamily == "gemini" ? "Post-payé" : "Non relevé")
                     .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(pool.isLive ? AIMPalette.surplus : Color.secondary.opacity(0.6))
+                    .foregroundStyle(.secondary)
             }
         }
         .padding(.horizontal, 10)

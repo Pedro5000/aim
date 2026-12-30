@@ -587,7 +587,7 @@ struct SettingsView: View {
         SurfaceCard(padding: 14) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    Text(profile.displayName)
+                    CopyableIdentity(profile.displayName, id: profile.id)
                         .font(.system(size: 14, weight: .semibold))
                     Text(profile.configDir)
                         .font(.system(size: 11, design: .monospaced))
@@ -869,7 +869,7 @@ struct SettingsView: View {
 
         return VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 8) {
-                Text(org.displayName)
+                CopyableIdentity(org.displayName, id: org.id)
                     .font(.system(size: 12.5, weight: .semibold))
                 Text(org.resolvedOrganizationName)
                     .font(.system(size: 11, design: .monospaced))

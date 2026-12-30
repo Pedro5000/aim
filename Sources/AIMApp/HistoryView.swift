@@ -340,9 +340,7 @@ struct HistoryView: View {
                         SurfaceCard(padding: 16) {
                             VStack(alignment: .leading, spacing: 10) {
                                 SectionTitleRow(title: "Fenêtres actuelles · \(account.displayName)")
-                                ForEach(account.windows) { window in
-                                    QuotaWindowRow(window: window)
-                                }
+                                QuotaWindows(windows: account.windows)
                             }
                         }
                     }
