@@ -45,6 +45,8 @@ cp "$BINARY" "$APP/Contents/MacOS/AIM"
 chmod +x "$APP/Contents/MacOS/AIM"
 strip -S "$APP/Contents/MacOS/AIM"
 cp "$ICNS" "$APP/Contents/Resources/AIM.icns"
+mkdir -p "$APP/Contents/Resources/ProviderLogos"
+cp "$ROOT"/Resources/ProviderLogos/*.svg "$APP/Contents/Resources/ProviderLogos/"
 
 cat > "$APP/Contents/Info.plist" <<'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -72,9 +74,9 @@ cat > "$APP/Contents/Info.plist" <<'EOF'
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>3.1.1</string>
+  <string>3.1.2</string>
   <key>CFBundleVersion</key>
-  <string>6</string>
+  <string>7</string>
   <key>LSMinimumSystemVersion</key>
   <string>14.0</string>
   <key>LSUIElement</key>

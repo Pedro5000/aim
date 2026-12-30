@@ -411,6 +411,36 @@ struct DashboardView: View {
         .buttonStyle(.plain)
     }
 
+    private static let sidebarLogos: [ProviderFamily: NSImage] = {
+        let resources = Bundle.main.bundleURL.pathExtension == "app"
+            ? Bundle.main.resourceURL
+            : URL(fileURLWithPath: "Resources", isDirectory: true)
+        guard let directory = resources?.appendingPathComponent("ProviderLogos") else { return [:] }
+        let names: [ProviderFamily: String] = [
+            .anthropic: "anthropic", .gemini: "google", .openai: "openai", .xai: "xai"
+        ]
+        return names.compactMapValues { NSImage(contentsOf: directory.appendingPathComponent($0 + ".svg")) }
+    }()
+
+    @ViewBuilder
+    private func sidebarIcon(_ family: ProviderFamily, isSelected: Bool) -> some View {
+        if let logo = Self.sidebarLogos[family] {
+            Image(nsImage: logo)
+                .renderingMode(family == .gemini ? .original : .template)
+                .resizable()
+                .scaledToFit()
+                .foregroundStyle(family == .anthropic ? AIMPalette.anthropic : Color.primary)
+                .frame(width: 18, height: 16)
+                .accessibilityHidden(true)
+        } else {
+            let color = AIMPalette.providerFamilyColor(family)
+            Image(systemName: family.symbolName)
+                .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
+                .foregroundStyle(isSelected ? color : color.opacity(0.8))
+                .frame(width: 18)
+        }
+    }
+
     private func providerSidebarRow(_ family: ProviderFamily, tokens t: AIMSurfaceTokens) -> some View {
         let isSelected = model.dashboardSelection == .provider(family)
         let color = AIMPalette.providerFamilyColor(family)
@@ -422,10 +452,7 @@ struct DashboardView: View {
             }
         } label: {
             HStack(spacing: 9) {
-                Image(systemName: family.symbolName)
-                    .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
-                    .foregroundStyle(isSelected ? color : color.opacity(0.8))
-                    .frame(width: 18)
+                sidebarIcon(family, isSelected: isSelected)
                 Text(family.displayName)
                     .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
                     .foregroundStyle(isSelected ? .primary : .secondary)
