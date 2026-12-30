@@ -30,11 +30,6 @@ struct PrecisionQuotaBar: View, Animatable {
                 let fillEndX = min(w, max(barHeight, w * clamped))
                 let fillRect = CGRect(x: 0, y: trackY, width: fillEndX, height: barHeight)
                 let fillPath = Path(roundedRect: fillRect, cornerRadius: radius)
-                if colorScheme == .dark {
-                    var glow = ctx
-                    glow.addFilter(.blur(radius: 2.5))
-                    glow.fill(fillPath, with: .color(tint.opacity(0.28)))
-                }
                 ctx.fill(
                     fillPath,
                     with: .linearGradient(

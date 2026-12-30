@@ -8,59 +8,46 @@ struct ActionQueueView: View {
     var family: ProviderFamily? = nil
     var onOpenAPIKeys: () -> Void
 
-    @State private var showAll = false
-
     private var actions: [UsageAction] {
         UsageActionEngine.actions(in: model.state, family: family, now: Date())
     }
 
     var body: some View {
-        let all = actions
-        let urgentCount = all.filter { $0.risk.isUrgent }.count
-        let shown = all.visibleRecommendations(expanded: showAll)
-        let hidden = all.count - urgentCount
+        let (urgent, suggestions) = actions.recommendationGroups
 
         VStack(alignment: .leading, spacing: 10) {
             SectionTitleRow(
                 title: "À utiliser maintenant",
-                trailing: urgentCount > 0 ? "\(urgentCount) à risque" : "Aucune urgence"
+                trailing: urgent.isEmpty ? "Aucune urgence" : "\(urgent.count) à risque"
             )
 
-            if !all.isEmpty {
+            if !urgent.isEmpty || !suggestions.isEmpty {
                 SurfaceCard(padding: 0) {
                     VStack(spacing: 0) {
-                        ForEach(Array(shown.enumerated()), id: \.element.id) { index, action in
-                            if index > 0 { Divider().opacity(0.4) }
+                        ForEach(urgent) { action in
                             row(action)
+                            if action.id != urgent.last?.id || !suggestions.isEmpty { divider }
                         }
-                        if hidden > 0 {
-                            if !shown.isEmpty { Divider().opacity(0.4) }
-                            Button {
-                                withAnimation(.easeOut(duration: 0.18)) { showAll.toggle() }
-                            } label: {
-                                HStack(spacing: 5) {
-                                    Text(showAll ? "Masquer les suggestions" : "Voir \(hidden) suggestion\(hidden > 1 ? "s" : "")")
-                                        .font(.system(size: 11.5, weight: .semibold))
-                                    Image(systemName: showAll ? "chevron.up" : "chevron.down")
-                                        .font(.system(size: 9.5, weight: .bold))
+                        if !suggestions.isEmpty {
+                            SuggestionDisclosure(count: suggestions.count) {
+                                ForEach(suggestions) { action in
+                                    divider
+                                    row(action)
                                 }
-                                .foregroundStyle(AIMPalette.consoleBlue)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 8)
-                                .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain)
+                            .id(family)
                         }
                     }
                 }
             }
         }
-        .onChange(of: family) { showAll = false }
     }
+
+    private var divider: some View { Divider().opacity(0.4) }
 
     private func row(_ action: UsageAction) -> some View {
         let color = AIMPalette.color(for: action.risk)
-        let account = accountID(for: action).flatMap { id in model.state.allAccounts.first { $0.accountID == id } }
+        let account = accountID(for: action).flatMap { id in model.state.activeAccounts.first { $0.accountID == id } }
         let opportunity = action.opportunityID.flatMap { id in model.state.opportunities.first { $0.id == id } }
 
         return HStack(alignment: .center, spacing: 12) {
@@ -178,6 +165,45 @@ struct ActionQueueView: View {
         switch action.target {
         case .launch(let id), .openDuet(let id): return id
         case .openAPICredits: return nil
+        }
+    }
+}
+
+/// Keep the control at the same screen position and reuse the measured rows on each toggle.
+private struct SuggestionDisclosure<Rows: View>: View {
+    let count: Int
+    @ViewBuilder var rows: () -> Rows
+    @State private var showAll = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Button {
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) { showAll.toggle() }
+            } label: {
+                HStack(spacing: 5) {
+                    Text(showAll ? "Masquer les suggestions" : "Voir \(count) suggestion\(count > 1 ? "s" : "")")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .contentTransition(.identity)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 9.5, weight: .bold))
+                        .rotationEffect(.degrees(showAll ? 180 : 0))
+                }
+                .foregroundStyle(AIMPalette.consoleBlue)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(showAll ? "Déplié" : "Replié")
+
+            VStack(spacing: 0, content: rows)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(height: showAll ? nil : 0, alignment: .top)
+                .clipped()
+                .allowsHitTesting(showAll)
+                .accessibilityHidden(!showAll)
+                .disabled(!showAll)
         }
     }
 }

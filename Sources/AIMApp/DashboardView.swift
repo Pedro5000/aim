@@ -71,7 +71,6 @@ struct DashboardView: View {
     @Bindable var model: AppModel
     @Environment(\.openWindow) private var openWindow
     @State private var showSilentAccounts = false
-    @State private var hoveredRankID: String?
 
     private var errorDiagnosticCount: Int {
         model.state.diagnostics.filter { $0.status == .error }.count
@@ -91,9 +90,12 @@ struct DashboardView: View {
         HStack(spacing: 0) {
             obsidianSidebar(tokens: t)
             Rectangle().fill(t.hairline).frame(width: 1)
-            mainColumn(tokens: t)
-                .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
-                .clipped()
+            // The window sets the viewport. Expanding a list must not resize the window.
+            GeometryReader { viewport in
+                mainColumn(tokens: t)
+                    .frame(width: viewport.size.width, height: viewport.size.height)
+                    .clipped()
+            }
         }
         .background(
             ZStack {
@@ -294,7 +296,6 @@ struct DashboardView: View {
                                 let targetAccount = rank.accountIDs.first.flatMap { id in
                                     model.state.activeAccounts.first(where: { $0.accountID == id })
                                 }
-                                let isHovered = hoveredRankID == rank.id
                                 Button {
                                     if let fam = targetAccount?.provider.family {
                                         withAnimation(.easeOut(duration: 0.14)) {
@@ -307,32 +308,31 @@ struct DashboardView: View {
                                         }
                                     }
                                 } label: {
-                                    HStack(spacing: 7) {
-                                        Circle()
-                                            .fill(rank.isUnderUsed ? AIMPalette.surplus : AIMPalette.healthy)
-                                            .frame(width: 6, height: 6)
-                                        Text(rank.title)
-                                            .font(.system(size: 11.5, weight: .medium))
-                                            .foregroundStyle(.primary.opacity(isHovered ? 1.0 : 0.88))
-                                            .fixedSize(horizontal: false, vertical: true)
-                                        Spacer(minLength: 4)
-                                        Text("+\(Int(rank.surplusPercent.rounded()))%")
-                                            .font(.system(size: 11, weight: .bold, design: .rounded))
-                                            .monospacedDigit()
-                                            .foregroundStyle(rank.isUnderUsed ? AIMPalette.surplus : .secondary)
+                                    HoverRow { isHovered in
+                                        HStack(spacing: 7) {
+                                            Circle()
+                                                .fill(rank.isUnderUsed ? AIMPalette.surplus : AIMPalette.healthy)
+                                                .frame(width: 6, height: 6)
+                                            Text(rank.title)
+                                                .font(.system(size: 11.5, weight: .medium))
+                                                .foregroundStyle(.primary.opacity(isHovered ? 1.0 : 0.88))
+                                                .fixedSize(horizontal: false, vertical: true)
+                                            Spacer(minLength: 4)
+                                            Text("+\(Int(rank.surplusPercent.rounded()))%")
+                                                .font(.system(size: 11, weight: .bold, design: .rounded))
+                                                .monospacedDigit()
+                                                .foregroundStyle(rank.isUnderUsed ? AIMPalette.surplus : .secondary)
+                                        }
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 4.5)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                                .fill(isHovered ? Color.primary.opacity(0.06) : Color.clear)
+                                        )
+                                        .contentShape(Rectangle())
                                     }
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 4.5)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                            .fill(isHovered ? Color.primary.opacity(0.06) : Color.clear)
-                                    )
-                                    .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
-                                .onHover { hovering in
-                                    hoveredRankID = hovering ? rank.id : (hoveredRankID == rank.id ? nil : hoveredRankID)
-                                }
                                 .help(rank.summaryLine.isEmpty ? "Ouvrir le focus de ce compte" : "\(rank.summaryLine) — cliquer pour voir le focus")
                             }
                         }

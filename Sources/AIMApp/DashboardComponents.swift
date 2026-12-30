@@ -75,6 +75,17 @@ struct CopyableIdentity: View {
     }
 }
 
+/// Keep pointer changes local to the row scrolling underneath the cursor.
+struct HoverRow<Content: View>: View {
+    @State private var hovered = false
+    @ViewBuilder var content: (Bool) -> Content
+
+    var body: some View {
+        content(hovered)
+            .onHover { hovered = $0 }
+    }
+}
+
 /// Each row adopts its tallest card, including when a long identity needs another line.
 struct AccountGrid: Layout {
     private let spacing: CGFloat = 14

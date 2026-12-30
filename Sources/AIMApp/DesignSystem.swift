@@ -221,7 +221,6 @@ struct SurfaceCard<Content: View>: View {
     var cornerRadius: CGFloat = 14
     var elevated: Bool = false
     @ViewBuilder var content: () -> Content
-    @State private var hovering = false
 
     var body: some View {
         let t = AIMSurfaceTokens.resolve(colorScheme)
@@ -230,50 +229,34 @@ struct SurfaceCard<Content: View>: View {
         content()
             .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                ZStack {
-                    shape.fill(elevated ? t.cardElevated : t.card)
-                    if let accent {
-                        shape.fill(
-                            LinearGradient(
-                                colors: [accent.opacity(colorScheme == .dark ? 0.11 : 0.06), Color.clear],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
-                    }
-                    // Soft light falling from the top edge
-                    shape.fill(
-                        LinearGradient(
-                            colors: [Color.white.opacity(dark ? (hovering ? 0.055 : 0.03) : 0.0), Color.clear],
-                            startPoint: .top,
-                            endPoint: .center
-                        )
-                    )
+            .background {
+                // Keep the depth effect confined to the card silhouette.
+                shape.fill(t.shadowColor.opacity(0.55)).offset(y: 2)
+                shape.fill(elevated ? t.cardElevated : t.card)
+                if let accent {
+                    shape.fill(LinearGradient(
+                        colors: [accent.opacity(dark ? 0.11 : 0.06), .clear],
+                        startPoint: .topLeading, endPoint: .bottomTrailing
+                    ))
                 }
-            )
-            .overlay(
+                if dark {
+                    shape.fill(LinearGradient(
+                        colors: [Color.white.opacity(0.03), .clear],
+                        startPoint: .top, endPoint: .center
+                    ))
+                }
+            }
+            .overlay {
                 shape.strokeBorder(
                     LinearGradient(
                         colors: [
-                            accent?.opacity((dark ? 0.45 : 0.35) + (hovering ? 0.2 : 0)) ?? t.topRim.opacity(hovering ? 1.6 : 1),
-                            accent?.opacity((dark ? 0.14 : 0.12) + (hovering ? 0.1 : 0)) ?? t.bottomRim.opacity(hovering ? 1.6 : 1)
+                            accent?.opacity(dark ? 0.45 : 0.35) ?? t.topRim,
+                            accent?.opacity(dark ? 0.14 : 0.12) ?? t.bottomRim
                         ],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    ),
-                    lineWidth: 1
+                        startPoint: .top, endPoint: .bottom
+                    ), lineWidth: 1
                 )
-            )
-            .shadow(color: t.shadowColor.opacity(0.55), radius: 1.5, x: 0, y: 1)
-            .shadow(
-                color: hovering ? (accent?.opacity(dark ? 0.22 : 0.16) ?? t.shadowColor) : t.shadowColor,
-                radius: (dark ? 10 : 6) + (hovering ? 5 : 0),
-                x: 0,
-                y: (dark ? 4 : 2) + (hovering ? 2 : 0)
-            )
-            .onHover { inside in
-                withAnimation(.easeOut(duration: 0.18)) { hovering = inside }
+                .allowsHitTesting(false)
             }
     }
 }
@@ -380,7 +363,6 @@ struct ProviderIconBadge: View {
                         lineWidth: 1
                     )
             )
-            .shadow(color: color.opacity(0.18), radius: 4, x: 0, y: 1)
     }
 }
 
@@ -409,7 +391,6 @@ struct CircularCreditRing: View {
                         style: StrokeStyle(lineWidth: lineWidth, lineCap: .round)
                     )
                     .rotationEffect(.degrees(-90))
-                    .shadow(color: tint.opacity(colorScheme == .dark ? 0.45 : 0.2), radius: 3.5)
             }
         }
         .frame(width: size, height: size)
@@ -658,7 +639,6 @@ private struct AIMButtonBody: View {
             .font(.system(size: m.font, weight: kind == .ghost ? .medium : .semibold))
             .lineLimit(1)
             .foregroundStyle(foreground)
-            .shadow(color: kind == .prominent ? Color.black.opacity(0.28) : .clear, radius: 0.5, x: 0, y: 0.5)
             .padding(.horizontal, m.h)
             .padding(.vertical, m.v)
             .background {
@@ -671,10 +651,6 @@ private struct AIMButtonBody: View {
                     shape.fill(.tint).opacity(hovering ? 0.24 : 0.14)
                 case .prominent:
                     ZStack {
-                        shape.fill(.tint)
-                            .blur(radius: 5)
-                            .opacity(hovering ? (dark ? 0.34 : 0.22) : (dark ? 0.14 : 0.08))
-                            .offset(y: 1.5)
                         shape.fill(.tint)
                         shape.fill(
                             LinearGradient(

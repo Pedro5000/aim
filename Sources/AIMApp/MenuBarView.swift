@@ -102,7 +102,6 @@ struct MenuBarPopoverView: View {
     @Environment(\.openWindow) private var openWindow
     @Environment(\.dismiss) private var dismiss
     @State private var selectedTab: PopoverTab
-    @State private var hoveredRowID: String?
     @State private var quickNote = ""
     @State private var savedFlash = false
     @State private var copiedFlash = false
@@ -287,7 +286,9 @@ struct MenuBarPopoverView: View {
                                         .frame(height: 1)
                                         .padding(.leading, 22)
                                 }
-                                syntheticQuotaRow(account, tokens: t)
+                                HoverRow { hovered in
+                                    syntheticQuotaRow(account, isHovered: hovered)
+                                }
                             }
                         }
                         .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(t.card))
@@ -300,13 +301,12 @@ struct MenuBarPopoverView: View {
         }
     }
 
-    private func syntheticQuotaRow(_ account: AccountReport, tokens t: AIMSurfaceTokens) -> some View {
+    private func syntheticQuotaRow(_ account: AccountReport, isHovered: Bool) -> some View {
         let primary = primaryWindow(for: account)
         let risk = account.lossRisk(now: Date())
         let tint = AIMPalette.color(for: risk)
         let hasBurnWarning = account.rolling?.exhaustionLabel != nil
         let subtitle = compactSubtitle(for: account, primary: primary)
-        let isHovered = hoveredRowID == account.id
         let isPinned = model.state.settings.menuBarBadgeMode == .pinnedAccount
             && model.state.settings.pinnedMenuBarAccountID == account.accountID
 
@@ -316,7 +316,6 @@ struct MenuBarPopoverView: View {
                 Circle()
                     .fill(tint)
                     .frame(width: 6, height: 6)
-                    .shadow(color: tint.opacity(risk.isInactive ? 0 : 0.55), radius: 2.5)
                     .help(risk.label)
 
                 VStack(alignment: .leading, spacing: 0.5) {
@@ -354,25 +353,26 @@ struct MenuBarPopoverView: View {
                 Spacer(minLength: 10)
             }
 
-            // 3. Hover quick-launch OR crisp right-aligned % + live countdown
+            // Reserve the button width so gauges stay aligned during scrolling.
             HStack(spacing: 5) {
-                if isHovered {
-                    Button {
-                        closePopover()
-                        model.launchDirectly(accountID: account.accountID)
-                    } label: {
-                        Image(systemName: account.launchURL != nil ? "arrow.up.right" : "play.fill")
-                            .font(.system(size: 9, weight: .bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 20, height: 20)
-                            .background(
-                                RoundedRectangle(cornerRadius: 5.5, style: .continuous)
-                                    .fill(AIMPalette.providerColor(for: account.provider))
-                            )
-                    }
-                    .buttonStyle(.plain)
-                    .help(account.launchURL != nil ? "Ouvrir \(account.displayName)" : "Lancer \(account.displayName) dans le terminal")
+                Button {
+                    closePopover()
+                    model.launchDirectly(accountID: account.accountID)
+                } label: {
+                    Image(systemName: account.launchURL != nil ? "arrow.up.right" : "play.fill")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 20, height: 20)
+                        .background(
+                            RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+                                .fill(AIMPalette.providerColor(for: account.provider))
+                        )
                 }
+                .buttonStyle(.plain)
+                .help(account.launchURL != nil ? "Ouvrir \(account.displayName)" : "Lancer \(account.displayName) dans le terminal")
+                .opacity(isHovered ? 1 : 0)
+                .allowsHitTesting(isHovered)
+                .disabled(!isHovered)
 
                 VStack(alignment: .trailing, spacing: 0.5) {
                     if let rem = primary?.remainingPercent {
@@ -405,15 +405,12 @@ struct MenuBarPopoverView: View {
                     }
                 }
             }
-            .frame(width: isHovered ? 78 : 58, alignment: .trailing)
+            .frame(width: 78, alignment: .trailing)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 5.5)
         .background(isHovered ? Color.primary.opacity(0.055) : Color.clear)
         .contentShape(Rectangle())
-        .onHover { hovering in
-            hoveredRowID = hovering ? account.id : (hoveredRowID == account.id ? nil : hoveredRowID)
-        }
         .onTapGesture {
             openDashboard(selecting: .provider(account.provider.family))
         }

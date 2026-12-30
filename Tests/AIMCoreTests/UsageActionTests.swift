@@ -155,12 +155,26 @@ final class UsageActionTests: XCTestCase {
         let actions = UsageActionEngine.actions(
             accounts: [available], pools: pools, opportunities: [], expiryWarningDays: 7, now: now
         )
-        let visible = actions.visibleRecommendations(expanded: false)
+        let (visible, suggestions) = actions.recommendationGroups
         XCTAssertEqual(visible.map(\.id), (1...7).map { "pool:org-\($0)" })
-        XCTAssertEqual(actions.visibleRecommendations(expanded: true).map(\.id), actions.map(\.id))
+        XCTAssertEqual((visible + suggestions).map(\.id), actions.map(\.id))
         XCTAssertEqual(actions.count, 8)
-        XCTAssertTrue(Array(actions.suffix(1)).visibleRecommendations(expanded: false).isEmpty)
-        XCTAssertTrue([UsageAction]().visibleRecommendations(expanded: false).isEmpty)
+        XCTAssertTrue(suggestions.recommendationGroups.urgent.isEmpty)
+        XCTAssertTrue([UsageAction]().recommendationGroups.urgent.isEmpty)
+    }
+
+    func testNineSuggestionsRemainAvailableWithOrWithoutAnUrgency() {
+        let accounts = (1...9).map { account("demo-\($0)", windows: [window(used: 15, resetIn: 120)]) }
+        let credit = pool("soon", remaining: 100, expiresIn: 2)
+        for pools in [[], [credit]] {
+            let actions = UsageActionEngine.actions(
+                accounts: accounts, pools: pools, opportunities: [], expiryWarningDays: 5, now: now
+            )
+            let (urgent, suggestions) = actions.recommendationGroups
+            XCTAssertEqual(urgent.count, pools.count)
+            XCTAssertEqual(suggestions.map(\.title), accounts.map(\.displayName))
+            XCTAssertEqual((urgent + suggestions).map(\.id), actions.map(\.id))
+        }
     }
 
     func testSharedWeeklyResetRequiresBothWindowsAndSameMinute() throws {

@@ -24,8 +24,17 @@ extension Array where Element == WindowMetrics {
 }
 
 extension Array where Element == UsageAction {
-    public func visibleRecommendations(expanded: Bool) -> [UsageAction] {
-        expanded ? self : filter { $0.risk.isUrgent }
+    public var recommendationGroups: (urgent: [UsageAction], suggestions: [UsageAction]) {
+        var urgent: [UsageAction] = []
+        var suggestions: [UsageAction] = []
+        for action in self {
+            if action.risk.isUrgent {
+                urgent.append(action)
+            } else {
+                suggestions.append(action)
+            }
+        }
+        return (urgent, suggestions)
     }
 }
 
