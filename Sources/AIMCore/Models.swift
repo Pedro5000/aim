@@ -1,7 +1,7 @@
 import Foundation
 
 public enum AIMVersion {
-    public static let current = "3.0.0"
+    public static let current = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
     public static let keychainService = "com.aim.monitor"
 }
 
@@ -588,6 +588,19 @@ public struct ManualBudgetConfig: Codable, Equatable, Sendable {
 
     public var hasManualNumbers: Bool {
         monthlyLimit != nil || manualBalance != nil || manualSpend != nil
+    }
+
+    /// A spending limit alone contains no information about usage.
+    func reportedCredit(defaultLimit: Double) -> (limit: Double, remaining: Double, spent: Double)? {
+        let limit = monthlyLimit ?? defaultLimit
+        switch mode {
+        case .balance:
+            guard let balance = manualBalance else { return nil }
+            return (limit, balance, max(0, limit - balance))
+        case .spend:
+            guard let spend = manualSpend else { return nil }
+            return (limit, max(0, limit - spend), spend)
+        }
     }
 
     public mutating func adjustRemaining(by delta: Double) {
@@ -1460,16 +1473,20 @@ public struct RollingStats: Equatable, Sendable {
 
     /// Compact French burn-rate alert shown when the current pace will exhaust the quota before reset.
     public var exhaustionLabel: String? {
+        exhaustionDuration.map { "\($0) à ce rythme" }
+    }
+
+    public var exhaustionDuration: String? {
         guard let hours = estimatedHoursToExhaustion, hours.isFinite, hours > 0 else { return nil }
         if hours < 1.0 {
             let mins = max(5, Int((hours * 60).rounded()))
-            return "~\(mins) min à ce rythme"
+            return "~\(mins) min"
         }
         if hours < 24.0 {
-            return "~\(Int(hours.rounded())) h à ce rythme"
+            return "~\(Int(hours.rounded())) h"
         }
         let days = hours / 24.0
-        return "~\(AIMFormat.number(days, digits: 1)) j à ce rythme"
+        return "~\(AIMFormat.number(days, digits: 1)) j"
     }
 }
 

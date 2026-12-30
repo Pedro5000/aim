@@ -14,7 +14,7 @@ struct DiagnosticsView: View {
             VStack(alignment: .leading, spacing: 18) {
                 SectionTitleRow(
                     title: "État des collecteurs",
-                    trailing: "Dernier relevé : \(model.state.generatedAt.formatted(date: .abbreviated, time: .standard))"
+                    trailing: model.lastRefreshAt.map { "Dernier relevé · \($0.formatted(date: .abbreviated, time: .standard))" }
                 )
 
                 SurfaceCard(padding: 0) {

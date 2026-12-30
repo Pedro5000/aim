@@ -35,7 +35,9 @@ Application native **macOS 14+ (Apple Silicon)** vivant dans la barre des menus 
 - **Mammouth AI** (optionnel, Réglages › Budgets & Outils) : suivi d'abonnement (plan, % utilisé, date de reset et validité, crédits API inclus), validation `/v1/models` (`MAMMOUTH_API_KEY`) ou sonde shell personnalisée.
 
 ## Affichage, Échéances & Mode passif au bon moment
-- **À utiliser maintenant** : en tête de la vue d'ensemble et de chaque fournisseur, la liste des soldes qui risquent de se perdre (quotas proches de leur réinitialisation, Claude Duet, crédits API offerts qui expirent, au moins une semaine à l'avance), par ordre d'échéance, puis la capacité encore disponible, avec l'heure locale de l'échéance et un bouton qui ouvre le bon profil.
+- **À utiliser maintenant** affiche les soldes qui risquent d’être perdus, par ordre d’échéance. Le bouton « Voir les suggestions » dévoile les autres capacités disponibles. Chaque action ouvre le profil concerné.
+- **Lecture des quotas**. Chaque jauge indique le pourcentage restant et l’écart en points par rapport au solde attendu. Le survol donne le détail du calcul. Hebdo et Fable partagent une seule date de réinitialisation quand elles coïncident.
+- **Comptes et crédits**. Survolez un nom de compte ou une adresse e-mail pour copier l’identifiant ou l’adresse. Un solde indisponible est indiqué par « Non relevé ». La barre latérale affiche le temps écoulé depuis la dernière collecte.
 - **Jauges dans un seul sens** : la partie pleine est ce qui reste, le trait marque le solde attendu à ce stade du cycle avec une consommation régulière. Un solde inconnu affiche un tiret.
 - **Couleurs réservées au risque de perte** : rouge pour une perte imminente (moins de 24 h), orange pour une perte probable au rythme actuel, vert pour une capacité disponible, bleu pour une consommation dans le rythme, gris pour un quota épuisé, bloqué ou sans relevé.
 - **Bilan des cycles** (Historique) : part de quota restée inutilisée à chaque réinitialisation sur 30 jours, par compte ; un cycle sans relevé de clôture est marqué « données insuffisantes » et reste hors de la moyenne.
@@ -50,6 +52,14 @@ Application native **macOS 14+ (Apple Silicon)** vivant dans la barre des menus 
 
 - macOS 14+ sur Apple Silicon, Swift 5.9+.
 - [CodexBar](https://github.com/steipete/CodexBar) pour la plupart des relevés ; les CLI `agy`, `grok` et `gh` sont facultatives. Sans aucune source disponible, l'app affiche des données de démonstration.
+
+## Installer et mettre à jour
+
+[Télécharger AIM.dmg pour Mac Apple Silicon](https://github.com/Pedro5000/aim/releases/latest/download/AIM.dmg), puis glisser AIM dans Applications. Le certificat de signature est propre à AIM et la distribution n’est pas notariée par Apple. macOS peut demander une autorisation à la première ouverture.
+
+À partir de la version 3.1.0, AIM vérifie la dernière version stable au lancement. Le bouton en bas de la barre latérale ou la flèche dans le menu d’AIM vérifie à nouveau, installe la mise à jour disponible et relance l’application. Le téléchargement et l’installation nécessitent un clic. AIM vérifie la signature du DMG et celle de l’application avant de remplacer la version en cours.
+
+Pour publier, incrémenter les deux versions dans `scripts/build-app.sh`, lancer `swift test` puis `scripts/package-release.sh` avec le certificat de distribution d’origine. Joindre `dist/AIM.dmg` et `dist/version.txt` à la release stable GitHub portant le tag `vX.Y.Z` correspondant à la version du bundle.
 
 ## Compiler, tester et installer
 

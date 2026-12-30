@@ -142,76 +142,15 @@ struct AccountCardView: View {
     var body: some View {
         SurfaceCard(accent: cardAccent, padding: 15) {
             VStack(alignment: .leading, spacing: 11) {
-                // Header
-                HStack(alignment: .top, spacing: 10) {
-                    ProviderIconBadge(symbol: account.provider.symbolName, color: providerColor, size: 30)
+                header
 
-                    VStack(alignment: .leading, spacing: 2.5) {
-                        HStack(spacing: 6) {
-                            Text(account.displayName)
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(.primary)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.86)
-                            if let plan = account.planLabel {
-                                Text(plan)
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .foregroundStyle(.secondary)
-                                    .padding(.horizontal, 5.5)
-                                    .padding(.vertical, 2)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                            .fill(Color.primary.opacity(0.07))
-                                    )
-                                    .fixedSize()
-                            }
-                        }
-                        HStack(spacing: 5) {
-                            Text(account.source == AIMSource.localClaude ? "Cache local" : account.sourceLabel)
-                                .font(.system(size: 10.5, weight: .medium))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                                .help(account.sourceLabel)
-                            if let capturedAt = account.capturedAt, account.isStale || account.source == AIMSource.localClaude {
-                                Text("· relevé \(AIMFormat.relativeAge(from: capturedAt, now: Date()))")
-                                    .font(.system(size: 10.5))
-                                    .foregroundStyle(AIMPalette.warm)
-                                    .fixedSize()
-                            }
-                            if let email = account.accountEmail, account.source != AIMSource.localClaude {
-                                Text("· \(email)")
-                                    .font(.system(size: 10.5))
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                            }
-                        }
-                        if account.source == AIMSource.localClaude, let email = account.accountEmail {
-                            Text(email)
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(.tertiary)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                        }
-                    }
-
-                    Spacer(minLength: 4)
-
-                    statusPill
-                }
-
-                // Primary Quota Windows
                 if !primaryWindows.isEmpty {
-                    VStack(alignment: .leading, spacing: 9) {
-                        ForEach(primaryWindows) { window in
-                            QuotaWindowRow(window: window)
-                        }
-                    }
+                    QuotaWindows(windows: primaryWindows)
                 }
 
                 // Sleek Sub-Tiles for Promotional API Credits (+ Claude Duet on Anthropic profiles)
                 if account.provider == .claudeProfile {
-                    HStack(spacing: 8) {
+                    HStack(alignment: .top, spacing: 8) {
                         anthropicPromoMiniTile
                         anthropicDuetMiniTile
                     }
@@ -232,33 +171,22 @@ struct AccountCardView: View {
                                     .font(.system(size: 10.5))
                                     .monospacedDigit()
                                     .foregroundStyle(.secondary)
-                                    .lineLimit(1)
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
                         }
                     }
                 }
 
                 if let rolling = account.rolling {
-                    HStack(spacing: 8) {
-                        Text(rolling.summary)
-                            .font(.system(size: 10.5))
-                            .monospacedDigit()
-                            .foregroundStyle(.tertiary)
-                            .lineLimit(1)
-                        if let burn = rolling.exhaustionLabel {
-                            HStack(spacing: 3) {
-                                Image(systemName: "flame")
-                                    .font(.system(size: 8.5, weight: .bold))
-                                Text("Épuisé dans \(burn)")
-                                    .font(.system(size: 9.5, weight: .semibold))
-                                    .monospacedDigit()
-                            }
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Capsule().fill(Color.primary.opacity(0.07)))
-                            .lineLimit(1)
-                            .help("Au rythme des 12 dernières heures, ce quota sera épuisé avant sa réinitialisation.")
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 6) {
+                            dailyAverage(rolling).fixedSize()
+                            Spacer(minLength: 0)
+                            depletion(rolling).fixedSize()
+                        }
+                        VStack(alignment: .leading, spacing: 4) {
+                            dailyAverage(rolling)
+                            depletion(rolling)
                         }
                     }
                 }
@@ -267,7 +195,6 @@ struct AccountCardView: View {
                     Text(note)
                         .font(.system(size: 10.5))
                         .foregroundStyle(.secondary)
-                        .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
@@ -324,14 +251,18 @@ struct AccountCardView: View {
                             .help("Ouvrir Claude Duet")
                     }
 
-                    Spacer()
+                    Spacer(minLength: 0)
 
                     Button(action: onLaunch) {
-                        Label(
-                            launchButtonLabel,
-                            systemImage: account.launchURL != nil ? "arrow.up.right.square" : "terminal"
-                        )
+                        let symbol = account.launchURL != nil ? "arrow.up.right.square" : "terminal"
+                        ViewThatFits(in: .horizontal) {
+                            Label(launchButtonLabel, systemImage: symbol).fixedSize()
+                            Label(account.launchURL != nil ? "Ouvrir" : "Lancer", systemImage: symbol).fixedSize()
+                            Image(systemName: symbol)
+                        }
                     }
+                    .accessibilityLabel(launchButtonLabel)
+                    .help(launchButtonLabel)
                     .buttonStyle(.aimProminent)
                     .tint(providerColor)
                     .controlSize(.small)
@@ -342,59 +273,125 @@ struct AccountCardView: View {
         .frame(maxHeight: .infinity)
     }
 
-    // MARK: - Anthropic Compact Sub-Tiles
-
-    private var anthropicPromoMiniTile: some View {
-        let promo = apiPool?.promotionalCredit
-        let rem = promo?.remainingUSD ?? 0
-        let grant = promo?.grantedUSD ?? 200
-        let spent = promo?.spentUSD ?? 0
-        let frac = grant > 0 ? rem / grant : 0
-        let hasRemaining = rem > 0.5
-        let exp = promo?.expiresAt
-        let ringTint = AIMPalette.creditColor(hasRemaining: hasRemaining, expiresAt: exp, normal: AIMPalette.consoleBlue)
-
-        return Button {
-            onOpenAPIKeys?()
-        } label: {
-            InsetTile(accent: hasRemaining && rem >= 50 ? ringTint : nil, padding: 9, cornerRadius: 10) {
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
-                        CircularCreditRing(remainingFraction: frac, tint: ringTint, size: 17, lineWidth: 2.3)
-                        Text("API offerts")
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(.secondary)
-                            .textCase(.uppercase)
-                            .lineLimit(1)
-                        Spacer(minLength: 2)
-                        if let exp {
-                            LiveValidityCountdownText(targetDate: exp)
-                                .font(.system(size: 9.5, weight: .bold, design: .rounded))
-                                .foregroundStyle(AIMPalette.creditColor(hasRemaining: hasRemaining, expiresAt: exp, normal: .secondary))
-                        }
+    private var header: some View {
+        HStack(alignment: .top, spacing: 9) {
+            ProviderIconBadge(icon: .account(account.provider), color: providerColor, size: 30)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 5) {
+                    CopyableIdentity(account.displayName, id: account.accountID)
+                        .font(.system(size: 13.5, weight: .semibold))
+                    Spacer(minLength: 0)
+                    statusPill
+                }
+                HStack(spacing: 5) {
+                    if let plan = account.planLabel {
+                        Text(plan)
+                            .font(.system(size: 10, weight: .semibold))
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(RoundedRectangle(cornerRadius: 5).fill(Color.primary.opacity(0.07)))
                     }
-                    HStack(alignment: .firstTextBaseline, spacing: 3) {
-                        Text(AIMFormat.amount(rem, unit: nil))
-                            .font(.system(size: 13, weight: .bold, design: .rounded))
-                            .monospacedDigit()
-                            .foregroundStyle(AIMPalette.creditAmountColor(hasRemaining: hasRemaining, expiresAt: exp))
-                        Text("/ \(Int(grant.rounded())) $")
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.secondary)
-                            .monospacedDigit()
-                    }
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
-                    Text("Dépensé \(AIMFormat.amount(spent, unit: "USD"))\(apiPool?.purchasedCredit.map { " · +\(AIMFormat.amount($0.remainingUSD, unit: "USD")) payés" } ?? "")")
-                        .font(.system(size: 10))
+                    Text(account.source == AIMSource.localClaude ? "Cache local" : account.sourceLabel)
+                }
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(.secondary)
+                if let email = account.accountEmail, !email.isEmpty {
+                    CopyableIdentity(email: email)
+                        .font(.system(size: 10.5, weight: .medium))
                         .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                        .lineLimit(1)
+                }
+                if let date = account.capturedAt, account.isStale || account.source == AIMSource.localClaude {
+                    TimelineView(.periodic(from: .now, by: 60)) { context in
+                        Text("Relevé \(AIMFormat.relativeAge(from: date, now: context.date))")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(AIMPalette.warm)
+                    }
                 }
             }
         }
+        .frame(minHeight: account.provider == .claudeProfile ? 56 : 38, alignment: .top)
+    }
+
+    private func dailyAverage(_ rolling: RollingStats) -> some View {
+        Text("Moy. \(AIMFormat.number(rolling.averageDailyPercent)) % / j")
+            .font(.system(size: 10.5))
+            .monospacedDigit()
+            .foregroundStyle(.secondary)
+            .help(rolling.summary)
+            .accessibilityLabel(rolling.summary)
+    }
+
+    @ViewBuilder private func depletion(_ rolling: RollingStats) -> some View {
+        if let burn = rolling.exhaustionDuration {
+            Label("Épuisé dans \(burn)", systemImage: "flame")
+                .font(.system(size: 10, weight: .semibold))
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(Capsule().fill(Color.primary.opacity(0.07)))
+                .help("Estimation au rythme des 12 dernières heures, avant la réinitialisation.")
+        }
+    }
+
+    private var anthropicPromoMiniTile: some View {
+        let promo = apiPool?.promotionalCredit
+        let exp = promo?.expiresAt
+        let hasRemaining = (promo?.remainingUSD ?? 0) > 0.5
+        let tint = AIMPalette.creditColor(hasRemaining: hasRemaining, expiresAt: exp, normal: AIMPalette.consoleBlue)
+        return Button {
+            onOpenAPIKeys?()
+        } label: {
+            InsetTile(accent: (promo?.remainingUSD ?? 0) >= 50 ? tint : nil, padding: 9, cornerRadius: 10) {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 5) {
+                        if let promo, promo.grantedUSD > 0 {
+                            CircularCreditRing(remainingFraction: promo.remainingUSD / promo.grantedUSD, tint: tint, size: 16, lineWidth: 2)
+                        }
+                        Text("API OFFERTS")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .foregroundStyle(.secondary)
+                        Spacer(minLength: 1)
+                        if let exp {
+                            LiveValidityCountdownText(targetDate: exp)
+                                .font(.system(size: 9.5, weight: .bold))
+                                .foregroundStyle(tint)
+                        }
+                    }
+                    .frame(minHeight: 17)
+                    if let promo {
+                        HStack(alignment: .firstTextBaseline, spacing: 3) {
+                            Text(AIMFormat.amount(promo.remainingUSD, unit: nil))
+                                .font(.system(size: 13, weight: .bold, design: .rounded))
+                                .foregroundStyle(AIMPalette.creditAmountColor(hasRemaining: hasRemaining, expiresAt: exp))
+                            Text("/ \(AIMFormat.amount(promo.grantedUSD, unit: "USD"))")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.secondary)
+                        }
+                        .monospacedDigit()
+                        .minimumScaleFactor(0.85)
+                        Text("Dépensé \(AIMFormat.amount(promo.spentUSD, unit: "USD"))")
+                            .font(.system(size: 10))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("Non relevé")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    if let paid = apiPool?.purchasedCredit {
+                        Text("Prépayé \(AIMFormat.amount(paid.remainingUSD, unit: "USD"))")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(minHeight: 68, alignment: .top)
+            }
+        }
         .buttonStyle(.plain)
-        .help("Ouvrir Clés & Crédits API pour cette organisation")
+        .disabled(onOpenAPIKeys == nil)
+        .help(onOpenAPIKeys == nil ? "Aucun relevé API disponible" : "Ouvrir Clés & Crédits API pour cette organisation")
     }
 
     private var anthropicDuetMiniTile: some View {
@@ -420,20 +417,23 @@ struct AccountCardView: View {
 
                 InsetTile(accent: hasRemaining && frac >= 0.25 ? ringTint : nil, padding: 9, cornerRadius: 10) {
                     VStack(alignment: .leading, spacing: 3) {
-                        HStack(spacing: 6) {
-                            CircularCreditRing(remainingFraction: frac, tint: ringTint, size: 17, lineWidth: 2.3)
-                            Text("Claude Duet")
-                                .font(.system(size: 10, weight: .bold))
-                                .foregroundStyle(.secondary)
-                                .textCase(.uppercase)
-                                .lineLimit(1)
-                            Spacer(minLength: 2)
+                        HStack(spacing: 5) {
+                            CircularCreditRing(remainingFraction: frac, tint: ringTint, size: 16, lineWidth: 2)
+                            ViewThatFits(in: .horizontal) {
+                                Text("CLAUDE DUET").fixedSize()
+                                Text("DUET").fixedSize()
+                            }
+                            .font(.system(size: 9.5, weight: .bold))
+                            .foregroundStyle(.secondary)
+                            .accessibilityLabel("Claude Duet")
+                                Spacer(minLength: 2)
                             if let validUntil {
                                 LiveValidityCountdownText(targetDate: validUntil)
                                     .font(.system(size: 9.5, weight: .bold, design: .rounded))
                                     .foregroundStyle(AIMPalette.creditColor(hasRemaining: hasRemaining, expiresAt: validUntil, normal: .secondary))
                             }
                         }
+                        .frame(minHeight: 17)
                         HStack(alignment: .firstTextBaseline, spacing: 3) {
                             Text(leftAmount.replacingOccurrences(of: " $", with: ""))
                                 .font(.system(size: 13, weight: .bold, design: .rounded))
@@ -450,19 +450,19 @@ struct AccountCardView: View {
                                     .foregroundStyle(.secondary)
                             }
                         }
-                        .lineLimit(1)
                         .minimumScaleFactor(0.85)
-                        let sub = [
-                            duet.detail,
-                            validUntil.map { "Réinit. \(AIMFormat.shortDeadline($0, now: Date()))" }
-                        ].compactMap { $0 }.joined(separator: " · ")
-                        Text(sub.isEmpty ? "Crédits hebdo Duet" : sub)
-                            .font(.system(size: 10))
-                            .foregroundStyle(.secondary)
-                            .monospacedDigit()
-                            .lineLimit(2)
-                            .fixedSize(horizontal: false, vertical: true)
+                        if let detail = duet.detail, !detail.isEmpty {
+                            Text(detail).font(.system(size: 10)).foregroundStyle(.secondary)
+                        }
+                        if let validUntil {
+                            Text("Réinit. \(AIMFormat.shortDeadline(validUntil, now: Date()))")
+                                .font(.system(size: 10))
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        }
                     }
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(minHeight: 68, alignment: .top)
                 }
             } else {
                 InsetTile(padding: 9, cornerRadius: 10) {
@@ -482,6 +482,7 @@ struct AccountCardView: View {
                                     .foregroundStyle(validityTint(validUntil))
                             }
                         }
+                        .frame(minHeight: 17)
                         if let remPct {
                             Text("\(AIMFormat.percent(remPct)) dispo")
                                 .font(.system(size: 12.5, weight: .bold, design: .rounded))
@@ -495,8 +496,9 @@ struct AccountCardView: View {
                         Text(validUntil.map { "Fin : \(AIMFormat.shortDate($0))" } ?? "Via CodexBar Web")
                             .font(.system(size: 9.5))
                             .foregroundStyle(.secondary)
-                            .lineLimit(1)
                     }
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(minHeight: 68, alignment: .top)
                 }
             }
         }
@@ -578,10 +580,10 @@ struct SilentAccountRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            ProviderIconBadge(symbol: account.provider.symbolName, color: .secondary, size: 24)
+            ProviderIconBadge(icon: .account(account.provider), color: .secondary, size: 24)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(account.displayName)
+                CopyableIdentity(account.displayName, id: account.accountID)
                     .font(.system(size: 12.5, weight: .medium))
                     .foregroundStyle(.primary)
                 if let note = account.note {
