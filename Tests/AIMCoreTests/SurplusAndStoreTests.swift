@@ -293,9 +293,9 @@ final class SurplusAndStoreTests: XCTestCase {
         XCTAssertEqual(updated.affinity, .claude)
 
         // Batch local key assignment
-        state = await engine.assignLocalEnvKeys(candidateIDs: ["env|ANTHROPIC_API_KEY", "voxcut.env|ANTHROPIC_API_KEY"], toOrgID: "claude-enp", now: now)
-        XCTAssertEqual(state.settings.localKeyAssignments["env|ANTHROPIC_API_KEY"], "claude-enp")
-        XCTAssertEqual(state.settings.localKeyAssignments["voxcut.env|ANTHROPIC_API_KEY"], "claude-enp")
+        state = await engine.assignLocalEnvKeys(candidateIDs: ["env|ANTHROPIC_API_KEY", "voxcut.env|ANTHROPIC_API_KEY"], toOrgID: "claude-team", now: now)
+        XCTAssertEqual(state.settings.localKeyAssignments["env|ANTHROPIC_API_KEY"], "claude-team")
+        XCTAssertEqual(state.settings.localKeyAssignments["voxcut.env|ANTHROPIC_API_KEY"], "claude-team")
 
         // SuggestionEngine dismissed IDs
         let scan = ProjectScanResult(

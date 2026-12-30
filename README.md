@@ -51,6 +51,14 @@ Application native **macOS 14+ (Apple Silicon)** vivant dans la barre des menus 
 - macOS 14+ sur Apple Silicon, Swift 5.9+.
 - [CodexBar](https://github.com/steipete/CodexBar) pour la plupart des relevés ; les CLI `agy`, `grok` et `gh` sont facultatives. Sans aucune source disponible, l'app affiche des données de démonstration.
 
+## Installer et mettre à jour
+
+[Télécharger AIM.dmg pour Mac Apple Silicon](https://github.com/Pedro5000/aim/releases/latest/download/AIM.dmg), puis glisser AIM dans Applications. Le certificat de signature est propre à AIM et la distribution n’est pas notariée par Apple. macOS peut demander une autorisation à la première ouverture.
+
+À partir de la version 3.1.0, AIM vérifie la dernière version stable au lancement. Le bouton en bas de la barre latérale ou la flèche dans le menu d’AIM vérifie à nouveau, installe la mise à jour disponible et relance l’application. Le téléchargement et l’installation nécessitent un clic. AIM vérifie la signature du DMG et celle de l’application avant de remplacer la version en cours.
+
+Pour publier, incrémenter les deux versions dans `scripts/build-app.sh`, lancer `swift test` puis `scripts/package-release.sh` avec le certificat de distribution d’origine. Joindre `dist/AIM.dmg` et `dist/version.txt` à la release stable GitHub portant le tag `vX.Y.Z` correspondant à la version du bundle.
+
 ## Compiler, tester et installer
 
 ```bash

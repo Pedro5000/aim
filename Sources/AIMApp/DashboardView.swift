@@ -348,6 +348,7 @@ struct DashboardView: View {
             Rectangle().fill(t.hairline).frame(height: 1)
 
             // Bottom Utility Footer
+            UpdateButton().padding(.top, 8)
             HStack(spacing: 6) {
                 Button {
                     model.copyAgentExportPath()

@@ -751,6 +751,7 @@ final class AIMAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationC
             UNUserNotificationCenter.current().delegate = self
             Task { @MainActor in
                 DockVisibilityCoordinator.shared.installObserversIfNeeded()
+                await AppUpdater.shared.run(install: false)
             }
         }
         #if DEBUG

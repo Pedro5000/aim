@@ -72,7 +72,7 @@ final class MultiBrowserAndGoogleDedupTests: XCTestCase {
         let derivedKey = try XCTUnwrap(BrowserCookieReader.deriveChromeMacKey(password: "test-chrome-storage-secret"))
         let encParent = try encryptChromeV10(value: "parent-ch", hostKey: ".claude.com", includeV24Prefix: true, key: derivedKey)
         let encExact = try encryptChromeV10(value: "sk-ant-sid01-chrome", hostKey: ".platform.claude.com", includeV24Prefix: true, key: derivedKey)
-        let encOrg = try encryptChromeV10(value: "org-gema-123", hostKey: ".claude.com", includeV24Prefix: true, key: derivedKey)
+        let encOrg = try encryptChromeV10(value: "org-sample-123", hostKey: ".claude.com", includeV24Prefix: true, key: derivedKey)
         let encV23 = try encryptChromeV10(value: "legacy-val", hostKey: "platform.claude.com", includeV24Prefix: false, key: derivedKey)
 
         // Direct v23 decryption without 32-byte hash prefix
@@ -112,7 +112,7 @@ final class MultiBrowserAndGoogleDedupTests: XCTestCase {
             derivedKey: derivedKey
         )
         XCTAssertEqual(cookies["sessionKey"], "sk-ant-sid01-chrome")
-        XCTAssertEqual(cookies["lastActiveOrg"], "org-gema-123")
+        XCTAssertEqual(cookies["lastActiveOrg"], "org-sample-123")
         XCTAssertEqual(cookies.count, 2)
     }
 
@@ -154,19 +154,19 @@ final class MultiBrowserAndGoogleDedupTests: XCTestCase {
 
     func testCollectClaudePlatformMergesAllThreeBrowsersAndExplicitCookies() async throws {
         let profiles = [
-            AnthropicProfileConfig(id: "claude", displayName: "claude", organizationName: "Cnawak's Individual Org", configDir: "~/.claude"),
-            AnthropicProfileConfig(id: "claude-enp", displayName: "claude-enp", organizationName: "Tropical Paradise", configDir: "~/.claude-enp"),
-            AnthropicProfileConfig(id: "claude-gema", displayName: "claude-gema", organizationName: "Gema", configDir: "~/.claude-gema")
+            AnthropicProfileConfig(id: "claude", displayName: "claude", organizationName: "Alex's Individual Org", configDir: "~/.claude"),
+            AnthropicProfileConfig(id: "claude-team", displayName: "claude-team", organizationName: "Example Studio", configDir: "~/.claude-team"),
+            AnthropicProfileConfig(id: "claude-sample", displayName: "claude-sample", organizationName: "Sample", configDir: "~/.claude-sample")
         ]
 
         let runner = CookieDispatchRunner(responsesBySessionKey: [
-            "ff-key": Self.claudePlatformJSON(org: "Cnawak’s Individual Org", primary: nil, monthSpend: "$203.62"),
-            "safari-key": Self.claudePlatformJSON(org: "Tropical Paradise", primary: "$186.47 of $200.00 left · Expires Jan 17, 2027 (UTC)", monthSpend: "$13.52"),
-            "gema-cookie": Self.claudePlatformJSON(org: "Gema", primary: "$142.00 of $200.00 left · Expires Jan 20, 2027 (UTC)", monthSpend: "$58.00")
+            "ff-key": Self.claudePlatformJSON(org: "Alex’s Individual Org", primary: nil, monthSpend: "$201.00"),
+            "safari-key": Self.claudePlatformJSON(org: "Example Studio", primary: "$180.25 of $200.00 left · Expires Jan 17, 2027 (UTC)", monthSpend: "$19.75"),
+            "sample-cookie": Self.claudePlatformJSON(org: "Sample", primary: "$142.00 of $200.00 left · Expires Jan 20, 2027 (UTC)", monthSpend: "$58.00")
         ])
         let coordinator = QuotaCoordinator(runner: runner)
         let secrets = ResolvedSecrets(anthropicConsoleCookies: [
-            SecretAccount.anthropicConsoleCookie(profileID: "claude-gema").rawValue: "gema-cookie"
+            SecretAccount.anthropicConsoleCookie(profileID: "claude-sample").rawValue: "sample-cookie"
         ])
         let browserCookies = [
             BrowserCookieCandidate(label: "Firefox", cookieHeader: "sessionKey=ff-key", sessionKey: "ff-key"),
@@ -181,9 +181,9 @@ final class MultiBrowserAndGoogleDedupTests: XCTestCase {
             browserCookiesOverride: browserCookies
         )
 
-        XCTAssertEqual(billings.map(\.orgID), ["claude", "claude-enp", "claude-gema"])
+        XCTAssertEqual(billings.map(\.orgID), ["claude", "claude-team", "claude-sample"])
         XCTAssertEqual(billings[0].promotionalCredit?.remainingUSD, 0)
-        XCTAssertEqual(billings[1].promotionalCredit?.remainingUSD ?? -1, 186.47, accuracy: 0.01)
+        XCTAssertEqual(billings[1].promotionalCredit?.remainingUSD ?? -1, 180.25, accuracy: 0.01)
         XCTAssertEqual(billings[2].promotionalCredit?.remainingUSD ?? -1, 142.0, accuracy: 0.01)
         XCTAssertEqual(diags.count, 3)
         XCTAssertTrue(diags.allSatisfy { $0.status == .ok })
@@ -195,15 +195,15 @@ final class MultiBrowserAndGoogleDedupTests: XCTestCase {
 
     func testPinnedConsoleBrowserDisambiguatesIdenticalOrgNames() async throws {
         let profiles = [
-            AnthropicProfileConfig(id: "claude", displayName: "claude", organizationName: "Cnawak's Individual Org", configDir: "~/.claude", consoleBrowser: "firefox"),
-            AnthropicProfileConfig(id: "claude-enp", displayName: "claude-enp", organizationName: "Tropical Paradise", configDir: "~/.claude-enp", consoleBrowser: "safari"),
-            AnthropicProfileConfig(id: "claude-gema", displayName: "claude-gema", organizationName: "Tropical Paradise", configDir: "~/.claude-gema", consoleBrowser: "chrome")
+            AnthropicProfileConfig(id: "claude", displayName: "claude", organizationName: "Alex's Individual Org", configDir: "~/.claude", consoleBrowser: "firefox"),
+            AnthropicProfileConfig(id: "claude-team", displayName: "claude-team", organizationName: "Example Studio", configDir: "~/.claude-team", consoleBrowser: "safari"),
+            AnthropicProfileConfig(id: "claude-sample", displayName: "claude-sample", organizationName: "Example Studio", configDir: "~/.claude-sample", consoleBrowser: "chrome")
         ]
 
         let runner = CookieDispatchRunner(responsesBySessionKey: [
-            "ff-key": Self.claudePlatformJSON(org: "Cnawak’s Individual Org", primary: nil, monthSpend: "$203.62"),
-            "safari-key": Self.claudePlatformJSON(org: "Tropical Paradise", primary: "$186.19 of $200.00 left · Expires Jan 17, 2027 (UTC)", monthSpend: "$13.81"),
-            "chrome-key": Self.claudePlatformJSON(org: "Tropical Paradise", primary: "$54.56 of $200.00 left · Expires Jan 19, 2027 (UTC)", monthSpend: "$145.44")
+            "ff-key": Self.claudePlatformJSON(org: "Alex’s Individual Org", primary: nil, monthSpend: "$201.00"),
+            "safari-key": Self.claudePlatformJSON(org: "Example Studio", primary: "$175.10 of $200.00 left · Expires Jan 17, 2027 (UTC)", monthSpend: "$24.90"),
+            "chrome-key": Self.claudePlatformJSON(org: "Example Studio", primary: "$50.50 of $200.00 left · Expires Jan 19, 2027 (UTC)", monthSpend: "$149.50")
         ])
         let coordinator = QuotaCoordinator(runner: runner)
         let browserCookies = [
@@ -220,10 +220,10 @@ final class MultiBrowserAndGoogleDedupTests: XCTestCase {
             browserCookiesOverride: browserCookies
         )
 
-        XCTAssertEqual(billings.map(\.orgID), ["claude", "claude-enp", "claude-gema"])
+        XCTAssertEqual(billings.map(\.orgID), ["claude", "claude-team", "claude-sample"])
         XCTAssertEqual(billings[0].promotionalCredit?.remainingUSD, 0)
-        XCTAssertEqual(billings[1].promotionalCredit?.remainingUSD ?? -1, 186.19, accuracy: 0.01)
-        XCTAssertEqual(billings[2].promotionalCredit?.remainingUSD ?? -1, 54.56, accuracy: 0.01)
+        XCTAssertEqual(billings[1].promotionalCredit?.remainingUSD ?? -1, 175.10, accuracy: 0.01)
+        XCTAssertEqual(billings[2].promotionalCredit?.remainingUSD ?? -1, 50.50, accuracy: 0.01)
         XCTAssertEqual(diags.count, 3)
     }
 

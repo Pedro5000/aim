@@ -43,6 +43,7 @@ fi
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BINARY" "$APP/Contents/MacOS/AIM"
 chmod +x "$APP/Contents/MacOS/AIM"
+strip -S "$APP/Contents/MacOS/AIM"
 cp "$ICNS" "$APP/Contents/Resources/AIM.icns"
 
 cat > "$APP/Contents/Info.plist" <<'EOF'
@@ -71,9 +72,9 @@ cat > "$APP/Contents/Info.plist" <<'EOF'
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>3.0.0</string>
+  <string>3.1.0</string>
   <key>CFBundleVersion</key>
-  <string>4</string>
+  <string>5</string>
   <key>LSMinimumSystemVersion</key>
   <string>14.0</string>
   <key>LSUIElement</key>

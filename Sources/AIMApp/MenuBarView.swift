@@ -1061,6 +1061,7 @@ struct MenuBarPopoverView: View {
             .help("Copier le chemin quotas.json pour agents")
 
             Spacer()
+            UpdateButton(compact: true)
 
             Button {
                 openSettings()

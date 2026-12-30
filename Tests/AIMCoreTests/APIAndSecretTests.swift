@@ -117,9 +117,9 @@ final class APIAndSecretTests: XCTestCase {
         ])
 
         XCTAssertEqual(SecretAccount.anthropicConsoleCookie(profileID: "claude").rawValue, "claude-console-cookie")
-        XCTAssertEqual(SecretAccount.anthropicConsoleCookie(profileID: "claude-enp").rawValue, "claude-console-cookie-enp")
-        XCTAssertEqual(SecretAccount.anthropicConsoleCookie(profileID: "claude-enp").environmentNames, ["ANTHROPIC_CONSOLE_COOKIE_ENP"])
-        XCTAssertNil(SecretAccount.anthropicConsoleCookie(profileID: "claude-enp").anthropicSuffix)
+        XCTAssertEqual(SecretAccount.anthropicConsoleCookie(profileID: "claude-team").rawValue, "claude-console-cookie-team")
+        XCTAssertEqual(SecretAccount.anthropicConsoleCookie(profileID: "claude-team").environmentNames, ["ANTHROPIC_CONSOLE_COOKIE_TEAM"])
+        XCTAssertNil(SecretAccount.anthropicConsoleCookie(profileID: "claude-team").anthropicSuffix)
     }
 
     func testPerProfileAdminKeysResolveFromKeychainAndEnvironment() {
