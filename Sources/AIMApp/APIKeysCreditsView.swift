@@ -283,7 +283,7 @@ struct APIKeysCreditsView: View {
     private var unlinkedOpenAIBenefitBanner: some View {
         SurfaceCard(accent: AIMPalette.consoleBlue, padding: 12) {
             HStack(spacing: 12) {
-                ProviderIconBadge(symbol: "terminal", color: AIMPalette.consoleBlue, size: 30)
+                ProviderIconBadge(icon: .family(.openai), color: AIMPalette.consoleBlue, size: 30)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Compte\(unlinkedChatGPTAccounts.count > 1 ? "s" : "") ChatGPT supplémentaire\(unlinkedChatGPTAccounts.count > 1 ? "s" : "") détecté\(unlinkedChatGPTAccounts.count > 1 ? "s" : "")")
                         .font(.system(size: 12.5, weight: .semibold))
@@ -315,7 +315,7 @@ struct APIKeysCreditsView: View {
         let families = Array(Set(unassignedLocalKeys.map { $0.providerFamily.capitalized })).sorted()
         return SurfaceCard(accent: AIMPalette.warm, padding: 12) {
             HStack(spacing: 12) {
-                ProviderIconBadge(symbol: "folder.badge.questionmark", color: AIMPalette.warm, size: 30)
+                ProviderIconBadge(icon: .symbol("folder.badge.questionmark"), color: AIMPalette.warm, size: 30)
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
                         Text("\(count) clé\(count > 1 ? "s" : "") locale\(count > 1 ? "s" : "") (.env) non rattachée\(count > 1 ? "s" : "")")
@@ -343,7 +343,7 @@ struct APIKeysCreditsView: View {
     private var agentExportBanner: some View {
         SurfaceCard(accent: AIMPalette.surplus, padding: 12) {
             HStack(spacing: 12) {
-                ProviderIconBadge(symbol: "cpu.fill", color: AIMPalette.surplus, size: 32)
+                ProviderIconBadge(icon: .symbol("cpu.fill"), color: AIMPalette.surplus, size: 32)
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
                         Text("Index live pour agents IA")
@@ -432,17 +432,10 @@ struct APIKeysCreditsView: View {
     private func paidKeyPoolCard(_ pool: APICreditPoolReport) -> some View {
         let familyColor = AIMPalette.providerFamilyColor(pool.providerFamily)
         let t = AIMSurfaceTokens.resolve(colorScheme)
-        let symbol: String = switch pool.providerFamily {
-        case "openai": "terminal"
-        case "xai": "bolt.horizontal.circle"
-        case "gemini": "sparkles"
-        default: "key.fill"
-        }
-
         return SurfaceCard(padding: 0) {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(alignment: .center, spacing: 11) {
-                    ProviderIconBadge(symbol: symbol, color: familyColor, size: 30)
+                    ProviderIconBadge(icon: .pool(pool.providerFamily), color: familyColor, size: 30)
 
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 7) {
@@ -619,7 +612,7 @@ struct APIKeysCreditsView: View {
                 // 1. Organization Header Bar
                 HStack(alignment: .center, spacing: 11) {
                     ProviderIconBadge(
-                        symbol: pool.providerFamily == "anthropic" ? "cpu" : (pool.providerFamily == "gemini" ? "sparkles" : (pool.providerFamily == "openai" ? "terminal" : "bolt.horizontal.circle")),
+                        icon: .pool(pool.providerFamily),
                         color: familyColor,
                         size: 32
                     )
@@ -1030,7 +1023,7 @@ struct APIKeysCreditsView: View {
         return SurfaceCard(padding: 0) {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 10) {
-                    ProviderIconBadge(symbol: "folder.badge.gearshape", color: AIMPalette.healthy, size: 28)
+                    ProviderIconBadge(icon: .symbol("folder.badge.gearshape"), color: AIMPalette.healthy, size: 28)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Clés détectées localement dans \(model.state.settings.envDirectory)")
                             .font(.system(size: 13.5, weight: .semibold))

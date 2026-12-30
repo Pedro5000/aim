@@ -31,13 +31,13 @@ private enum SettingsPane: String, CaseIterable, Identifiable {
         }
     }
 
-    var symbolName: String {
+    var icon: ProviderIcon {
         switch self {
-        case .general: return "gearshape.fill"
-        case .anthropic: return "cpu"
-        case .apiKeys: return "key.horizontal.fill"
-        case .budgets: return "sparkles"
-        case .projects: return "folder.fill"
+        case .general: return .symbol("gearshape.fill")
+        case .anthropic: return .family(.anthropic)
+        case .apiKeys: return .symbol("key.horizontal.fill")
+        case .budgets: return .symbol("sparkles")
+        case .projects: return .symbol("folder.fill")
         }
     }
 }
@@ -207,7 +207,7 @@ struct SettingsView: View {
                     }
                 } label: {
                     HStack(spacing: 9) {
-                        Image(systemName: pane.symbolName)
+                        pane.icon.image(size: 16)
                             .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
                             .foregroundStyle(isSelected ? AIMPalette.consoleBlue : .secondary)
                             .frame(width: 18)

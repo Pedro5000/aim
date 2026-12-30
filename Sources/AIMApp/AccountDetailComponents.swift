@@ -144,7 +144,7 @@ struct AccountCardView: View {
             VStack(alignment: .leading, spacing: 11) {
                 // Header
                 HStack(alignment: .top, spacing: 10) {
-                    ProviderIconBadge(symbol: account.provider.symbolName, color: providerColor, size: 30)
+                    ProviderIconBadge(icon: .account(account.provider), color: providerColor, size: 30)
 
                     VStack(alignment: .leading, spacing: 2.5) {
                         HStack(spacing: 6) {
@@ -578,7 +578,7 @@ struct SilentAccountRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            ProviderIconBadge(symbol: account.provider.symbolName, color: .secondary, size: 24)
+            ProviderIconBadge(icon: .account(account.provider), color: .secondary, size: 24)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(account.displayName)

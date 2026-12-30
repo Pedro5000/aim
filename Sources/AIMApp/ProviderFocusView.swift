@@ -84,7 +84,7 @@ struct ProviderFocusView: View {
             if filteredAccounts.isEmpty {
                 SurfaceCard(padding: 24) {
                     VStack(spacing: 6) {
-                        Image(systemName: family.symbolName)
+                        ProviderIcon.family(family).image(size: 24)
                             .font(.system(size: 22))
                             .foregroundStyle(accent.opacity(0.7))
                         Text(summary.accounts.isEmpty ? "Aucun quota abonnement actif pour \(family.displayName)" : "Aucun compte dans ce filtre")
@@ -168,7 +168,7 @@ struct ProviderFocusView: View {
                             lineWidth: 3.2
                         )
                     } else {
-                        ProviderIconBadge(symbol: "key.fill", color: badgeColor, size: 30)
+                        ProviderIconBadge(icon: .pool(pool.providerFamily), color: badgeColor, size: 30)
                     }
 
                     VStack(alignment: .leading, spacing: 2) {

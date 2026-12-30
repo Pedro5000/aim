@@ -350,12 +350,12 @@ struct ScopeBadge: View {
 }
 
 struct ProviderIconBadge: View {
-    var symbol: String
+    var icon: ProviderIcon
     var color: Color
     var size: CGFloat = 30
 
     var body: some View {
-        Image(systemName: symbol)
+        icon.image(size: (size * 0.62).rounded())
             .font(.system(size: size * 0.45, weight: .semibold))
             .foregroundStyle(color)
             .frame(width: size, height: size)
