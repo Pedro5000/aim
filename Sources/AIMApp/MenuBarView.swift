@@ -777,6 +777,7 @@ struct MenuBarPopoverView: View {
 
     private func passiveTabContent(tokens t: AIMSurfaceTokens) -> some View {
         let manualTasks = model.state.suggestions.filter { $0.origin == "manual" }
+        let studioTasks = model.state.suggestions.filter { $0.origin == "studio-review" }
         return VStack(spacing: 0) {
             if model.state.settings.autopilot.enabled {
                 let armed = manualTasks.filter(\.autoLaunch).count
@@ -797,7 +798,7 @@ struct MenuBarPopoverView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
-                    if model.state.opportunities.isEmpty && manualTasks.isEmpty {
+                    if model.state.opportunities.isEmpty && manualTasks.isEmpty && studioTasks.isEmpty {
                         VStack(spacing: 8) {
                             Image(systemName: "bolt.badge.clock")
                                 .font(.system(size: 22))
@@ -979,6 +980,79 @@ struct MenuBarPopoverView: View {
                                                 Label("Supprimer", systemImage: "trash")
                                             }
                                         }
+                                    }
+                                }
+                                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(t.card))
+                                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(t.hairline, lineWidth: 1))
+                            }
+                        }
+
+                        if !studioTasks.isEmpty {
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack {
+                                    Text("STUDIO REVIEW (\(studioTasks.count))")
+                                        .font(.system(size: 9, weight: .bold))
+                                        .foregroundStyle(.tertiary)
+                                        .tracking(0.9)
+                                    Spacer()
+                                    Button("Tout voir →") {
+                                        openDashboard(selecting: .tab(.projects))
+                                    }
+                                    .buttonStyle(.plain)
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .foregroundStyle(AIMPalette.consoleBlue)
+                                }
+                                .padding(.horizontal, 4)
+
+                                VStack(spacing: 0) {
+                                    ForEach(Array(studioTasks.prefix(6).enumerated()), id: \.element.id) { idx, item in
+                                        if idx > 0 {
+                                            Rectangle().fill(t.hairline).frame(height: 1)
+                                        }
+                                        let stateColor: Color = item.studioReviewState == .paused ? AIMPalette.warm : AIMPalette.surplus
+                                        HStack(spacing: 8) {
+                                            Circle()
+                                                .fill(stateColor)
+                                                .frame(width: 6, height: 6)
+                                                .help(item.studioReviewState?.label ?? "Studio Review")
+
+                                            VStack(alignment: .leading, spacing: 1.5) {
+                                                Text(item.title)
+                                                    .font(.system(size: 11.5, weight: .medium))
+                                                    .lineLimit(1)
+                                                Text([item.projectName, item.rationale].compactMap { $0 }.joined(separator: " · "))
+                                                    .font(.system(size: 9.5))
+                                                    .foregroundStyle(.secondary)
+                                                    .lineLimit(1)
+                                            }
+
+                                            Spacer(minLength: 4)
+
+                                            Button {
+                                                model.promoteSuggestionToPassive(item)
+                                            } label: {
+                                                Image(systemName: "pin")
+                                                    .font(.system(size: 9.5))
+                                                    .frame(width: 20, height: 22)
+                                            }
+                                            .buttonStyle(.plain)
+                                            .foregroundStyle(.secondary)
+                                            .help("Épingler en file mode passif")
+
+                                            Button {
+                                                model.prepareLaunch(suggestion: item, accountID: item.recommendedAccountID)
+                                                openDashboard(selecting: .tab(.projects))
+                                            } label: {
+                                                Image(systemName: "play.fill")
+                                                    .font(.system(size: 9.5))
+                                                    .frame(width: 22, height: 22)
+                                            }
+                                            .buttonStyle(.aimGhost)
+                                            .controlSize(.mini)
+                                            .help("Préparer et lancer ce chantier")
+                                        }
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 7)
                                     }
                                 }
                                 .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(t.card))

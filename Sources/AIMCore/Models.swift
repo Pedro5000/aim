@@ -1049,6 +1049,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var grokSharesXWeeklyPool: Bool
     public var projectRoots: [String]
     public var includeGitHubIssues: Bool
+    public var includeStudioReviewTasks: Bool
     public var underUsedMinElapsed: Double
     public var underUsedMinSurplus: Double
     public var rollingDays: Int
@@ -1115,6 +1116,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
             grokSharesXWeeklyPool: false,
             projectRoots: ["~/Coding"],
             includeGitHubIssues: false,
+            includeStudioReviewTasks: true,
             underUsedMinElapsed: 20,
             underUsedMinSurplus: 15,
             rollingDays: 7,
@@ -1157,6 +1159,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         grokSharesXWeeklyPool: Bool = false,
         projectRoots: [String] = ["~/Coding"],
         includeGitHubIssues: Bool = false,
+        includeStudioReviewTasks: Bool = true,
         underUsedMinElapsed: Double = 20,
         underUsedMinSurplus: Double = 15,
         rollingDays: Int = 7,
@@ -1196,6 +1199,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.grokSharesXWeeklyPool = grokSharesXWeeklyPool
         self.projectRoots = projectRoots
         self.includeGitHubIssues = includeGitHubIssues
+        self.includeStudioReviewTasks = includeStudioReviewTasks
         self.underUsedMinElapsed = underUsedMinElapsed
         self.underUsedMinSurplus = underUsedMinSurplus
         self.rollingDays = rollingDays
@@ -1235,7 +1239,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         case appearance, demoMode, autoDemoFallback, showIdentity, showSessionWindows, globalHotkeyEnabled, refreshMinutes
         case showInDockWhenOpen, menuBarBadgeMode, pinnedMenuBarAccountID, dismissedSuggestionIDs
         case terminal, itermOpenInHotkeyWindow, passAPIKeyToSession, grokSharesXWeeklyPool
-        case projectRoots, includeGitHubIssues
+        case projectRoots, includeGitHubIssues, includeStudioReviewTasks
         case underUsedMinElapsed, underUsedMinSurplus, rollingDays
         case enableOpportunityNotifications, expiryWarningDays, autopilot
         case anthropicProfiles, openaiOrgs, geminiOpenClaw, geminiMonthly, geminiAPI, geminiAPITier, geminiPaidAPI
@@ -1263,6 +1267,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         grokSharesXWeeklyPool = try c.decodeIfPresent(Bool.self, forKey: .grokSharesXWeeklyPool) ?? d.grokSharesXWeeklyPool
         projectRoots = try c.decodeIfPresent([String].self, forKey: .projectRoots) ?? d.projectRoots
         includeGitHubIssues = try c.decodeIfPresent(Bool.self, forKey: .includeGitHubIssues) ?? d.includeGitHubIssues
+        includeStudioReviewTasks = try c.decodeIfPresent(Bool.self, forKey: .includeStudioReviewTasks) ?? d.includeStudioReviewTasks
         underUsedMinElapsed = try c.decodeIfPresent(Double.self, forKey: .underUsedMinElapsed) ?? d.underUsedMinElapsed
         underUsedMinSurplus = try c.decodeIfPresent(Double.self, forKey: .underUsedMinSurplus) ?? d.underUsedMinSurplus
         rollingDays = try c.decodeIfPresent(Int.self, forKey: .rollingDays) ?? d.rollingDays
@@ -1865,6 +1870,18 @@ public struct ManualTask: Codable, Equatable, Sendable, Identifiable {
     }
 }
 
+public enum StudioReviewTaskState: String, Codable, Equatable, Sendable {
+    case todo = "a_faire"
+    case paused = "a_l_arret"
+
+    public var label: String {
+        switch self {
+        case .todo: return "À faire"
+        case .paused: return "À l'arrêt"
+        }
+    }
+}
+
 public struct Suggestion: Equatable, Sendable, Identifiable {
     public var id: String
     public var title: String
@@ -1883,6 +1900,7 @@ public struct Suggestion: Equatable, Sendable, Identifiable {
     public var surplusPercent: Double?
     public var rationale: String
     public var origin: String
+    public var studioReviewState: StudioReviewTaskState?
 
     public init(
         id: String,
@@ -1901,7 +1919,8 @@ public struct Suggestion: Equatable, Sendable, Identifiable {
         recommendedAccountName: String?,
         surplusPercent: Double?,
         rationale: String,
-        origin: String
+        origin: String,
+        studioReviewState: StudioReviewTaskState? = nil
     ) {
         self.id = id
         self.title = title
@@ -1920,6 +1939,7 @@ public struct Suggestion: Equatable, Sendable, Identifiable {
         self.surplusPercent = surplusPercent
         self.rationale = rationale
         self.origin = origin
+        self.studioReviewState = studioReviewState
     }
 }
 
@@ -2171,6 +2191,14 @@ public enum AIMPaths {
 
     public static func autopilotPromptsDirectory(home: String = FileManager.default.homeDirectoryForCurrentUser.path) -> String {
         (agentExportDirectory(home: home) as NSString).appendingPathComponent("prompts")
+    }
+
+    public static func studioReviewDataDirectory(home: String = FileManager.default.homeDirectoryForCurrentUser.path) -> String {
+        (home as NSString).appendingPathComponent(".local/share/studio-review")
+    }
+
+    public static func studioReviewConfigPath(home: String = FileManager.default.homeDirectoryForCurrentUser.path) -> String {
+        (home as NSString).appendingPathComponent(".config/studio-review/studio-review.toml")
     }
 }
 

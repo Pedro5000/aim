@@ -65,9 +65,15 @@ public actor AIMEngine {
         let resolved = resolveSecrets(settings)
 
         async let collectedTask = coordinator.collect(settings: settings, secrets: resolved, home: home, now: now)
-        async let scanTask: ProjectScanResult = settings.projectRoots.isEmpty
+        async let scanTask: ProjectScanResult = (settings.projectRoots.isEmpty && !settings.includeStudioReviewTasks)
             ? ProjectScanResult(projects: [], notes: [])
-            : scanner.scan(roots: settings.projectRoots, includeGitHub: settings.includeGitHubIssues, now: now)
+            : scanner.scan(
+                roots: settings.projectRoots,
+                includeGitHub: settings.includeGitHubIssues,
+                includeStudioReview: settings.includeStudioReviewTasks,
+                home: home,
+                now: now
+            )
 
         let (collected, scanResult) = await (collectedTask, scanTask)
 

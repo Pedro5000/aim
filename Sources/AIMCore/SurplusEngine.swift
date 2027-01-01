@@ -280,14 +280,21 @@ public enum OpportunityEngine {
     ) -> [PassiveOpportunity] {
         var opportunities: [PassiveOpportunity] = []
         let warningSeconds = Double(max(1, expiryWarningDays)) * 86_400
-        // Only pair genuine user-defined tasks from Mode passif — never auto-scanned git folders.
+        // Pair user-defined tasks and live Studio Review tasks — never noisy auto-scanned git folders.
         let passivePool = suggestions
-            .filter { $0.origin == "manual" }
-            .sorted { a, b in
+            .enumerated()
+            .filter { $0.element.origin == "manual" || $0.element.origin == "studio-review" }
+            .sorted { lhs, rhs in
+                let a = lhs.element, b = rhs.element
                 if a.isPassive != b.isPassive { return a.isPassive }
                 if a.priority.rank != b.priority.rank { return a.priority.rank < b.priority.rank }
-                return a.title < b.title
+                let aManual = a.origin == "manual"
+                let bManual = b.origin == "manual"
+                if aManual != bManual { return aManual }
+                if aManual { return a.title < b.title }
+                return lhs.offset < rhs.offset
             }
+            .map(\.element)
 
         // 1. Expiring trials, monthly API credits, or free reset credits within `expiryWarningDays`.
         for notice in validities {

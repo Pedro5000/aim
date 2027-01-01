@@ -78,13 +78,76 @@ public struct ProjectInsight: Equatable, Sendable, Identifiable {
     }
 }
 
+public struct StudioReviewTask: Equatable, Sendable, Identifiable {
+    public var id: String { "\(entryID):\(taskID)" }
+    public var entryID: String
+    public var entryTitle: String
+    public var taskID: String
+    public var title: String
+    public var state: StudioReviewTaskState
+    public var summary: String?
+    public var agent: String?
+    public var machine: String?
+    public var folder: String?
+    public var videoID: String?
+    public var videoTitle: String?
+    public var projectPath: String?
+    public var updatedAt: Date?
+    public var updatedAtISO: String?
+
+    public init(
+        entryID: String,
+        entryTitle: String,
+        taskID: String,
+        title: String,
+        state: StudioReviewTaskState,
+        summary: String? = nil,
+        agent: String? = nil,
+        machine: String? = nil,
+        folder: String? = nil,
+        videoID: String? = nil,
+        videoTitle: String? = nil,
+        projectPath: String? = nil,
+        updatedAt: Date? = nil,
+        updatedAtISO: String? = nil
+    ) {
+        self.entryID = entryID
+        self.entryTitle = entryTitle
+        self.taskID = taskID
+        self.title = title
+        self.state = state
+        self.summary = summary
+        self.agent = agent
+        self.machine = machine
+        self.folder = folder
+        self.videoID = videoID
+        self.videoTitle = videoTitle
+        self.projectPath = projectPath
+        self.updatedAt = updatedAt
+        self.updatedAtISO = updatedAtISO
+    }
+
+    public var isQuotaPaused: Bool {
+        guard state == .paused, let low = summary?.lowercased() else { return false }
+        if low.contains("à la demande de") { return false }
+        let signals = ["limite du compte", "limite de quota", "quota", "rate limit", "crédit épuisé", "crédits épuisés", "plafond hebdo"]
+        return signals.contains { low.contains($0) }
+    }
+}
+
 public struct ProjectScanResult: Equatable, Sendable {
     public var projects: [ProjectInsight]
     public var notes: [String]
+    public var studioReviewTasks: [StudioReviewTask]
 
-    public init(projects: [ProjectInsight], notes: [String]) {
+    public init(
+        projects: [ProjectInsight],
+        notes: [String],
+        studioReviewTasks: [StudioReviewTask] = []
+    ) {
         self.projects = projects
         self.notes = notes
+        self.studioReviewTasks = studioReviewTasks
     }
 }
 
@@ -174,6 +237,550 @@ public enum GitHubIssueParser {
     }
 }
 
+public enum StudioReviewScanner {
+    struct EntryConfig: Sendable {
+        var id: String = ""
+        var studio: String?
+        var category: String = "projet"
+        var title: String?
+        var rootPath: String?
+        var dataPath: String?
+        var workingDirectories: [String] = []
+        var cleanupRoots: [String] = []
+
+        var resolvedTitle: String {
+            if let t = title?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty {
+                return t
+            }
+            return id
+        }
+
+        var resolvedDataDirectory: String? {
+            if let dataPath, !dataPath.isEmpty { return dataPath }
+            if let rootPath, !rootPath.isEmpty {
+                return (rootPath as NSString).appendingPathComponent("studio-review")
+            }
+            return nil
+        }
+    }
+
+    /// Read-only scan of Studio Review `a_faire` and `a_l_arret` tasks.
+    /// Never writes, locks, or spawns any Studio Review process.
+    public static func scan(
+        home: String,
+        dataDirectory: String? = nil,
+        configPath: String? = nil,
+        projectRoots: [String] = []
+    ) -> [StudioReviewTask] {
+        let fm = FileManager.default
+        let resolvedDataRoot = expandPath(
+            dataDirectory ?? AIMPaths.studioReviewDataDirectory(home: home),
+            baseDirectory: home,
+            home: home
+        )
+        let resolvedConfigPath = expandPath(
+            configPath ?? AIMPaths.studioReviewConfigPath(home: home),
+            baseDirectory: home,
+            home: home
+        )
+        let expandedRoots = projectRoots.map { expandPath($0, baseDirectory: home, home: home) }
+
+        let entries = loadConfigEntries(at: resolvedConfigPath, home: home, fm: fm)
+        var entriesByID: [String: EntryConfig] = [:]
+        for entry in entries where !entry.id.isEmpty {
+            entriesByID[entry.id] = entry
+        }
+
+        let publishedVideos = resolvePublishedVideos(entries: entries, home: home, fm: fm)
+
+        struct ScanTarget {
+            var entryID: String
+            var entry: EntryConfig?
+            var tachesPath: String
+        }
+
+        var targets: [ScanTarget] = []
+        var seenTachesDirs = Set<String>()
+
+        for entry in entries {
+            guard let entryDataDir = entry.resolvedDataDirectory else { continue }
+            let tachesPath = (entryDataDir as NSString).appendingPathComponent("taches")
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: tachesPath, isDirectory: &isDir), isDir.boolValue else { continue }
+            let canonical = URL(fileURLWithPath: tachesPath).resolvingSymlinksInPath().path
+            if seenTachesDirs.insert(canonical).inserted {
+                targets.append(ScanTarget(entryID: entry.id, entry: entry, tachesPath: tachesPath))
+            }
+        }
+
+        var dataRootIsDir: ObjCBool = false
+        if fm.fileExists(atPath: resolvedDataRoot, isDirectory: &dataRootIsDir), dataRootIsDir.boolValue,
+           let children = try? fm.contentsOfDirectory(atPath: resolvedDataRoot) {
+            for child in children.sorted() where !child.hasPrefix(".") {
+                let entryDir = (resolvedDataRoot as NSString).appendingPathComponent(child)
+                let tachesPath = (entryDir as NSString).appendingPathComponent("taches")
+                var isDir: ObjCBool = false
+                guard fm.fileExists(atPath: tachesPath, isDirectory: &isDir), isDir.boolValue else { continue }
+                let canonical = URL(fileURLWithPath: tachesPath).resolvingSymlinksInPath().path
+                if seenTachesDirs.insert(canonical).inserted {
+                    targets.append(ScanTarget(entryID: child, entry: entriesByID[child], tachesPath: tachesPath))
+                }
+            }
+        }
+
+        guard !targets.isEmpty else { return [] }
+
+        var tasks: [StudioReviewTask] = []
+        for target in targets {
+            guard let taskFolders = try? fm.contentsOfDirectory(atPath: target.tachesPath) else { continue }
+            let entryTitle = target.entry?.resolvedTitle ?? target.entryID
+            let entryCategory = target.entry?.category ?? "projet"
+
+            for folderName in taskFolders.sorted() where !folderName.hasPrefix(".") {
+                let folderPath = (target.tachesPath as NSString).appendingPathComponent(folderName)
+                var isDir: ObjCBool = false
+                guard fm.fileExists(atPath: folderPath, isDirectory: &isDir), isDir.boolValue else { continue }
+                guard let revision = readLatestRevision(in: folderPath, maxBytes: 256_000, fm: fm) else { continue }
+
+                guard let rawState = revision["etat"]?.string,
+                      let state = StudioReviewTaskState(rawValue: rawState) else {
+                    continue
+                }
+                guard let title = nonEmpty(revision["titre"]?.string) else { continue }
+
+                let taskID = nonEmpty(revision["id"]?.string) ?? folderName
+                let rawVideo = nonEmpty(revision["video"]?.string)
+                let effectiveVideo = rawVideo ?? (entryCategory == "projet" ? target.entryID : nil)
+                let majISO = nonEmpty(revision["maj_le"]?.string)
+
+                // Mirror Studio Review's archive rule: tasks untouched since before a video's release are archived.
+                if let effectiveVideo,
+                   let releaseDate = publishedVideos[effectiveVideo],
+                   let majISO, majISO.count >= 10 {
+                    let taskDay = String(majISO.prefix(10))
+                    if isISODate(taskDay) && taskDay < releaseDate {
+                        continue
+                    }
+                }
+
+                let rawFolder = nonEmpty(revision["dossier"]?.string)
+                let workingDir = resolveWorkingDirectory(
+                    entryID: target.entryID,
+                    entry: target.entry,
+                    taskFolder: rawFolder,
+                    projectRoots: expandedRoots,
+                    home: home,
+                    fm: fm
+                )
+                let videoTitle = effectiveVideo.flatMap { entriesByID[$0]?.resolvedTitle }
+
+                tasks.append(StudioReviewTask(
+                    entryID: target.entryID,
+                    entryTitle: entryTitle,
+                    taskID: taskID,
+                    title: title,
+                    state: state,
+                    summary: nonEmpty(revision["resume"]?.string),
+                    agent: nonEmpty(revision["agent"]?.string),
+                    machine: nonEmpty(revision["machine"]?.string),
+                    folder: rawFolder,
+                    videoID: effectiveVideo,
+                    videoTitle: videoTitle,
+                    projectPath: workingDir,
+                    updatedAt: majISO.flatMap(AIMDateParser.parseISO),
+                    updatedAtISO: majISO
+                ))
+            }
+        }
+
+        tasks.sort { a, b in
+            let rankA = a.isQuotaPaused ? 0 : (a.state == .todo ? 1 : 2)
+            let rankB = b.isQuotaPaused ? 0 : (b.state == .todo ? 1 : 2)
+            if rankA != rankB { return rankA < rankB }
+            let dateA = a.updatedAt ?? .distantPast
+            let dateB = b.updatedAt ?? .distantPast
+            if dateA != dateB { return dateA > dateB }
+            if a.entryID != b.entryID { return a.entryID < b.entryID }
+            return a.taskID < b.taskID
+        }
+        return tasks
+    }
+
+    public static func inferAffinity(agent: String?) -> AccountAffinity {
+        guard let raw = agent?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return .auto
+        }
+        // Multi-agent descriptions list the primary pilot before `;`.
+        let primaryClause = raw.split(separator: ";", maxSplits: 1).first.map(String.init) ?? raw
+        let low = primaryClause.lowercased()
+
+        let hasClaude = low.contains("claude") || low.contains("opus") || low.contains("sonnet") || low.contains("haiku") || low.contains("fable")
+        let hasCodex = low.contains("codex") || low.contains("chatgpt") || low.contains("gpt-") || low.contains("astra")
+        let hasGemini = low.contains("gemini") || low.contains("neon") || low.contains("carbon")
+        let hasGrok = low.contains("grok")
+
+        let matchedCount = [hasClaude, hasCodex, hasGemini, hasGrok].filter { $0 }.count
+        guard matchedCount == 1 else { return .auto }
+        if hasClaude { return .claude }
+        if hasCodex { return .codex }
+        if hasGemini { return .gemini }
+        if hasGrok { return .grok }
+        return .auto
+    }
+
+    public static func inferEffort(agent: String?, summary: String?) -> Effort {
+        let lowAgent = (agent ?? "").lowercased()
+        if lowAgent.contains("effort max") || lowAgent.contains("effort ultra") || lowAgent.contains("xhigh") || lowAgent.contains("orchestrateur") {
+            return .large
+        }
+        return .medium
+    }
+
+    public static func inferCategory(title: String, summary: String?) -> SuggestionCategory {
+        let combined = (title + " " + (summary ?? "")).lowercased()
+        if combined.contains("bug") || combined.contains("fix") || combined.contains("corriger") || combined.contains("erreur") {
+            return .bugs
+        }
+        if combined.contains("audit") || combined.contains("mesurer") || combined.contains("comparer")
+            || combined.contains("bilan") || combined.contains("point sur") || combined.contains("direction artistique") {
+            return .research
+        }
+        return .projects
+    }
+
+    // MARK: - Helpers
+
+    private static func readLatestRevision(in directory: String, maxBytes: Int, fm: FileManager) -> JSONValue? {
+        guard let files = try? fm.contentsOfDirectory(atPath: directory) else { return nil }
+        let candidates: [(rev: Int, name: String)] = files.compactMap { name in
+            guard name.hasPrefix("r"), name.hasSuffix(".json") else { return nil }
+            let digits = name.dropFirst().dropLast(5)
+            guard !digits.isEmpty, let rev = Int(digits) else { return nil }
+            return (rev, name)
+        }.sorted { $0.rev > $1.rev }
+
+        for candidate in candidates.prefix(3) {
+            let full = (directory as NSString).appendingPathComponent(candidate.name)
+            guard let attrs = try? fm.attributesOfItem(atPath: full),
+                  let size = attrs[.size] as? NSNumber,
+                  size.intValue > 0, size.intValue <= maxBytes,
+                  let data = try? Data(contentsOf: URL(fileURLWithPath: full)),
+                  let parsed = JSON.parse(data),
+                  parsed.object != nil else {
+                continue
+            }
+            return parsed
+        }
+        return nil
+    }
+
+    private static func resolvePublishedVideos(entries: [EntryConfig], home: String, fm: FileManager) -> [String: String] {
+        var folderReleaseDates: [String: String] = [:]
+        var cleanupDirs: [String] = []
+
+        for entry in entries where !entry.cleanupRoots.isEmpty || entry.id == "nettoyage" {
+            if let dataDir = entry.resolvedDataDirectory {
+                cleanupDirs.append((dataDir as NSString).appendingPathComponent("nettoyages"))
+            }
+        }
+        let defaultCleanupDir = (home as NSString).appendingPathComponent(".local/share/nettoyage/studio-review/nettoyages")
+        if !cleanupDirs.contains(defaultCleanupDir) {
+            cleanupDirs.append(defaultCleanupDir)
+        }
+
+        for cleanupDir in cleanupDirs {
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: cleanupDir, isDirectory: &isDir), isDir.boolValue,
+                  let folders = try? fm.contentsOfDirectory(atPath: cleanupDir) else { continue }
+            for folder in folders where !folder.hasPrefix(".") {
+                let path = (cleanupDir as NSString).appendingPathComponent(folder)
+                var subDir: ObjCBool = false
+                guard fm.fileExists(atPath: path, isDirectory: &subDir), subDir.boolValue else { continue }
+                if let rev = readLatestRevision(in: path, maxBytes: 2_500_000, fm: fm),
+                   let date = nonEmpty(rev["publication"]?["le"]?.string),
+                   isISODate(date) {
+                    folderReleaseDates[folder] = date
+                }
+            }
+        }
+
+        var published = folderReleaseDates
+        for entry in entries where entry.category == "projet" {
+            var found: String?
+            if let rootPath = entry.rootPath {
+                if let fileDate = readPublieeFile(in: rootPath, fm: fm) {
+                    found = fileDate
+                }
+                let folderName = URL(fileURLWithPath: rootPath).resolvingSymlinksInPath().lastPathComponent
+                if found == nil {
+                    found = folderReleaseDates[folderName]
+                }
+                if let found {
+                    published[folderName] = found
+                }
+            }
+            if found == nil {
+                found = folderReleaseDates[entry.id]
+            }
+            if let found {
+                published[entry.id] = found
+            }
+        }
+        return published
+    }
+
+    private static func readPublieeFile(in directory: String, fm: FileManager) -> String? {
+        let path = (directory as NSString).appendingPathComponent("PUBLIEE.txt")
+        guard let attrs = try? fm.attributesOfItem(atPath: path),
+              let size = attrs[.size] as? NSNumber,
+              size.intValue <= 16_000,
+              let text = try? String(contentsOfFile: path, encoding: .utf8) else {
+            return nil
+        }
+        let prefix = "Publiée le "
+        for raw in text.split(whereSeparator: \.isNewline) {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            guard !line.isEmpty else { continue }
+            if line.hasPrefix(prefix) {
+                let rest = line.dropFirst(prefix.count)
+                let candidate = String(rest.prefix(10))
+                if isISODate(candidate) { return candidate }
+            }
+            break
+        }
+        return nil
+    }
+
+    private static func resolveWorkingDirectory(
+        entryID: String,
+        entry: EntryConfig?,
+        taskFolder: String?,
+        projectRoots: [String],
+        home: String,
+        fm: FileManager
+    ) -> String? {
+        func existingDir(_ path: String?) -> String? {
+            guard let path, !path.isEmpty else { return nil }
+            var isDir: ObjCBool = false
+            if fm.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue {
+                return URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+            }
+            return nil
+        }
+
+        if let entry {
+            if entry.category == "outil" {
+                for dir in entry.workingDirectories {
+                    if let resolved = existingDir(dir) { return resolved }
+                }
+                if let resolved = existingDir(entry.rootPath) { return resolved }
+            } else {
+                if let resolved = existingDir(entry.rootPath) { return resolved }
+                for dir in entry.workingDirectories {
+                    if let resolved = existingDir(dir) { return resolved }
+                }
+            }
+        }
+
+        for root in projectRoots {
+            let candidate = (root as NSString).appendingPathComponent(entryID)
+            if let resolved = existingDir(candidate) { return resolved }
+        }
+
+        if let taskFolder {
+            let base = entry?.rootPath ?? projectRoots.first ?? home
+            let expanded = expandPath(taskFolder, baseDirectory: base, home: home)
+            var isDir: ObjCBool = false
+            if fm.fileExists(atPath: expanded, isDirectory: &isDir) {
+                let dirPath = isDir.boolValue ? expanded : (expanded as NSString).deletingLastPathComponent
+                if let resolved = existingDir(dirPath) { return resolved }
+            }
+        }
+        return nil
+    }
+
+    static func loadConfigEntries(at path: String, home: String, fm: FileManager) -> [EntryConfig] {
+        guard let attrs = try? fm.attributesOfItem(atPath: path),
+              let size = attrs[.size] as? NSNumber,
+              size.intValue <= 256_000,
+              let text = try? String(contentsOfFile: path, encoding: .utf8) else {
+            return []
+        }
+        let baseDir = (path as NSString).deletingLastPathComponent
+        var entries: [EntryConfig] = []
+        var current: EntryConfig?
+        var inProjets = false
+
+        for rawLine in text.split(whereSeparator: \.isNewline) {
+            let line = stripTOMLComment(String(rawLine)).trimmingCharacters(in: .whitespaces)
+            guard !line.isEmpty else { continue }
+
+            if line == "[[projets]]" {
+                if let cur = current, !cur.id.isEmpty { entries.append(cur) }
+                current = EntryConfig()
+                inProjets = true
+                continue
+            }
+            if line.hasPrefix("[") && line.hasSuffix("]") {
+                if let cur = current, !cur.id.isEmpty { entries.append(cur) }
+                current = nil
+                inProjets = false
+                continue
+            }
+            guard inProjets, let eq = line.firstIndex(of: "=") else { continue }
+            let key = line[..<eq].trimmingCharacters(in: .whitespaces)
+            let rawValue = line[line.index(after: eq)...].trimmingCharacters(in: .whitespaces)
+
+            switch key {
+            case "id":
+                if let val = parseTOMLString(rawValue) { current?.id = val }
+            case "studio":
+                current?.studio = parseTOMLString(rawValue)
+            case "categorie":
+                if let val = parseTOMLString(rawValue) { current?.category = val }
+            case "titre":
+                current?.title = parseTOMLString(rawValue)
+            case "racine":
+                if let val = parseTOMLString(rawValue) {
+                    current?.rootPath = expandPath(val, baseDirectory: baseDir, home: home)
+                }
+            case "donnees":
+                if let val = parseTOMLString(rawValue) {
+                    current?.dataPath = expandPath(val, baseDirectory: baseDir, home: home)
+                }
+            case "dossiers":
+                current?.workingDirectories = parseTOMLStringArray(rawValue).map {
+                    expandPath($0, baseDirectory: baseDir, home: home)
+                }
+            case "nettoyage":
+                current?.cleanupRoots = parseTOMLStringArray(rawValue).map {
+                    expandPath($0, baseDirectory: baseDir, home: home)
+                }
+            default:
+                break
+            }
+        }
+        if let cur = current, !cur.id.isEmpty { entries.append(cur) }
+        return entries
+    }
+
+    private static func stripTOMLComment(_ line: String) -> String {
+        var inQuotes = false
+        var escaped = false
+        for idx in line.indices {
+            let ch = line[idx]
+            if escaped {
+                escaped = false
+                continue
+            }
+            if ch == "\\" && inQuotes {
+                escaped = true
+                continue
+            }
+            if ch == "\"" {
+                inQuotes.toggle()
+                continue
+            }
+            if ch == "#" && !inQuotes {
+                return String(line[..<idx])
+            }
+        }
+        return line
+    }
+
+    private static func parseTOMLString(_ raw: String) -> String? {
+        guard raw.count >= 2, raw.first == "\"", raw.last == "\"" else { return nil }
+        let inner = raw.dropFirst().dropLast()
+        var out = ""
+        out.reserveCapacity(inner.count)
+        var escaped = false
+        for ch in inner {
+            if escaped {
+                switch ch {
+                case "n": out.append("\n")
+                case "t": out.append("\t")
+                case "r": out.append("\r")
+                case "\"": out.append("\"")
+                case "\\": out.append("\\")
+                default: out.append(ch)
+                }
+                escaped = false
+            } else if ch == "\\" {
+                escaped = true
+            } else {
+                out.append(ch)
+            }
+        }
+        return out
+    }
+
+    private static func parseTOMLStringArray(_ raw: String) -> [String] {
+        guard raw.first == "[", raw.last == "]" else { return [] }
+        let inner = raw.dropFirst().dropLast().trimmingCharacters(in: .whitespaces)
+        if inner.isEmpty || inner.hasPrefix("{") { return [] }
+        var items: [String] = []
+        var current = ""
+        var inQuotes = false
+        var escaped = false
+        for ch in inner {
+            if escaped {
+                current.append("\\")
+                current.append(ch)
+                escaped = false
+                continue
+            }
+            if ch == "\\" && inQuotes {
+                escaped = true
+                continue
+            }
+            if ch == "\"" {
+                inQuotes.toggle()
+                current.append(ch)
+                continue
+            }
+            if ch == "," && !inQuotes {
+                if let parsed = parseTOMLString(current.trimmingCharacters(in: .whitespaces)) {
+                    items.append(parsed)
+                }
+                current = ""
+                continue
+            }
+            current.append(ch)
+        }
+        if let parsed = parseTOMLString(current.trimmingCharacters(in: .whitespaces)) {
+            items.append(parsed)
+        }
+        return items
+    }
+
+    private static func expandPath(_ raw: String, baseDirectory: String, home: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed == "~" { return home }
+        if trimmed.hasPrefix("~/") {
+            return (home as NSString).appendingPathComponent(String(trimmed.dropFirst(2)))
+        }
+        if trimmed.hasPrefix("/") { return trimmed }
+        return (baseDirectory as NSString).appendingPathComponent(trimmed)
+    }
+
+    private static func nonEmpty(_ value: String?) -> String? {
+        guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
+    }
+
+    private static func isISODate(_ text: String) -> Bool {
+        guard text.count == 10 else { return false }
+        let utf8 = Array(text.utf8)
+        guard utf8[4] == 45, utf8[7] == 45 else { return false }
+        for (idx, b) in utf8.enumerated() where idx != 4 && idx != 7 {
+            if b < 48 || b > 57 { return false }
+        }
+        return true
+    }
+}
+
 public final class ProjectScanner: Sendable {
     public let runner: CommandRunning
 
@@ -192,8 +799,19 @@ public final class ProjectScanner: Sendable {
         self.runner = runner
     }
 
-    public func scan(roots: [String], includeGitHub: Bool, now: Date) async -> ProjectScanResult {
-        guard !roots.isEmpty else { return ProjectScanResult(projects: [], notes: []) }
+    public func scan(
+        roots: [String],
+        includeGitHub: Bool,
+        includeStudioReview: Bool = false,
+        home: String = FileManager.default.homeDirectoryForCurrentUser.path,
+        now: Date
+    ) async -> ProjectScanResult {
+        let studioTasks = includeStudioReview
+            ? StudioReviewScanner.scan(home: home, projectRoots: roots)
+            : []
+        guard !roots.isEmpty else {
+            return ProjectScanResult(projects: [], notes: [], studioReviewTasks: studioTasks)
+        }
         let fm = FileManager.default
         var candidatePaths: [String] = []
         var notes: [String] = []
@@ -237,7 +855,7 @@ public final class ProjectScanner: Sendable {
             if a.dirtyFiles.isEmpty != b.dirtyFiles.isEmpty { return !a.dirtyFiles.isEmpty }
             return (a.lastCommitAt ?? .distantPast) > (b.lastCommitAt ?? .distantPast)
         }
-        return ProjectScanResult(projects: projects, notes: notes)
+        return ProjectScanResult(projects: projects, notes: notes, studioReviewTasks: studioTasks)
     }
 
     private func discoverProjects(under root: String, fm: FileManager) -> [String] {
@@ -362,6 +980,7 @@ public enum SuggestionEngine {
         now: Date
     ) -> [Suggestion] {
         var manualOut: [Suggestion] = []
+        var studioReviewOut: [Suggestion] = []
         var scannedOut: [Suggestion] = []
 
         for task in manuals where task.status == .open {
@@ -384,6 +1003,50 @@ public enum SuggestionEngine {
                 surplusPercent: pick?.surplusPercent,
                 rationale: rationale(for: pick),
                 origin: "manual"
+            ))
+        }
+
+        for task in scan.studioReviewTasks {
+            let id = "studio-review:\(task.entryID):\(task.taskID)"
+            guard !dismissedIDs.contains(id) else { continue }
+            let category = StudioReviewScanner.inferCategory(title: task.title, summary: task.summary)
+            let affinity = StudioReviewScanner.inferAffinity(agent: task.agent)
+            let effort = StudioReviewScanner.inferEffort(agent: task.agent, summary: task.summary)
+            let priority: TaskPriority = task.isQuotaPaused ? .high : (task.state == .todo ? .normal : .low)
+            let pick = recommend(category: category, affinity: affinity, reports: reports, ranking: ranking)
+
+            var metaParts: [String] = ["\(task.state.label) · Studio Review (\(task.entryID)/\(task.taskID))"]
+            if let video = task.videoTitle ?? task.videoID,
+               video != task.entryTitle, video != task.entryID {
+                metaParts.append("vidéo : \(video)")
+            }
+            if let machine = task.machine {
+                metaParts.append(machine)
+            }
+            let header = metaParts.joined(separator: " · ")
+            var detail = task.summary.map { "\($0) (\(header))" } ?? header
+            if let folder = task.folder {
+                detail += "\nDossier : \(folder)"
+            }
+
+            studioReviewOut.append(Suggestion(
+                id: id,
+                title: task.title,
+                detail: detail,
+                category: category,
+                effort: effort,
+                isPassive: true,
+                autoLaunch: false,
+                priority: priority,
+                affinity: affinity,
+                projectPath: task.projectPath,
+                projectName: "\(task.entryTitle) · \(task.taskID)",
+                recommendedAccountID: pick?.accountID,
+                recommendedAccountName: pick?.displayName,
+                surplusPercent: pick?.surplusPercent,
+                rationale: rationale(for: pick),
+                origin: "studio-review",
+                studioReviewState: task.state
             ))
         }
 
@@ -512,7 +1175,7 @@ public enum SuggestionEngine {
             }
         }
 
-        return manualOut + Array(scannedOut.prefix(60))
+        return manualOut + studioReviewOut + Array(scannedOut.prefix(60))
     }
 
     static func recommend(

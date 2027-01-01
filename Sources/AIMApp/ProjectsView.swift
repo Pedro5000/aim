@@ -25,10 +25,22 @@ struct ProjectsView: View {
         }
     }
 
+    private var studioReviewItems: [Suggestion] {
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return model.state.suggestions.filter { item in
+            guard item.origin == "studio-review" else { return false }
+            if !selectedRepoFilter.isEmpty && item.projectPath != selectedRepoFilter { return false }
+            guard !q.isEmpty else { return true }
+            return item.title.lowercased().contains(q)
+                || item.detail.lowercased().contains(q)
+                || (item.projectName?.lowercased().contains(q) ?? false)
+        }
+    }
+
     private var scannedItems: [Suggestion] {
         let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return model.state.suggestions.filter { item in
-            guard item.origin != "manual" else { return false }
+            guard item.origin != "manual" && item.origin != "studio-review" else { return false }
             if !selectedRepoFilter.isEmpty && item.projectPath != selectedRepoFilter { return false }
             guard !q.isEmpty else { return true }
             return item.title.lowercased().contains(q)
@@ -59,6 +71,21 @@ struct ProjectsView: View {
                         LazyVStack(spacing: 10) {
                             ForEach(manualItems) { item in
                                 suggestionRow(item, isManual: true)
+                            }
+                        }
+                    }
+                }
+
+                // Read-only Studio Review tasks (`a_faire` and `a_l_arret`)
+                if !studioReviewItems.isEmpty {
+                    VStack(alignment: .leading, spacing: 10) {
+                        SectionTitleRow(
+                            title: "Chantiers Studio Review (à faire & à l'arrêt)",
+                            trailing: "\(studioReviewItems.count)"
+                        )
+                        LazyVStack(spacing: 10) {
+                            ForEach(studioReviewItems) { item in
+                                suggestionRow(item, isManual: false)
                             }
                         }
                     }
@@ -124,7 +151,7 @@ struct ProjectsView: View {
                             }
                         }
                     }
-                } else if !searchQuery.isEmpty || !selectedRepoFilter.isEmpty {
+                } else if manualItems.isEmpty && studioReviewItems.isEmpty && (!searchQuery.isEmpty || !selectedRepoFilter.isEmpty) {
                     SurfaceCard(padding: 20) {
                         HStack {
                             Text("Aucune tâche ne correspond à ce filtre.")
@@ -177,7 +204,7 @@ struct ProjectsView: View {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
-                TextField("Filtrer notes & suggestions scannées… (⌘F)", text: $searchQuery)
+                TextField("Filtrer notes, Studio Review & dépôts… (⌘F)", text: $searchQuery)
                     .textFieldStyle(.plain)
                     .font(.system(size: 12))
                     .focused($isSearchFocused)
@@ -407,16 +434,25 @@ struct ProjectsView: View {
                         Text(item.title)
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(.primary)
-                        if let projName = item.projectName, isManual {
+                        if let projName = item.projectName, (isManual || item.origin == "studio-review") {
                             PillBadge(text: projName, color: AIMPalette.consoleBlue)
                         }
+                        if let srState = item.studioReviewState {
+                            PillBadge(
+                                text: srState.label,
+                                color: srState == .todo ? AIMPalette.surplus : AIMPalette.warm
+                            )
+                        }
                         if item.priority == .high {
-                            PillBadge(text: "Prioritaire", color: AIMPalette.warm)
+                            PillBadge(
+                                text: item.origin == "studio-review" ? "Quota / prioritaire" : "Prioritaire",
+                                color: AIMPalette.warm
+                            )
                         }
                         if item.autoLaunch {
                             PillBadge(text: "Auto", color: AIMPalette.surplus, filled: true)
                         }
-                        if item.isPassive && !isManual {
+                        if item.isPassive && !isManual && item.origin != "studio-review" {
                             PillBadge(text: "Mode passif", color: AIMPalette.surplus)
                         }
                         if item.affinity != .auto {

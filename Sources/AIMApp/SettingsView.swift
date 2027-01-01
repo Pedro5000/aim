@@ -1393,11 +1393,21 @@ struct SettingsView: View {
         SurfaceCard(padding: 14) {
             VStack(alignment: .leading, spacing: 9) {
                 SectionTitleRow(title: "Scanner de backlog")
+                Toggle("Lire les tâches « à faire » et « à l'arrêt » de Studio Review", isOn: Binding(
+                    get: { model.state.settings.includeStudioReviewTasks },
+                    set: { v in
+                        model.mutate { $0.includeStudioReviewTasks = v }
+                        model.refresh()
+                    }
+                ))
                 Toggle("Lire les issues GitHub ouvertes via `gh`", isOn: Binding(
                     get: { model.state.settings.includeGitHubIssues },
-                    set: { v in model.mutate { $0.includeGitHubIssues = v } }
+                    set: { v in
+                        model.mutate { $0.includeGitHubIssues = v }
+                        model.refresh()
+                    }
                 ))
-                Text("Repère les projets dormants (≥ 10 j), branches en cours, marqueurs TODO/FIXME/BUG et fichiers TACHES.md / ROADMAP.md / REPRISE.md / IDEES.md. Ignore `_worktrees`, `_archives`, `_backups`, `_travail` et `.fcpbundle`.")
+                Text("Lit directement en lecture seule les tâches `a_faire` et `a_l_arret` de `~/.local/share/studio-review/` (hors vidéos publiées), ainsi que les projets dormants (≥ 10 j), branches en cours, marqueurs TODO/FIXME/BUG et fichiers TACHES.md / ROADMAP.md / REPRISE.md / IDEES.md. Ignore `_worktrees`, `_archives`, `_backups`, `_travail` et `.fcpbundle`.")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
             }
