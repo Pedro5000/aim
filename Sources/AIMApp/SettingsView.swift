@@ -31,13 +31,13 @@ private enum SettingsPane: String, CaseIterable, Identifiable {
         }
     }
 
-    var symbolName: String {
+    var icon: ProviderIcon {
         switch self {
-        case .general: return "gearshape.fill"
-        case .anthropic: return "cpu"
-        case .apiKeys: return "key.horizontal.fill"
-        case .budgets: return "sparkles"
-        case .projects: return "folder.fill"
+        case .general: return .symbol("gearshape.fill")
+        case .anthropic: return .family(.anthropic)
+        case .apiKeys: return .symbol("key.horizontal.fill")
+        case .budgets: return .symbol("sparkles")
+        case .projects: return .symbol("folder.fill")
         }
     }
 }
@@ -207,7 +207,7 @@ struct SettingsView: View {
                     }
                 } label: {
                     HStack(spacing: 9) {
-                        Image(systemName: pane.symbolName)
+                        pane.icon.image(size: 16)
                             .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
                             .foregroundStyle(isSelected ? AIMPalette.consoleBlue : .secondary)
                             .frame(width: 18)
@@ -587,7 +587,7 @@ struct SettingsView: View {
         SurfaceCard(padding: 14) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    Text(profile.displayName)
+                    CopyableIdentity(profile.displayName, id: profile.id)
                         .font(.system(size: 14, weight: .semibold))
                     Text(profile.configDir)
                         .font(.system(size: 11, design: .monospaced))
@@ -869,7 +869,7 @@ struct SettingsView: View {
 
         return VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 8) {
-                Text(org.displayName)
+                CopyableIdentity(org.displayName, id: org.id)
                     .font(.system(size: 12.5, weight: .semibold))
                 Text(org.resolvedOrganizationName)
                     .font(.system(size: 11, design: .monospaced))

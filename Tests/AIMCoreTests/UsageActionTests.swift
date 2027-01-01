@@ -149,6 +149,95 @@ final class UsageActionTests: XCTestCase {
         XCTAssertEqual(actions.map(\.title), ["b", "a"])
     }
 
+    func testCollapsedQueueKeepsEveryUrgencyInDeadlineOrder() {
+        let available = account("later", windows: [window(used: 15, resetIn: 120)])
+        let pools = (1...7).reversed().map { pool("org-\($0)", remaining: 120, expiresIn: Double($0)) }
+        let actions = UsageActionEngine.actions(
+            accounts: [available], pools: pools, opportunities: [], expiryWarningDays: 7, now: now
+        )
+        let (visible, suggestions) = actions.recommendationGroups
+        XCTAssertEqual(visible.map(\.id), (1...7).map { "pool:org-\($0)" })
+        XCTAssertEqual((visible + suggestions).map(\.id), actions.map(\.id))
+        XCTAssertEqual(actions.count, 8)
+        XCTAssertTrue(suggestions.recommendationGroups.urgent.isEmpty)
+        XCTAssertTrue([UsageAction]().recommendationGroups.urgent.isEmpty)
+    }
+
+    func testNineSuggestionsRemainAvailableWithOrWithoutAnUrgency() {
+        let accounts = (1...9).map { account("demo-\($0)", windows: [window(used: 15, resetIn: 120)]) }
+        let credit = pool("soon", remaining: 100, expiresIn: 2)
+        for pools in [[], [credit]] {
+            let actions = UsageActionEngine.actions(
+                accounts: accounts, pools: pools, opportunities: [], expiryWarningDays: 5, now: now
+            )
+            let (urgent, suggestions) = actions.recommendationGroups
+            XCTAssertEqual(urgent.count, pools.count)
+            XCTAssertEqual(suggestions.map(\.title), accounts.map(\.displayName))
+            XCTAssertEqual((urgent + suggestions).map(\.id), actions.map(\.id))
+        }
+    }
+
+    func testSharedWeeklyResetRequiresBothWindowsAndSameMinute() throws {
+        let parent = window(used: 30, resetIn: 48)
+        let child = window(.scopedWeekly, used: 10, resetIn: 48)
+        let trial = window(.trial, used: 25, resetIn: 12)
+        var near = child
+        near.resetsAt = try XCTUnwrap(child.resetsAt).addingTimeInterval(5)
+        XCTAssertEqual([parent, near, trial].sharedWeeklyReset, parent.resetsAt)
+        XCTAssertNil([parent, trial].sharedWeeklyReset)
+        XCTAssertNil([child].sharedWeeklyReset)
+        XCTAssertNil([parent, window(.scopedWeekly, used: 10, resetIn: 47)].sharedWeeklyReset)
+        XCTAssertNil([parent, window(.scopedWeekly, used: 10, resetIn: nil)].sharedWeeklyReset)
+        XCTAssertNil([window(used: 30, resetIn: -1), window(.scopedWeekly, used: 10, resetIn: -1)].sharedWeeklyReset)
+    }
+
+    func testPaceDifferenceUsesSignedPointsOnlyForUsableGauges() {
+        XCTAssertEqual(window(used: 40, resetIn: 84).paceDifference, 10)
+        XCTAssertEqual(window(used: 62, resetIn: 84).paceDifference, -12)
+        XCTAssertNil(window(used: 100, resetIn: 84).paceDifference)
+        XCTAssertNil(window(used: nil, resetIn: 84).paceDifference)
+        XCTAssertNil(window(used: 60, resetIn: -1).paceDifference)
+        let gated = account("blocked", windows: [
+            window(used: 100, resetIn: 84), window(.scopedWeekly, used: 10, resetIn: 84)
+        ])
+        XCTAssertNil(gated.windows.last?.paceDifference)
+    }
+
+    func testCompactResetUsesLocalCalendarAndCountdown() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 8 * 3600))
+        let date = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 12, day: 30, hour: 18)))
+        XCTAssertEqual(AIMFormat.compactReset(date.addingTimeInterval(93 * 3600), now: date, calendar: calendar),
+                       "Dim. 15 h · dans 3 j 21 h")
+        XCTAssertEqual(AIMFormat.compactReset(date.addingTimeInterval(9 * 3600 + 300), now: date, calendar: calendar),
+                       "Demain 3 h 05 · dans 9 h 05")
+        XCTAssertEqual(AIMFormat.compactReset(date, now: date, calendar: calendar), "Réinitialisation imminente")
+    }
+
+    func testCreditLimitIsNotABalanceAndZeroIsAReading() {
+        var config = ManualBudgetConfig(monthlyLimit: 200, mode: .balance)
+        XCTAssertNil(config.reportedCredit(defaultLimit: 100))
+        XCTAssertEqual(AIMFormat.reportedUSD(nil), "Non relevé")
+        config.manualBalance = 0
+        XCTAssertEqual(AIMFormat.reportedUSD(config.reportedCredit(defaultLimit: 100)?.remaining), "0 $")
+        config.mode = .spend
+        XCTAssertNil(config.reportedCredit(defaultLimit: 100))
+        config.manualSpend = 0
+        XCTAssertEqual(config.reportedCredit(defaultLimit: 100)?.remaining, 200)
+        config.manualSpend = 13.92
+        XCTAssertEqual(AIMFormat.reportedUSD(config.reportedCredit(defaultLimit: 100)?.remaining), "186,08 $")
+    }
+
+    func testCompactForecastKeepsFullExplanation() {
+        var stats = RollingStats(configuredDays: 7, observedDays: 5.9, sampleCount: 20, totalConsumedPercent: 120,
+                                 averageDailyPercent: 20, paceRatio: nil, summary: "", estimatedHoursToExhaustion: 50)
+        XCTAssertEqual(stats.exhaustionDuration, "~2,1 j")
+        XCTAssertEqual(stats.exhaustionLabel, "~2,1 j à ce rythme")
+        stats.estimatedHoursToExhaustion = nil
+        XCTAssertNil(stats.exhaustionDuration)
+        XCTAssertNil(stats.exhaustionLabel)
+    }
+
     // MARK: Ledger
 
     func testLedgerCountsUnusedQuotaAndFlagsCyclesWithoutClosingReading() {

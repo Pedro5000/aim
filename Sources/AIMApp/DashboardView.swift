@@ -32,7 +32,7 @@ enum SidebarTab: String, CaseIterable, Identifiable {
 
     var subtitle: String {
         switch self {
-        case .overview: return "Quotas temps réel, marges et cadence"
+        case .overview: return "Quotas, marges et cadence"
         case .apiKeys: return "Crédits offerts, prépayés, clés API et export agent"
         case .validities: return "Expirations, renouvellements et prochains resets"
         case .projects: return "Projets à exploiter dès qu'un quota expire"
@@ -71,7 +71,6 @@ struct DashboardView: View {
     @Bindable var model: AppModel
     @Environment(\.openWindow) private var openWindow
     @State private var showSilentAccounts = false
-    @State private var hoveredRankID: String?
 
     private var errorDiagnosticCount: Int {
         model.state.diagnostics.filter { $0.status == .error }.count
@@ -91,9 +90,12 @@ struct DashboardView: View {
         HStack(spacing: 0) {
             obsidianSidebar(tokens: t)
             Rectangle().fill(t.hairline).frame(width: 1)
-            mainColumn(tokens: t)
-                .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
-                .clipped()
+            // The window sets the viewport. Expanding a list must not resize the window.
+            GeometryReader { viewport in
+                mainColumn(tokens: t)
+                    .frame(width: viewport.size.width, height: viewport.size.height)
+                    .clipped()
+            }
         }
         .background(
             ZStack {
@@ -170,7 +172,7 @@ struct DashboardView: View {
                         Circle()
                             .fill(model.isRefreshing ? AIMPalette.warm : AIMPalette.surplus)
                             .frame(width: 6, height: 6)
-                        Text(model.isRefreshing ? "Actualisation…" : "En direct · \(model.state.generatedAt.formatted(date: .omitted, time: .shortened))")
+                        RefreshAge(model: model)
                             .font(.system(size: 10))
                             .monospacedDigit()
                             .foregroundStyle(.secondary)
@@ -294,7 +296,6 @@ struct DashboardView: View {
                                 let targetAccount = rank.accountIDs.first.flatMap { id in
                                     model.state.activeAccounts.first(where: { $0.accountID == id })
                                 }
-                                let isHovered = hoveredRankID == rank.id
                                 Button {
                                     if let fam = targetAccount?.provider.family {
                                         withAnimation(.easeOut(duration: 0.14)) {
@@ -307,33 +308,31 @@ struct DashboardView: View {
                                         }
                                     }
                                 } label: {
-                                    HStack(spacing: 7) {
-                                        Circle()
-                                            .fill(rank.isUnderUsed ? AIMPalette.surplus : AIMPalette.healthy)
-                                            .frame(width: 6, height: 6)
-                                        Text(rank.title)
-                                            .font(.system(size: 11.5, weight: .medium))
-                                            .foregroundStyle(.primary.opacity(isHovered ? 1.0 : 0.88))
-                                            .lineLimit(1)
-                                            .truncationMode(.tail)
-                                        Spacer(minLength: 4)
-                                        Text("+\(Int(rank.surplusPercent.rounded()))%")
-                                            .font(.system(size: 11, weight: .bold, design: .rounded))
-                                            .monospacedDigit()
-                                            .foregroundStyle(rank.isUnderUsed ? AIMPalette.surplus : .secondary)
+                                    HoverRow { isHovered in
+                                        HStack(spacing: 7) {
+                                            Circle()
+                                                .fill(rank.isUnderUsed ? AIMPalette.surplus : AIMPalette.healthy)
+                                                .frame(width: 6, height: 6)
+                                            Text(rank.title)
+                                                .font(.system(size: 11.5, weight: .medium))
+                                                .foregroundStyle(.primary.opacity(isHovered ? 1.0 : 0.88))
+                                                .fixedSize(horizontal: false, vertical: true)
+                                            Spacer(minLength: 4)
+                                            Text("+\(Int(rank.surplusPercent.rounded()))%")
+                                                .font(.system(size: 11, weight: .bold, design: .rounded))
+                                                .monospacedDigit()
+                                                .foregroundStyle(rank.isUnderUsed ? AIMPalette.surplus : .secondary)
+                                        }
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 4.5)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                                .fill(isHovered ? Color.primary.opacity(0.06) : Color.clear)
+                                        )
+                                        .contentShape(Rectangle())
                                     }
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 4.5)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                            .fill(isHovered ? Color.primary.opacity(0.06) : Color.clear)
-                                    )
-                                    .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
-                                .onHover { hovering in
-                                    hoveredRankID = hovering ? rank.id : (hoveredRankID == rank.id ? nil : hoveredRankID)
-                                }
                                 .help(rank.summaryLine.isEmpty ? "Ouvrir le focus de ce compte" : "\(rank.summaryLine) — cliquer pour voir le focus")
                             }
                         }
@@ -347,28 +346,29 @@ struct DashboardView: View {
 
             Rectangle().fill(t.hairline).frame(height: 1)
 
-            // Bottom Utility Footer
-            HStack(spacing: 6) {
-                Button {
-                    model.copyAgentExportPath()
-                } label: {
-                    Label("quotas.json", systemImage: "curlybraces")
-                        .font(.system(size: 10.5, weight: .medium))
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.aimGhost)
-                .controlSize(.small)
-                .help("Copier le chemin de l'export JSON pour agents IA")
+            VStack(spacing: 7) {
+                UpdateButton()
 
-                Button {
-                    openSettingsWindow()
-                } label: {
-                    Image(systemName: "gearshape")
+                HStack(spacing: 6) {
+                    Button {
+                        model.copyAgentExportPath()
+                    } label: {
+                        Label("quotas.json", systemImage: "curlybraces")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .help("Copier le chemin de l'export JSON pour agents IA")
+
+                    Button {
+                        openSettingsWindow()
+                    } label: {
+                        Image(systemName: "gearshape")
+                    }
+                    .help("Réglages (⌘,)")
                 }
-                .buttonStyle(.aimGhost)
-                .controlSize(.small)
-                .help("Réglages (⌘,)")
             }
+            .buttonStyle(.aimGhost)
+            .controlSize(.small)
             .padding(11)
         }
         .frame(width: 224)
@@ -421,7 +421,7 @@ struct DashboardView: View {
             }
         } label: {
             HStack(spacing: 9) {
-                Image(systemName: family.symbolName)
+                ProviderIcon.family(family).image(size: 16)
                     .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
                     .foregroundStyle(isSelected ? color : color.opacity(0.8))
                     .frame(width: 18)
@@ -575,7 +575,7 @@ struct DashboardView: View {
             case .provider(let family):
                 HStack(spacing: 10) {
                     ProviderIconBadge(
-                        symbol: family.symbolName,
+                        icon: .family(family),
                         color: AIMPalette.providerFamilyColor(family),
                         size: 30
                     )
@@ -766,11 +766,7 @@ struct DashboardView: View {
                                     .fixedSize()
                                 }
                             }
-                            LazyVGrid(
-                                columns: [GridItem(.adaptive(minimum: 310, maximum: 520), spacing: 14, alignment: .top)],
-                                alignment: .leading,
-                                spacing: 14
-                            ) {
+                            AccountGrid {
                                 ForEach(section.accounts) { account in
                                     let matchingPool = model.state.apiPools.first(where: {
                                         $0.orgID == account.accountID || $0.profileID == account.accountID

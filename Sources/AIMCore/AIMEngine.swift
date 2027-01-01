@@ -877,34 +877,26 @@ public actor AIMEngine {
                 var p = livePromo
                 if p.dateGranted == nil { p.dateGranted = profile.apiBudget.dateGranted }
                 promo = p
-            } else {
-                let cap = profile.apiBudget.monthlyLimit ?? 200.0
-                let rem: Double
-                let spent: Double
-                if profile.apiBudget.mode == .balance {
-                    rem = profile.apiBudget.manualBalance ?? cap
-                    spent = max(0, cap - rem)
-                } else {
-                    spent = profile.apiBudget.manualSpend ?? 0
-                    rem = max(0, cap - spent)
-                }
+            } else if let reading = profile.apiBudget.reportedCredit(defaultLimit: 200) {
                 let exp = profile.apiBudget.validUntil ?? profile.apiBudget.resetsAt ?? ResetCalendar.startOfNextMonth(after: now)
                 promo = PromotionalCreditInfo(
                     name: "API credit (Ultra)",
-                    grantedUSD: cap,
-                    remainingUSD: rem,
-                    spentUSD: spent,
+                    grantedUSD: reading.limit,
+                    remainingUSD: reading.remaining,
+                    spentUSD: reading.spent,
                     dateGranted: profile.apiBudget.dateGranted,
                     expiresAt: exp,
                     appliesTo: "Agent SDK, API, Batch API, Playground",
                     isEstimated: profile.apiBudget.validUntil == nil
                 )
+            } else {
+                promo = nil
             }
 
             let purchased: PurchasedCreditInfo? = cached?.purchasedCredit
                 ?? profile.apiBudget.purchasedBalanceUSD.map { PurchasedCreditInfo(remainingUSD: $0) }
 
-            let totalBal = cached?.totalBalanceUSD ?? ((promo?.remainingUSD ?? 0) + (purchased?.remainingUSD ?? 0))
+            let totalBal = cached?.totalBalanceUSD ?? promo.map { $0.remainingUSD + (purchased?.remainingUSD ?? 0) }
 
             // Merge keys: Admin API keys + manual keys + assigned local `.env` keys
             var mergedKeys: [APIKeyRecord] = []
@@ -1049,19 +1041,18 @@ public actor AIMEngine {
         } else {
             let cfg = settings.geminiAPI
             let cap = cfg.monthlyLimit ?? 100.0
-            let rem = cfg.mode == .balance ? (cfg.manualBalance ?? cap) : max(0, cap - (cfg.manualSpend ?? 0))
-            let spent = max(0, cap - rem)
-            let exp = cfg.validUntil ?? cfg.resetsAt ?? ResetCalendar.startOfNextMonth(after: now)
-            let promo = PromotionalCreditInfo(
-                name: "Crédits API Gemini",
-                grantedUSD: cap,
-                remainingUSD: rem,
-                spentUSD: spent,
-                dateGranted: cfg.dateGranted,
-                expiresAt: exp,
-                appliesTo: "Google AI Studio · Gemini API",
-                isEstimated: cfg.validUntil == nil
-            )
+            let promo = cfg.reportedCredit(defaultLimit: 100).map { reading in
+                PromotionalCreditInfo(
+                    name: "Crédits API Gemini",
+                    grantedUSD: reading.limit,
+                    remainingUSD: reading.remaining,
+                    spentUSD: reading.spent,
+                    dateGranted: cfg.dateGranted,
+                    expiresAt: cfg.validUntil ?? cfg.resetsAt ?? ResetCalendar.startOfNextMonth(after: now),
+                    appliesTo: "Google AI Studio · Gemini API",
+                    isEstimated: cfg.validUntil == nil
+                )
+            }
             pools.append(APICreditPoolReport(
                 orgID: ProviderKind.geminiAPI.accountID,
                 providerFamily: "gemini",
@@ -1070,8 +1061,8 @@ public actor AIMEngine {
                 accountEmail: nil,
                 promotionalCredit: promo,
                 purchasedCredit: cfg.purchasedBalanceUSD.map { PurchasedCreditInfo(remainingUSD: $0) },
-                totalBalanceUSD: rem,
-                monthlySpendUSD: spent,
+                totalBalanceUSD: promo?.remainingUSD,
+                monthlySpendUSD: promo?.spentUSD,
                 syncedAt: now,
                 isLive: resolvedSecrets.gemini != nil,
                 sourceLabel: resolvedSecrets.gemini != nil ? "Clé vérifiée + suivi" : "Suivi manuel",

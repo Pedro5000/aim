@@ -102,7 +102,6 @@ struct MenuBarPopoverView: View {
     @Environment(\.openWindow) private var openWindow
     @Environment(\.dismiss) private var dismiss
     @State private var selectedTab: PopoverTab
-    @State private var hoveredRowID: String?
     @State private var quickNote = ""
     @State private var savedFlash = false
     @State private var copiedFlash = false
@@ -177,7 +176,7 @@ struct MenuBarPopoverView: View {
             if model.state.usingDemoData {
                 PillBadge(text: "Démo", color: AIMPalette.warm)
             } else {
-                Text(model.isRefreshing ? "Actualisation…" : model.state.generatedAt.formatted(date: .omitted, time: .shortened))
+                RefreshAge(model: model, compact: true)
                     .font(.system(size: 10.5))
                     .monospacedDigit()
                     .foregroundStyle(.tertiary)
@@ -287,7 +286,9 @@ struct MenuBarPopoverView: View {
                                         .frame(height: 1)
                                         .padding(.leading, 22)
                                 }
-                                syntheticQuotaRow(account, tokens: t)
+                                HoverRow { hovered in
+                                    syntheticQuotaRow(account, isHovered: hovered)
+                                }
                             }
                         }
                         .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(t.card))
@@ -300,13 +301,12 @@ struct MenuBarPopoverView: View {
         }
     }
 
-    private func syntheticQuotaRow(_ account: AccountReport, tokens t: AIMSurfaceTokens) -> some View {
+    private func syntheticQuotaRow(_ account: AccountReport, isHovered: Bool) -> some View {
         let primary = primaryWindow(for: account)
         let risk = account.lossRisk(now: Date())
         let tint = AIMPalette.color(for: risk)
         let hasBurnWarning = account.rolling?.exhaustionLabel != nil
         let subtitle = compactSubtitle(for: account, primary: primary)
-        let isHovered = hoveredRowID == account.id
         let isPinned = model.state.settings.menuBarBadgeMode == .pinnedAccount
             && model.state.settings.pinnedMenuBarAccountID == account.accountID
 
@@ -316,7 +316,6 @@ struct MenuBarPopoverView: View {
                 Circle()
                     .fill(tint)
                     .frame(width: 6, height: 6)
-                    .shadow(color: tint.opacity(risk.isInactive ? 0 : 0.55), radius: 2.5)
                     .help(risk.label)
 
                 VStack(alignment: .leading, spacing: 0.5) {
@@ -354,25 +353,26 @@ struct MenuBarPopoverView: View {
                 Spacer(minLength: 10)
             }
 
-            // 3. Hover quick-launch OR crisp right-aligned % + live countdown
+            // Reserve the button width so gauges stay aligned during scrolling.
             HStack(spacing: 5) {
-                if isHovered {
-                    Button {
-                        closePopover()
-                        model.launchDirectly(accountID: account.accountID)
-                    } label: {
-                        Image(systemName: account.launchURL != nil ? "arrow.up.right" : "play.fill")
-                            .font(.system(size: 9, weight: .bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 20, height: 20)
-                            .background(
-                                RoundedRectangle(cornerRadius: 5.5, style: .continuous)
-                                    .fill(AIMPalette.providerColor(for: account.provider))
-                            )
-                    }
-                    .buttonStyle(.plain)
-                    .help(account.launchURL != nil ? "Ouvrir \(account.displayName)" : "Lancer \(account.displayName) dans le terminal")
+                Button {
+                    closePopover()
+                    model.launchDirectly(accountID: account.accountID)
+                } label: {
+                    Image(systemName: account.launchURL != nil ? "arrow.up.right" : "play.fill")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 20, height: 20)
+                        .background(
+                            RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+                                .fill(AIMPalette.providerColor(for: account.provider))
+                        )
                 }
+                .buttonStyle(.plain)
+                .help(account.launchURL != nil ? "Ouvrir \(account.displayName)" : "Lancer \(account.displayName) dans le terminal")
+                .opacity(isHovered ? 1 : 0)
+                .allowsHitTesting(isHovered)
+                .disabled(!isHovered)
 
                 VStack(alignment: .trailing, spacing: 0.5) {
                     if let rem = primary?.remainingPercent {
@@ -405,15 +405,12 @@ struct MenuBarPopoverView: View {
                     }
                 }
             }
-            .frame(width: isHovered ? 78 : 58, alignment: .trailing)
+            .frame(width: 78, alignment: .trailing)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 5.5)
         .background(isHovered ? Color.primary.opacity(0.055) : Color.clear)
         .contentShape(Rectangle())
-        .onHover { hovering in
-            hoveredRowID = hovering ? account.id : (hoveredRowID == account.id ? nil : hoveredRowID)
-        }
         .onTapGesture {
             openDashboard(selecting: .provider(account.provider.family))
         }
@@ -627,7 +624,9 @@ struct MenuBarPopoverView: View {
                                 .foregroundStyle(.tertiary)
                                 .tracking(0.9)
                             Spacer()
-                            Text("\(AIMFormat.amount(model.state.totalPromotionalRemainingUSD, unit: "USD")) / \(Int(model.state.totalPromotionalGrantedUSD.rounded())) $")
+                            Text(model.state.promotionalPools.contains { $0.promotionalCredit != nil }
+                                ? "\(AIMFormat.amount(model.state.totalPromotionalRemainingUSD, unit: "USD")) / \(Int(model.state.totalPromotionalGrantedUSD.rounded())) $"
+                                : "Non relevé")
                                 .font(.system(size: 9.5, weight: .semibold, design: .rounded))
                                 .monospacedDigit()
                                 .foregroundStyle(.secondary)
@@ -683,7 +682,11 @@ struct MenuBarPopoverView: View {
         let ringColor = AIMPalette.creditColor(hasRemaining: hasRemaining, expiresAt: exp, normal: AIMPalette.consoleBlue)
 
         return HStack(spacing: 9) {
-            CircularCreditRing(remainingFraction: frac, tint: ringColor, size: 22, lineWidth: 2.5)
+            if grant > 0 {
+                CircularCreditRing(remainingFraction: frac, tint: ringColor, size: 22, lineWidth: 2.5)
+            } else {
+                ProviderIconBadge(icon: .pool(pool.providerFamily), color: .secondary, size: 22)
+            }
 
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 5) {
@@ -713,14 +716,16 @@ struct MenuBarPopoverView: View {
 
             VStack(alignment: .trailing, spacing: 1) {
                 HStack(alignment: .firstTextBaseline, spacing: 2.5) {
-                    Text(AIMFormat.amount(rem, unit: "USD"))
+                    Text(AIMFormat.reportedUSD(promo?.remainingUSD))
                         .font(.system(size: 11.5, weight: .bold, design: .rounded))
                         .monospacedDigit()
-                        .foregroundStyle(AIMPalette.creditAmountColor(hasRemaining: hasRemaining, expiresAt: exp))
-                    Text("/ \(Int(grant.rounded())) $")
-                        .font(.system(size: 9.5))
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
+                        .foregroundStyle(promo == nil ? Color.secondary : AIMPalette.creditAmountColor(hasRemaining: hasRemaining, expiresAt: exp))
+                    if promo != nil {
+                        Text("/ \(Int(grant.rounded())) $")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
                 }
                 if let exp {
                     LiveValidityCountdownText(targetDate: exp)
@@ -762,9 +767,9 @@ struct MenuBarPopoverView: View {
                     .font(.system(size: 11.5, weight: .bold, design: .rounded))
                     .monospacedDigit()
             } else {
-                Text(pool.isLive ? "Active" : "—")
+                Text(pool.providerFamily == "gemini" ? "Post-payé" : "Non relevé")
                     .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(pool.isLive ? AIMPalette.surplus : Color.secondary.opacity(0.6))
+                    .foregroundStyle(.secondary)
             }
         }
         .padding(.horizontal, 10)
@@ -1135,6 +1140,8 @@ struct MenuBarPopoverView: View {
             .help("Copier le chemin quotas.json pour agents")
 
             Spacer()
+            UpdateButton(compact: true)
+                .buttonStyle(.plain)
 
             Button {
                 openSettings()
