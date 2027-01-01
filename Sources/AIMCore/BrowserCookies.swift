@@ -30,6 +30,17 @@ public struct OpenAIPlatformBrowserSession: Equatable, Sendable {
     }
 }
 
+/// Raw TanStack Query cache (`console-query-cache-v1`) persisted by `console.x.com` in browser localStorage.
+public struct XDeveloperBrowserCache: Equatable, Sendable {
+    public var label: String
+    public var rawJSON: String
+
+    public init(label: String, rawJSON: String) {
+        self.label = label
+        self.rawJSON = rawJSON
+    }
+}
+
 /// Non-blocking cache for the macOS `Chrome Safe Storage` Keychain secret so a pending
 /// user authorization sheet never stalls unrelated quota collectors.
 private final class ChromeKeychainCache: @unchecked Sendable {
@@ -235,7 +246,7 @@ public enum BrowserCookieReader {
         // 2. Safari WebKit WebsiteData (`origin` file mentioning `platform.openai.com` + `LocalStorage/localstorage.sqlite3`)
         let safariWebData = (home as NSString)
             .appendingPathComponent("Library/Containers/com.apple.Safari/Data/Library/WebKit/WebsiteData/Default")
-        for lsPath in safariOpenAILocalStoragePaths(root: safariWebData) {
+        for lsPath in safariLocalStoragePaths(root: safariWebData, domain: "platform.openai.com") {
             guard let session = readSafariOpenAISession(databasePath: lsPath),
                   seenTokens.insert(session.accessToken).inserted else {
                 continue
@@ -244,6 +255,80 @@ public enum BrowserCookieReader {
         }
 
         return out
+    }
+
+    /// Scans Firefox and Safari `console.x.com` localStorage for `console-query-cache-v1` (read-only, zero network).
+    public static func xDeveloperConsoleCaches(home: String) -> [XDeveloperBrowserCache] {
+        var out: [XDeveloperBrowserCache] = []
+
+        let ffRoot = (home as NSString).appendingPathComponent("Library/Application Support/Firefox/Profiles")
+        if let dirs = try? FileManager.default.contentsOfDirectory(atPath: ffRoot) {
+            for dir in dirs.sorted() {
+                let lsPath = ((ffRoot as NSString).appendingPathComponent(dir) as NSString)
+                    .appendingPathComponent("storage/default/https+++console.x.com/ls/data.sqlite")
+                guard FileManager.default.isReadableFile(atPath: lsPath),
+                      let json = readFirefoxLocalStorageValue(databasePath: lsPath, key: "console-query-cache-v1"),
+                      !json.isEmpty else {
+                    continue
+                }
+                out.append(XDeveloperBrowserCache(label: "Firefox", rawJSON: json))
+            }
+        }
+
+        let safariWebData = (home as NSString)
+            .appendingPathComponent("Library/Containers/com.apple.Safari/Data/Library/WebKit/WebsiteData/Default")
+        for lsPath in safariLocalStoragePaths(root: safariWebData, domain: "console.x.com") {
+            guard let json = readSafariLocalStorageValue(databasePath: lsPath, key: "console-query-cache-v1"),
+                  !json.isEmpty else {
+                continue
+            }
+            out.append(XDeveloperBrowserCache(label: "Safari", rawJSON: json))
+        }
+
+        return out
+    }
+
+    public static func readFirefoxLocalStorageValue(databasePath: String, key: String) -> String? {
+        withCopiedSQLite(at: databasePath) { db -> String? in
+            let sql = "SELECT value, compression_type, conversion_type FROM data WHERE key = ? LIMIT 1;"
+            var stmt: OpaquePointer?
+            guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return nil }
+            defer { sqlite3_finalize(stmt) }
+            let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+            _ = key.withCString { sqlite3_bind_text(stmt, 1, $0, -1, transient) }
+            guard sqlite3_step(stmt) == SQLITE_ROW else { return nil }
+            let blobBytes = sqlite3_column_bytes(stmt, 0)
+            guard blobBytes > 0, let blobPtr = sqlite3_column_blob(stmt, 0) else { return nil }
+            let rawBlob = Data(bytes: blobPtr, count: Int(blobBytes))
+            let compType = Int(sqlite3_column_int(stmt, 1))
+            let convType = Int(sqlite3_column_int(stmt, 2))
+            let payload: Data
+            if compType == 1 {
+                guard let decompressed = snappyDecompress(rawBlob) else { return nil }
+                payload = decompressed
+            } else {
+                payload = rawBlob
+            }
+            return convType == 0
+                ? String(data: payload, encoding: .utf16LittleEndian)
+                : String(data: payload, encoding: .utf8)
+        } ?? nil
+    }
+
+    public static func readSafariLocalStorageValue(databasePath: String, key: String) -> String? {
+        withCopiedSQLite(at: databasePath) { db -> String? in
+            let sql = "SELECT value FROM ItemTable WHERE key = ? LIMIT 1;"
+            var stmt: OpaquePointer?
+            guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return nil }
+            defer { sqlite3_finalize(stmt) }
+            let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+            _ = key.withCString { sqlite3_bind_text(stmt, 1, $0, -1, transient) }
+            guard sqlite3_step(stmt) == SQLITE_ROW else { return nil }
+            let blobBytes = sqlite3_column_bytes(stmt, 0)
+            guard blobBytes > 0, let blobPtr = sqlite3_column_blob(stmt, 0) else { return nil }
+            let data = Data(bytes: blobPtr, count: Int(blobBytes))
+            return String(data: data, encoding: .utf16LittleEndian) ?? String(data: data, encoding: .utf8)
+        } ?? nil
     }
 
     /// Reads `oai-auth:onboard` and `oai/activeOrg` from a Firefox `ls/data.sqlite` database.
@@ -398,10 +483,10 @@ public enum BrowserCookieReader {
         )
     }
 
-    private static func safariOpenAILocalStoragePaths(root: String) -> [String] {
+    private static func safariLocalStoragePaths(root: String, domain: String) -> [String] {
         let fm = FileManager.default
         guard let topDirs = try? fm.contentsOfDirectory(atPath: root) else { return [] }
-        let needle = Data("platform.openai.com".utf8)
+        let needle = Data(domain.utf8)
         var paths: [String] = []
         for top in topDirs.sorted() {
             let topPath = (root as NSString).appendingPathComponent(top)

@@ -190,9 +190,15 @@ struct ProviderFocusView: View {
                                 .font(.system(size: 14, weight: .bold, design: .rounded))
                                 .monospacedDigit()
                                 .foregroundStyle(AIMPalette.creditAmountColor(hasRemaining: promo.remainingUSD > 0.5, expiresAt: promo.expiresAt))
-                            Text("sur \(AIMFormat.amount(promo.grantedUSD, unit: "USD"))")
-                                .font(.system(size: 10))
-                                .foregroundStyle(.secondary)
+                            if let purch = pool.purchasedCredit, purch.remainingUSD >= 0.01 {
+                                Text("+ \(AIMFormat.amount(purch.remainingUSD, unit: "USD")) prépayé")
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                Text("sur \(AIMFormat.amount(promo.grantedUSD, unit: "USD"))")
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(.secondary)
+                            }
                         } else if isPaid, let paid = pool.purchasedCredit {
                             Text(AIMFormat.amount(paid.remainingUSD, unit: "USD"))
                                 .font(.system(size: 14, weight: .bold, design: .rounded))

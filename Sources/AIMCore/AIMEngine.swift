@@ -785,6 +785,24 @@ public actor AIMEngine {
                         if let tot = item.totalBalanceUSD { existing.totalBalanceUSD = tot }
                         if let ms = item.monthlySpendUSD { existing.monthlySpendUSD = ms }
                     }
+                } else if item.source == AIMSource.xDeveloperWeb {
+                    existing.organizationName = item.organizationName
+                    if let email = item.accountEmail { existing.accountEmail = email }
+                    existing.capturedAt = item.capturedAt
+                    existing.source = item.source
+                    if var promo = item.promotionalCredit {
+                        // Preserve highest observed free-credit grant when X only reports remaining balance.
+                        if let prevGrant = existing.promotionalCredit?.grantedUSD, prevGrant > promo.grantedUSD {
+                            promo.grantedUSD = prevGrant
+                            promo.spentUSD = max(0, prevGrant - promo.remainingUSD)
+                        }
+                        existing.promotionalCredit = promo
+                    } else {
+                        existing.promotionalCredit = nil
+                    }
+                    existing.purchasedCredit = item.purchasedCredit
+                    existing.totalBalanceUSD = item.totalBalanceUSD
+                    if !item.adminKeys.isEmpty { existing.adminKeys = item.adminKeys }
                 } else if item.source == AIMSource.xaiAPI || item.source == AIMSource.geminiAPI {
                     existing.organizationName = item.organizationName
                     if let note = item.accountEmail { existing.accountEmail = note }
@@ -1354,6 +1372,81 @@ public actor AIMEngine {
                 hasAdminKey: resolvedSecrets.xaiManagement != nil,
                 keys: xaiKeys,
                 consoleURL: "https://console.x.ai/"
+            ))
+        }
+
+        // X Developer Console (`console.x.com` Pay-Per-Use free + purchased credits)
+        let xDevEntries = platformCache.values
+            .filter { $0.source == AIMSource.xDeveloperWeb }
+            .sorted { $0.orgID < $1.orgID }
+        for entry in xDevEntries {
+            let accountSuffix = entry.orgID.hasPrefix("x-console-")
+                ? String(entry.orgID.dropFirst("x-console-".count))
+                : entry.orgID
+            let handle = entry.accountEmail
+            let shortTitle: String = {
+                if let handle, handle.hasPrefix("@") { return "API X · \(handle)" }
+                return "API X (\(accountSuffix.suffix(6)))"
+            }()
+
+            var mergedKeys: [APIKeyRecord] = entry.adminKeys
+            var seenHints = Set(mergedKeys.map { $0.keyHint.lowercased() })
+            for manualK in settings.manualAPIKeys where manualK.orgID == entry.orgID {
+                if manualK.keyHint.isEmpty || seenHints.insert(manualK.keyHint.lowercased()).inserted {
+                    mergedKeys.append(manualK)
+                }
+            }
+            for cand in updatedLocals where cand.assignedOrgID == entry.orgID {
+                if seenHints.insert(cand.keyHint.lowercased()).inserted {
+                    mergedKeys.append(APIKeyRecord(
+                        id: "local:\(cand.id)",
+                        orgID: entry.orgID,
+                        name: cand.suggestedKeyName,
+                        keyHint: cand.keyHint,
+                        linkedAccount: entry.organizationName,
+                        linkedEmail: handle,
+                        scope: "Pay Per Use",
+                        status: "active",
+                        createdAt: cand.modifiedAt,
+                        localEnvFile: cand.filePath,
+                        localEnvVar: cand.envVar,
+                        source: "local-env"
+                    ))
+                }
+            }
+
+            let activePromo: PromotionalCreditInfo? = {
+                guard let p = entry.promotionalCredit, p.remainingUSD > 0 else { return nil }
+                if let exp = p.expiresAt, exp <= now { return nil }
+                return p
+            }()
+            let paidUSD = entry.purchasedCredit?.remainingUSD ?? 0
+            let totalUSD = (activePromo?.remainingUSD ?? 0) + paidUSD
+            let kind: APICreditKind = activePromo != nil ? .promotional : .paidPrepaid
+            let summaryText: String = {
+                if activePromo != nil && paidUSD > 0 {
+                    return "\(entry.organizationName) · Total \(AIMFormat.amount(totalUSD, unit: "USD")) (dont \(AIMFormat.amount(paidUSD, unit: "USD")) achetés)"
+                }
+                return entry.organizationName
+            }()
+
+            pools.append(APICreditPoolReport(
+                orgID: entry.orgID,
+                billingKind: kind,
+                providerFamily: "xai",
+                displayName: shortTitle,
+                organizationName: entry.organizationName,
+                accountEmail: (settings.showIdentity && handle?.hasPrefix("@") == true) ? handle : nil,
+                promotionalCredit: activePromo,
+                purchasedCredit: entry.purchasedCredit,
+                totalBalanceUSD: totalUSD,
+                syncedAt: entry.capturedAt,
+                isLive: true,
+                sourceLabel: AIMFormat.sourceDisplayName(entry.source),
+                statusSummary: summaryText,
+                hasAdminKey: false,
+                keys: mergedKeys,
+                consoleURL: "https://console.x.com/accounts/\(accountSuffix)"
             ))
         }
 

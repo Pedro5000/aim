@@ -121,10 +121,15 @@ public final class QuotaCoordinator: Sendable {
                 return Part(snapshots: [], diagnostics: diags, billings: billings)
             }
 
-            // 7. xAI API & Management prepaid balance
+            // 7. xAI API & Management prepaid balance + X Developer Console (`console.x.com` local cache)
             group.addTask {
                 let (snaps, billings, diags) = await self.collectXAI(settings: settings, secrets: secrets, home: home, now: now)
                 return Part(snapshots: snaps, diagnostics: diags, billings: billings)
+            }
+
+            group.addTask {
+                let (billings, diags) = self.collectXDeveloperWeb(home: home, now: now)
+                return Part(snapshots: [], diagnostics: diags, billings: billings)
             }
 
             // 8. Gemini API key validation (/v1beta/models)
@@ -164,7 +169,7 @@ public final class QuotaCoordinator: Sendable {
             "agy", "gemini-web", "googledeveloper", "gemini-api", "probe-openclaw",
             "codexbar-codex", "local-codex"
         ] + openaiOrgIDs + [
-            "grok", "xai-api", "elevenlabs", "mammouth"
+            "grok", "xai-api", "x-developer-web", "elevenlabs", "mammouth"
         ]
         allDiagnostics.sort { a, b in
             let ia = order.firstIndex(of: a.id) ?? 99
@@ -1348,6 +1353,51 @@ public final class QuotaCoordinator: Sendable {
             checkedAt: now
         )
         return (snapshots, billings, [diag])
+    }
+
+    /// Reads X Developer Console (`console.x.com`) free & purchased API credits from Firefox/Safari localStorage cache.
+    func collectXDeveloperWeb(
+        home: String,
+        now: Date,
+        cachesOverride: [XDeveloperBrowserCache]? = nil
+    ) -> ([CachedPlatformBilling], [CollectorDiagnostic]) {
+        let start = Date()
+        let caches = cachesOverride ?? BrowserCookieReader.xDeveloperConsoleCaches(home: home)
+        guard !caches.isEmpty else { return ([], []) }
+
+        var latestByOrg: [String: (label: String, billing: CachedPlatformBilling)] = [:]
+        for cache in caches {
+            for billing in XDeveloperConsoleParser.parseQueryCache(cache.rawJSON, browserLabel: cache.label, now: now) {
+                if let cur = latestByOrg[billing.orgID] {
+                    if billing.capturedAt > cur.billing.capturedAt {
+                        latestByOrg[billing.orgID] = (cache.label, billing)
+                    }
+                } else {
+                    latestByOrg[billing.orgID] = (cache.label, billing)
+                }
+            }
+        }
+        guard !latestByOrg.isEmpty else { return ([], []) }
+
+        let ordered = latestByOrg.values.sorted { $0.billing.orgID < $1.billing.orgID }
+        let billings = ordered.map(\.billing)
+        let summaries = ordered.map { item -> String in
+            let b = item.billing
+            let freePart = b.promotionalCredit.map { "Gratuits \(AIMFormat.amount($0.remainingUSD, unit: "USD"))" }
+            let paidPart = b.purchasedCredit.map { "Prépayé \(AIMFormat.amount($0.remainingUSD, unit: "USD"))" }
+            let amounts = [freePart, paidPart].compactMap { $0 }.joined(separator: " + ")
+            return "\(b.organizationName) (\(item.label)) : \(amounts)"
+        }
+        let diag = CollectorDiagnostic(
+            id: "x-developer-web",
+            name: "X Developer Console",
+            status: .ok,
+            snapshotCount: billings.count,
+            durationMs: elapsedMs(since: start),
+            message: summaries.joined(separator: " · "),
+            checkedAt: now
+        )
+        return (billings, [diag])
     }
 
     private func collectGeminiAPI(settings: AppSettings, secrets: ResolvedSecrets, home: String, now: Date) async -> ([AccountSnapshot], [CachedPlatformBilling], [CollectorDiagnostic]) {

@@ -350,7 +350,7 @@ final class BackgroundSecretStore: SecretStoring, @unchecked Sendable {
     private var pending: [SecretAccount: Request] = [:]
     private let timeout: DispatchTimeInterval
 
-    init(_ store: SecretStoring, timeout: DispatchTimeInterval = .milliseconds(100)) {
+    init(_ store: SecretStoring, timeout: DispatchTimeInterval = .milliseconds(450)) {
         self.store = store
         self.timeout = timeout
     }

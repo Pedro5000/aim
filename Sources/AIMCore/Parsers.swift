@@ -14,6 +14,7 @@ public enum AIMSource {
     public static let openaiAPI = "openai-api"
     public static let openaiPlatformWeb = "openai-platform-web"
     public static let xaiAPI = "xai-api"
+    public static let xDeveloperWeb = "x-developer-web"
     public static let geminiAPI = "gemini-api"
     public static let elevenLabsAPI = "elevenlabs-api"
     public static let mammouth = "mammouth"
@@ -27,7 +28,7 @@ public enum SourcePriority {
     public static func rank(_ source: String) -> Int {
         switch source {
         case AIMSource.probe, AIMSource.openClaw: return 95
-        case AIMSource.codexbarWeb, AIMSource.codexbarCLI, AIMSource.codexbar, AIMSource.codexbarPlatform, AIMSource.codexbarGoogleDev, AIMSource.openaiPlatformWeb: return 90
+        case AIMSource.codexbarWeb, AIMSource.codexbarCLI, AIMSource.codexbar, AIMSource.codexbarPlatform, AIMSource.codexbarGoogleDev, AIMSource.openaiPlatformWeb, AIMSource.xDeveloperWeb: return 90
         case AIMSource.anthropicAPI, AIMSource.openaiAPI, AIMSource.xaiAPI, AIMSource.geminiAPI, AIMSource.elevenLabsAPI, AIMSource.mammouth: return 85
         case AIMSource.agy, AIMSource.grok: return 80
         case AIMSource.localCodex, AIMSource.localClaude: return 60
@@ -1815,6 +1816,168 @@ public enum XAIAPIParser {
             return PrepaidBalance(remainingUSD: abs(direct) / 100.0, owedUSD: 0)
         }
         return nil
+    }
+}
+
+public enum XDeveloperConsoleParser {
+    /// Parses `console-query-cache-v1` persisted in `console.x.com` localStorage (TanStack Query cache).
+    /// Extracts Pay-Per-Use free credits (with expiry), purchased credits, identity handle, and client apps.
+    public static func parseQueryCache(
+        _ rawJSON: String,
+        browserLabel: String,
+        now: Date
+    ) -> [CachedPlatformBilling] {
+        guard let data = rawJSON.data(using: .utf8),
+              let root = JSON.parse(data) else { return [] }
+
+        let state = root["state"] ?? root["clientState"]
+        guard let queries = state?["queries"]?.array, !queries.isEmpty else { return [] }
+
+        let fallbackTimestamp = AIMDateParser.parse(root["timestamp"]) ?? now
+        var username: String?
+        var displayUser: String?
+
+        struct ProjectAppInfo {
+            var projectName: String
+            var packageName: String
+            var appIDs: [(id: String, environment: String)]
+        }
+
+        var projectsByAccount: [String: [ProjectAppInfo]] = [:]
+
+        for query in queries {
+            guard let keyArr = query["queryKey"]?.array,
+                  let kind = keyArr.first?.string else { continue }
+            let qData = query["state"]?["data"]
+
+            if kind == "identity", let user = qData?["user"] {
+                if let u = user["username"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines), !u.isEmpty {
+                    username = u
+                }
+                if let n = user["name"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines), !n.isEmpty {
+                    displayUser = n
+                }
+            } else if kind == "projects", keyArr.count >= 2,
+                      let accountID = keyArr[1].string,
+                      let projList = qData?["projects"]?.array {
+                var parsedProjects: [ProjectAppInfo] = []
+                for proj in projList {
+                    let pName = proj["storedName"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "Project"
+                    let pkg = proj["packageName"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "Pay Per Use"
+                    var apps: [(String, String)] = []
+                    for envBlock in proj["clientAppsByEnvironmentType"]?.array ?? [] {
+                        let env = envBlock["environment"]?.string ?? "development"
+                        for appID in envBlock["clientAppIds"]?.array?.compactMap(\.string) ?? [] where !appID.isEmpty {
+                            apps.append((appID, env))
+                        }
+                    }
+                    parsedProjects.append(ProjectAppInfo(projectName: pName, packageName: pkg, appIDs: apps))
+                }
+                projectsByAccount[accountID] = parsedProjects
+            }
+        }
+
+        var out: [CachedPlatformBilling] = []
+        for query in queries {
+            guard let keyArr = query["queryKey"]?.array,
+                  keyArr.count >= 2,
+                  keyArr[0].string == "credits",
+                  let accountID = keyArr[1].string?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !accountID.isEmpty,
+                  let qState = query["state"],
+                  let qData = qState["data"],
+                  qData.object != nil else {
+                continue
+            }
+
+            let capturedAt = AIMDateParser.parse(qState["dataUpdatedAt"]) ?? fallbackTimestamp
+            let paidBalance = max(0, qData["credits"]?["balance"]?.double ?? 0)
+
+            var freeBalance = 0.0
+            var freeExpiry: Date?
+            if let freeObj = qData["freeCredits"], freeObj.object != nil {
+                if let pools = freeObj["pools"]?.array, !pools.isEmpty {
+                    for pool in pools {
+                        let bal = max(0, pool["balance"]?.double ?? 0)
+                        let exp = AIMDateParser.parse(pool["expiresAtMs"] ?? pool["expiresAt"])
+                        if let exp, exp <= now { continue }
+                        freeBalance += bal
+                        if bal > 0, let exp {
+                            if let cur = freeExpiry {
+                                if exp < cur { freeExpiry = exp }
+                            } else {
+                                freeExpiry = exp
+                            }
+                        }
+                    }
+                } else {
+                    let bal = max(0, freeObj["balance"]?.double ?? 0)
+                    let exp = AIMDateParser.parse(freeObj["expiresAtMs"] ?? freeObj["expiresAt"])
+                    if exp == nil || exp! > now {
+                        freeBalance = bal
+                        freeExpiry = exp
+                    }
+                }
+            }
+
+            guard freeBalance > 0 || paidBalance > 0 || projectsByAccount[accountID] != nil else {
+                continue
+            }
+
+            let accountProjects = projectsByAccount[accountID] ?? []
+            let packageLabel = accountProjects.first?.packageName ?? "Pay Per Use"
+            let handle = username.map { "@\($0)" }
+            let orgID = "x-console-\(accountID)"
+            let orgTitle: String = {
+                if let handle { return "X Developer Console · \(handle)" }
+                if let displayUser { return "X Developer Console · \(displayUser)" }
+                return "X Developer Console · \(accountID.suffix(6))"
+            }()
+
+            var appRecords: [APIKeyRecord] = []
+            for proj in accountProjects {
+                for app in proj.appIDs {
+                    appRecords.append(APIKeyRecord(
+                        id: "x-app:\(accountID):\(app.id)",
+                        orgID: orgID,
+                        name: proj.projectName,
+                        keyHint: "App \(app.id)",
+                        linkedAccount: orgTitle,
+                        linkedEmail: handle,
+                        scope: "\(proj.packageName) · \(app.environment)",
+                        status: "active",
+                        source: "admin-api"
+                    ))
+                }
+            }
+
+            let promo: PromotionalCreditInfo? = freeBalance > 0 ? PromotionalCreditInfo(
+                name: "Crédits gratuits X",
+                grantedUSD: freeBalance,
+                remainingUSD: freeBalance,
+                spentUSD: 0,
+                expiresAt: freeExpiry,
+                appliesTo: "API X · \(packageLabel)",
+                isEstimated: freeExpiry == nil
+            ) : nil
+
+            let purchased: PurchasedCreditInfo? = (paidBalance > 0 || promo == nil)
+                ? PurchasedCreditInfo(remainingUSD: paidBalance)
+                : nil
+
+            out.append(CachedPlatformBilling(
+                orgID: orgID,
+                organizationName: orgTitle,
+                accountEmail: handle ?? "Account \(accountID)",
+                capturedAt: capturedAt,
+                source: AIMSource.xDeveloperWeb,
+                promotionalCredit: promo,
+                purchasedCredit: purchased,
+                totalBalanceUSD: freeBalance + paidBalance,
+                adminKeys: appRecords
+            ))
+        }
+        return out
     }
 }
 

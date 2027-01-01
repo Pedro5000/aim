@@ -1,4 +1,5 @@
 import XCTest
+import SQLite3
 @testable import AIMCore
 
 final class RealCLISchemaTests: XCTestCase {
@@ -219,6 +220,115 @@ final class RealCLISchemaTests: XCTestCase {
         let xaiPool = try XCTUnwrap(state.paidPools.first(where: { $0.orgID == "xai-api" }))
         XCTAssertEqual(xaiPool.purchasedCredit?.remainingUSD ?? -1, 12.5, accuracy: 0.01)
         XCTAssertEqual(xaiPool.keys.map(\.name), ["prod-worker"])
+    }
+
+    func testXDeveloperConsoleLocalStorageCacheSurfacesFreeAndPurchasedCredits() async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("aim-xdev-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: home) }
+
+        let lsDir = home.appendingPathComponent("Library/Application Support/Firefox/Profiles/abc.default/storage/default/https+++console.x.com/ls")
+        try FileManager.default.createDirectory(at: lsDir, withIntermediateDirectories: true)
+        let dbPath = lsDir.appendingPathComponent("data.sqlite").path
+
+        let cacheJSON = """
+        {
+          "timestamp": 1798770892777,
+          "state": {
+            "queries": [
+              {
+                "queryKey": ["identity"],
+                "state": {
+                  "dataUpdatedAt": 1798770891280,
+                  "data": { "user": { "id": "1001", "name": "Alex", "username": "alex_dev" } }
+                }
+              },
+              {
+                "queryKey": ["projects", "9000000000000000001"],
+                "state": {
+                  "dataUpdatedAt": 1798770892247,
+                  "data": {
+                    "projects": [
+                      {
+                        "id": "p-1",
+                        "storedName": "Default Project",
+                        "packageName": "Pay Per Use",
+                        "clientAppsByEnvironmentType": [
+                          { "environment": "development", "clientAppIds": ["33001122"] }
+                        ]
+                      }
+                    ]
+                  }
+                }
+              },
+              {
+                "queryKey": ["credits", "9000000000000000001"],
+                "state": {
+                  "dataUpdatedAt": 1798770891828,
+                  "data": {
+                    "freeCredits": {
+                      "balance": 18.3,
+                      "expiresAtMs": "1804382437221",
+                      "pools": [{ "balance": 18.3, "expiresAtMs": "1804382437221" }]
+                    },
+                    "credits": { "balance": 20 }
+                  }
+                }
+              }
+            ]
+          }
+        }
+        """
+
+        func writeFirefoxLS(_ json: String) throws {
+            var db: OpaquePointer?
+            XCTAssertEqual(sqlite3_open(dbPath, &db), SQLITE_OK)
+            defer { if let db { sqlite3_close(db) } }
+            XCTAssertEqual(sqlite3_exec(db, "CREATE TABLE IF NOT EXISTS data (key TEXT PRIMARY KEY, value BLOB, compression_type INTEGER, conversion_type INTEGER);", nil, nil, nil), SQLITE_OK)
+            var stmt: OpaquePointer?
+            XCTAssertEqual(sqlite3_prepare_v2(db, "INSERT OR REPLACE INTO data (key, value, compression_type, conversion_type) VALUES ('console-query-cache-v1', ?, 0, 1);", -1, &stmt, nil), SQLITE_OK)
+            defer { sqlite3_finalize(stmt) }
+            let utf8 = Data(json.utf8)
+            let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+            _ = utf8.withUnsafeBytes { buf in
+                sqlite3_bind_blob(stmt, 1, buf.baseAddress, Int32(utf8.count), transient)
+            }
+            XCTAssertEqual(sqlite3_step(stmt), SQLITE_DONE)
+        }
+
+        try writeFirefoxLS(cacheJSON)
+
+        let runner = StubRunner()
+        let http = MockHTTP { _, _ in HTTPResponse(status: 404, body: Data()) }
+        let engine = AIMEngine(
+            store: MemoryStore(),
+            secrets: MemorySecretStore(),
+            coordinator: QuotaCoordinator(runner: runner, http: http),
+            scanner: ProjectScanner(runner: runner),
+            home: home.path
+        )
+        _ = await engine.updateSettings {
+            $0.projectRoots = []
+            $0.includeStudioReviewTasks = false
+        }
+
+        let firstState = await engine.refresh(now: now)
+        let pool = try XCTUnwrap(firstState.promotionalPools.first(where: { $0.orgID == "x-console-9000000000000000001" }))
+        XCTAssertEqual(pool.providerFamily, "xai")
+        XCTAssertEqual(pool.displayName, "API X · @alex_dev")
+        XCTAssertEqual(pool.promotionalCredit?.remainingUSD ?? -1, 18.3, accuracy: 0.01)
+        XCTAssertEqual(pool.purchasedCredit?.remainingUSD ?? -1, 20.0, accuracy: 0.01)
+        XCTAssertEqual(pool.totalBalanceUSD ?? -1, 38.3, accuracy: 0.01)
+        XCTAssertEqual(pool.keys.first?.keyHint, "App 33001122")
+        XCTAssertTrue(firstState.validities.contains { $0.accountID == "x-console-9000000000000000001" })
+
+        // Spend $6.30 of free credits -> peak granted ($18.30) is preserved.
+        let spentJSON = cacheJSON.replacingOccurrences(of: "18.3", with: "12.0")
+        try writeFirefoxLS(spentJSON)
+        let secondState = await engine.refresh(now: now.addingTimeInterval(600))
+        let updatedPool = try XCTUnwrap(secondState.promotionalPools.first(where: { $0.orgID == "x-console-9000000000000000001" }))
+        XCTAssertEqual(updatedPool.promotionalCredit?.grantedUSD ?? -1, 18.3, accuracy: 0.01)
+        XCTAssertEqual(updatedPool.promotionalCredit?.remainingUSD ?? -1, 12.0, accuracy: 0.01)
+        XCTAssertEqual(updatedPool.promotionalCredit?.spentUSD ?? -1, 6.3, accuracy: 0.01)
     }
 
     func testRealCodexSessionJSONLPreservesWeeklyAndCredits() {

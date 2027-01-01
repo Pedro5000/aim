@@ -59,7 +59,9 @@ public enum LocalEnvKeyScanner {
         if upper.contains("GEMINI") || upper == "GOOGLE_API_KEY" {
             return "gemini"
         }
-        if upper.contains("XAI") || upper.contains("GROK") {
+        if upper.contains("XAI") || upper.contains("GROK")
+            || upper == "X_API_KEY" || upper == "X_BEARER_TOKEN"
+            || upper == "TWITTER_API_KEY" || upper == "TWITTER_BEARER_TOKEN" {
             return "xai"
         }
         if upper.contains("OPENAI") {

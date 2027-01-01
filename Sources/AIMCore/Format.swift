@@ -180,6 +180,7 @@ public enum AIMFormat {
         case AIMSource.openaiAPI: return "API OpenAI"
         case AIMSource.openaiPlatformWeb: return "OpenAI Platform Web"
         case AIMSource.xaiAPI: return "API xAI"
+        case AIMSource.xDeveloperWeb: return "X Developer Console"
         case AIMSource.geminiAPI: return "API Gemini"
         case AIMSource.elevenLabsAPI: return "API ElevenLabs"
         case AIMSource.mammouth: return "Mammouth AI"
