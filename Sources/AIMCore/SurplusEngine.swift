@@ -301,6 +301,7 @@ public enum OpportunityEngine {
             let remaining = notice.date.timeIntervalSince(now)
             guard remaining > 0 && remaining <= warningSeconds else { continue }
             guard notice.kind == .trialExpiry || notice.kind == .creditRenewal || notice.kind == .resetCreditExpiry else { continue }
+            if isClaudeDuetValidity(notice) { continue }
 
             let account = reports.first(where: { $0.accountID == notice.accountID })
             guard account?.launchCLI != nil else { continue }
@@ -328,7 +329,7 @@ public enum OpportunityEngine {
             if report.provider == .xaiAPI || report.provider == .openaiAPI || report.provider == .geminiAPI { continue }
             for win in report.windows where win.hasSignal && !win.isExpired && !win.isBlockedByParent && win.kind != .rateLimit && win.kind != .balance {
                 if !includeSessionWindows && win.kind == .session { continue }
-                if report.provider == .claudeProfile && win.kind == .monthly { continue }
+                if report.provider == .claudeProfile && (win.kind == .monthly || win.kind == .trial) { continue }
                 guard let rem = win.remainingPercent, rem >= 25 else { continue }
                 let timeLeft = win.resetsAt.map { $0.timeIntervalSince(now) }
                 let surplus = win.surplusPercent ?? 0
@@ -404,10 +405,18 @@ public enum OpportunityEngine {
         return candidates.first(where: { $0.effort == desiredEffort }) ?? candidates.first
     }
 
+    private static func isClaudeDuetValidity(_ notice: ValidityNotice) -> Bool {
+        notice.id.hasSuffix("|duet-credit")
+            || notice.id.hasSuffix("|duet-trial")
+            || notice.id.hasSuffix("|duet")
+            || notice.title.localizedCaseInsensitiveContains("duet")
+            || notice.accountName.localizedCaseInsensitiveContains("duet")
+    }
+
     static func matches(affinity: AccountAffinity, provider: ProviderKind) -> Bool {
         switch affinity {
         case .auto: return true
-        case .claude: return provider == .claudeProfile || provider == .claudeDuet || provider == .antigravityClaude
+        case .claude: return provider == .claudeProfile || provider == .antigravityClaude
         case .gemini: return provider == .antigravityGemini || provider == .geminiWeb || provider == .geminiOpenClaw || provider == .geminiCLI || provider == .geminiMonthlyCredits
         case .codex: return provider == .chatgptCodex
         case .grok: return provider == .grok || provider == .grokExternal

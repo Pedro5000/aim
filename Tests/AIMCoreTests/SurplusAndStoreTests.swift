@@ -13,19 +13,32 @@ final class SurplusAndStoreTests: XCTestCase {
             windowSeconds: 7 * 86_400, balanceText: nil, detail: nil,
             summaryLine: "0 % utilisé à 65 % de la période", health: .surplus
         )
+        let duetWindow = WindowMetrics(
+            kind: .trial, label: "Claude Duet", hasSignal: true,
+            usedPercent: 0, remainingPercent: 100, elapsedPercent: 65, surplusPercent: 65,
+            paceRatio: 0, isUnderUsed: true, isExpired: false,
+            resetsAt: now.addingTimeInterval(36 * 3600), validUntil: now.addingTimeInterval(36 * 3600),
+            windowSeconds: 7 * 86_400, balanceText: "500 $", detail: nil,
+            summaryLine: nil, health: .surplus
+        )
         let report = AccountReport(
             accountID: "claude-client", profileID: "claude-client", provider: .claudeProfile,
             displayName: "claude-client", subtitle: "", sectionTitle: "Anthropic",
             hasSignal: true, isStale: false, capturedAt: now, source: AIMSource.codexbarCLI,
             sourceLabel: "CodexBar CLI", planLabel: "Max 20×", accountEmail: nil, note: nil,
-            sharesPoolID: nil, windows: [fableWindow], validities: [], headline: fableWindow,
+            sharesPoolID: nil, windows: [fableWindow, duetWindow], validities: [], headline: fableWindow,
             worstHealth: .surplus, rolling: nil, history: [], isUnderUsed: true, surplusPercent: 65,
             launchCLI: "claude", launchURL: nil
         )
         let duetValidity = ValidityNotice(
-            id: "claude-client|duet", accountID: "claude-client", accountName: "claude-client · Duet",
-            title: "Fin d'essai Claude Duet", kind: .trialExpiry,
-            date: now.addingTimeInterval(36 * 3600), remainingSummary: "100 % restant"
+            id: "claude-client|duet-credit", accountID: "claude-client", accountName: "claude-client · Duet",
+            title: "Reset crédits Claude Duet", kind: .creditRenewal,
+            date: now.addingTimeInterval(36 * 3600), remainingSummary: "500 $ / 500 $"
+        )
+        let cliResetCredit = ValidityNotice(
+            id: "claude-client|reset-credit", accountID: "claude-client", accountName: "claude-client",
+            title: "Crédit bonus CLI", kind: .resetCreditExpiry,
+            date: now.addingTimeInterval(36 * 3600), remainingSummary: "50 $ restants"
         )
         let passiveTask = Suggestion(
             id: "manual:1", title: "Audit performance Atlas", detail: "Tests et profilage",
@@ -37,12 +50,13 @@ final class SurplusAndStoreTests: XCTestCase {
 
         let opps = OpportunityEngine.detect(
             reports: [report],
-            validities: [duetValidity],
+            validities: [duetValidity, cliResetCredit],
             suggestions: [passiveTask],
             expiryWarningDays: 5,
             now: now
         )
         XCTAssertEqual(opps.count, 2)
+        XCTAssertFalse(opps.contains(where: { $0.windowLabel.localizedCaseInsensitiveContains("duet") }))
         XCTAssertEqual(opps[0].urgency, .high)
         XCTAssertEqual(opps[0].suggestion?.title, "Audit performance Atlas")
     }

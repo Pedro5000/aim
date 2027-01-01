@@ -556,14 +556,14 @@ final class AppModel {
     }
 
     func launchOpportunity(_ opp: PassiveOpportunity) {
+        if let suggestion = opp.suggestion {
+            prepareLaunch(suggestion: suggestion, accountID: opp.accountID)
+            return
+        }
         let isDuetOpp = opp.windowLabel.localizedCaseInsensitiveContains("duet")
             || opp.accountName.localizedCaseInsensitiveContains("duet")
         if isDuetOpp, let acc = state.allAccounts.first(where: { $0.accountID == opp.accountID }) {
             openClaudeDuet(for: acc)
-            return
-        }
-        if let suggestion = opp.suggestion {
-            prepareLaunch(suggestion: suggestion, accountID: opp.accountID)
         } else {
             launchDirectly(accountID: opp.accountID)
         }

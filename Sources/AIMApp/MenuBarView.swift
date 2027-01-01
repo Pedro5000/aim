@@ -861,17 +861,18 @@ struct MenuBarPopoverView: View {
                                             Spacer(minLength: 4)
 
                                             Button("Lancer") {
-                                                let isDuetOpp = opp.windowLabel.localizedCaseInsensitiveContains("duet")
-                                                    || opp.accountName.localizedCaseInsensitiveContains("duet")
-                                                if isDuetOpp, let acc = model.state.allAccounts.first(where: { $0.accountID == opp.accountID }) {
-                                                    closePopover()
-                                                    model.openClaudeDuet(for: acc)
-                                                } else if opp.suggestion != nil {
+                                                if opp.suggestion != nil {
                                                     model.prepareLaunch(suggestion: opp.suggestion, accountID: opp.accountID)
                                                     openDashboard(selecting: .tab(.projects))
                                                 } else {
+                                                    let isDuetOpp = opp.windowLabel.localizedCaseInsensitiveContains("duet")
+                                                        || opp.accountName.localizedCaseInsensitiveContains("duet")
                                                     closePopover()
-                                                    model.launchDirectly(accountID: opp.accountID)
+                                                    if isDuetOpp, let acc = model.state.allAccounts.first(where: { $0.accountID == opp.accountID }) {
+                                                        model.openClaudeDuet(for: acc)
+                                                    } else {
+                                                        model.launchDirectly(accountID: opp.accountID)
+                                                    }
                                                 }
                                             }
                                             .buttonStyle(.aimProminent)
