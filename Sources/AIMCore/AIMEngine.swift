@@ -79,10 +79,13 @@ public actor AIMEngine {
 
         if !collected.snapshots.isEmpty || !hasCompletedLiveRefresh {
             let freshIDs = Set(collected.snapshots.map(\.accountID))
-            let retentionSeconds: TimeInterval = 45 * 60
+            let retentionSeconds: TimeInterval = 6 * 3600
             let retained = lastCollectorSnapshots.filter { prev in
                 guard !freshIDs.contains(prev.accountID) else { return false }
                 guard now.timeIntervalSince(prev.capturedAt) <= retentionSeconds else { return false }
+                if !prev.windows.isEmpty && prev.windows.allSatisfy({ ($0.resetsAt ?? .distantFuture) <= now }) {
+                    return false
+                }
                 if prev.provider == .geminiOpenClaw && !settings.geminiOpenClaw.enabled { return false }
                 if prev.provider == .mammouth && !settings.mammouth.enabled { return false }
                 return true
@@ -1279,8 +1282,39 @@ public actor AIMEngine {
             let cfg = settings.xaiAPI
             let paidBalance = cached?.purchasedCredit?.remainingUSD ?? cfg.purchasedBalanceUSD ?? cfg.manualBalance
             let purch = paidBalance.map { PurchasedCreditInfo(remainingUSD: $0, expiresAt: cfg.validUntil) }
-            var xaiKeys: [APIKeyRecord] = settings.manualAPIKeys.filter { $0.orgID == ProviderKind.xaiAPI.accountID }
-            var seen = Set(xaiKeys.map { $0.keyHint.lowercased() })
+            var xaiKeys: [APIKeyRecord] = []
+            var seen = Set<String>()
+            let xaiLocalIndices = updatedLocals.indices.filter { updatedLocals[$0].providerFamily == "xai" }
+
+            for var adminK in cached?.adminKeys ?? [] {
+                if let fp = adminK.matchFingerprint,
+                   let matchIdx = xaiLocalIndices.first(where: { idx in
+                       let probe = APIKeyRecord(orgID: ProviderKind.xaiAPI.accountID, name: "", keyHint: updatedLocals[idx].keyHint)
+                       guard let cfp = probe.matchFingerprint else { return false }
+                       return cfp.prefix == fp.prefix && cfp.suffix == fp.suffix
+                   }) {
+                    adminK.localEnvFile = updatedLocals[matchIdx].filePath
+                    adminK.localEnvVar = updatedLocals[matchIdx].envVar
+                    updatedLocals[matchIdx].assignedOrgID = ProviderKind.xaiAPI.accountID
+                } else if adminK.keyHint.contains("..."),
+                          let suffix = adminK.keyHint.components(separatedBy: "...").last,
+                          suffix.count >= 3 {
+                    let matches = xaiLocalIndices.filter { updatedLocals[$0].keyHint.hasSuffix(suffix) }
+                    if matches.count == 1 {
+                        adminK.localEnvFile = updatedLocals[matches[0]].filePath
+                        adminK.localEnvVar = updatedLocals[matches[0]].envVar
+                        updatedLocals[matches[0]].assignedOrgID = ProviderKind.xaiAPI.accountID
+                    }
+                }
+                xaiKeys.append(adminK)
+                if !adminK.keyHint.isEmpty { seen.insert(adminK.keyHint.lowercased()) }
+            }
+
+            for manualK in settings.manualAPIKeys where manualK.orgID == ProviderKind.xaiAPI.accountID {
+                if manualK.keyHint.isEmpty || seen.insert(manualK.keyHint.lowercased()).inserted {
+                    xaiKeys.append(manualK)
+                }
+            }
             for cand in updatedLocals where cand.providerFamily == "xai" && (cand.assignedOrgID == nil || cand.assignedOrgID == ProviderKind.xaiAPI.accountID) {
                 if seen.insert(cand.keyHint.lowercased()).inserted {
                     xaiKeys.append(APIKeyRecord(

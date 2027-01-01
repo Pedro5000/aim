@@ -697,7 +697,7 @@ public final class QuotaCoordinator: Sendable {
 
     private func collectGrok(home: String, now: Date) async -> ([AccountSnapshot], CollectorDiagnostic) {
         let start = Date()
-        let result = await runner.run(executable: "grok", arguments: ["usage", "--json"], timeout: 10, currentDirectory: home)
+        let result = await runner.run(executable: "grok", arguments: ["usage", "--json"], timeout: 20, currentDirectory: home)
         let ms = elapsedMs(since: start)
         if result.launchError != nil {
             return ([], CollectorDiagnostic(id: "grok", name: "Grok / Grok Build", status: .unavailable, snapshotCount: 0, durationMs: ms, message: "CLI grok non installée.", checkedAt: now))
@@ -1195,6 +1195,9 @@ public final class QuotaCoordinator: Sendable {
         var snapshots: [AccountSnapshot] = []
         var billings: [CachedPlatformBilling] = []
         var keyInfo: XAIAPIParser.KeyInfo?
+        var mgmtInfo: XAIAPIParser.ManagementKeyValidation?
+        var fetchedKeys: [APIKeyRecord] = []
+        var keyListForbidden = false
         var headers: [String: String] = [:]
         var prepaid: XAIAPIParser.PrepaidBalance?
         var messages: [String] = []
@@ -1219,18 +1222,86 @@ public final class QuotaCoordinator: Sendable {
                     keyInfo = XAIAPIParser.KeyInfo(name: nil, teamID: nil, blocked: false, remainingUSD: nil, spentUSD: nil, grantedUSD: nil)
                 }
             }
+            if let info = keyInfo {
+                let hint = (info.redactedKey?.isEmpty == false) ? info.redactedKey! : APIKeyRecord.redactIfRaw(key)
+                let keyName = (info.name?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+                    ? info.name!.trimmingCharacters(in: .whitespacesAndNewlines)
+                    : "xai-default"
+                fetchedKeys.append(APIKeyRecord(
+                    id: "xai-direct:\(info.id ?? keyName)",
+                    orgID: ProviderKind.xaiAPI.accountID,
+                    name: keyName,
+                    keyHint: hint,
+                    linkedAccount: "xAI Console",
+                    scope: info.blocked ? "Bloquée" : "Pay-as-you-go",
+                    status: info.blocked ? "blocked" : "active",
+                    createdAt: info.createdAt,
+                    source: "admin-api"
+                ))
+            }
         }
 
-        let teamID = settings.xaiTeamID?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? keyInfo?.teamID
-        if let mgmt, !mgmt.isEmpty, let teamID, !teamID.isEmpty,
-           let encodedTeam = teamID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
-           let url = URL(string: "https://management-api.x.ai/v1/billing/teams/\(encodedTeam)/prepaid/balance") {
-            let resp = await http.get(url: url, headers: ["Authorization": "Bearer \(mgmt)", "accept": "application/json"], timeout: 12)
-            if resp.error == nil, (200..<300).contains(resp.status), let parsed = XAIAPIParser.parsePrepaidBalance(resp.body) {
-                prepaid = parsed
-            } else {
-                messages.append("Solde prépayé xAI indisponible (HTTP \(resp.status)).")
+        if let mgmt, !mgmt.isEmpty,
+           let valURL = URL(string: "https://management-api.x.ai/auth/management-keys/validation") {
+            let valResp = await http.get(url: valURL, headers: ["Authorization": "Bearer \(mgmt)", "accept": "application/json"], timeout: 10)
+            if valResp.error == nil, (200..<300).contains(valResp.status) {
+                mgmtInfo = XAIAPIParser.parseManagementValidation(valResp.body)
+            } else if valResp.status == 401 || valResp.status == 403 {
+                hadError = true
+                messages.append("Clé Management xAI refusée (HTTP \(valResp.status)).")
             }
+        }
+
+        let teamID = settings.xaiTeamID?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+            ?? keyInfo?.teamID
+            ?? mgmtInfo?.teamID
+        if let mgmt, !mgmt.isEmpty, let teamID, !teamID.isEmpty,
+           let encodedTeam = teamID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) {
+            let mgmtHeaders = ["Authorization": "Bearer \(mgmt)", "accept": "application/json"]
+
+            if let url = URL(string: "https://management-api.x.ai/v1/billing/teams/\(encodedTeam)/prepaid/balance") {
+                let resp = await http.get(url: url, headers: mgmtHeaders, timeout: 12)
+                if resp.error == nil, (200..<300).contains(resp.status), let parsed = XAIAPIParser.parsePrepaidBalance(resp.body) {
+                    prepaid = parsed
+                } else {
+                    messages.append("Solde prépayé xAI indisponible (HTTP \(resp.status)).")
+                }
+            }
+
+            if let keysURL = URL(string: "https://management-api.x.ai/auth/teams/\(encodedTeam)/api-keys?pageSize=100") {
+                let keysResp = await http.get(url: keysURL, headers: mgmtHeaders, timeout: 12)
+                if keysResp.error == nil, (200..<300).contains(keysResp.status) {
+                    let teamKeys = XAIAPIParser.parseTeamAPIKeys(keysResp.body)
+                    var existingHints = Set(fetchedKeys.map { $0.keyHint.lowercased() })
+                    for tk in teamKeys where tk.keyHint.isEmpty || existingHints.insert(tk.keyHint.lowercased()).inserted {
+                        fetchedKeys.append(tk)
+                    }
+                } else if keysResp.status == 403 {
+                    keyListForbidden = true
+                }
+            }
+        }
+
+        // Surface the validated Management key itself when no inference key is configured or readable yet.
+        if fetchedKeys.isEmpty, let mgmtInfo {
+            let mgmtName = (mgmtInfo.name?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+                ? mgmtInfo.name!.trimmingCharacters(in: .whitespacesAndNewlines)
+                : "xai-management"
+            let mgmtHint = (mgmtInfo.redactedKey?.isEmpty == false)
+                ? mgmtInfo.redactedKey!
+                : (mgmt.map(APIKeyRecord.redactIfRaw) ?? "")
+            let scopeLabel = keyListForbidden ? "Management · BillingRead" : "Management"
+            fetchedKeys.append(APIKeyRecord(
+                id: "xai-mgmt-token:\(mgmtInfo.id ?? mgmtName)",
+                orgID: ProviderKind.xaiAPI.accountID,
+                name: mgmtName,
+                keyHint: mgmtHint,
+                linkedAccount: "xAI Console",
+                scope: scopeLabel,
+                status: "active",
+                createdAt: mgmtInfo.createdAt,
+                source: "admin-api"
+            ))
         }
 
         if let probe, !probe.isEmpty {
@@ -1240,13 +1311,19 @@ public final class QuotaCoordinator: Sendable {
             }
         }
 
-        if keyInfo != nil || prepaid != nil {
+        if keyInfo != nil || prepaid != nil || mgmtInfo != nil {
             let paidRem = prepaid?.remainingUSD ?? keyInfo?.remainingUSD ?? settings.xaiAPI.purchasedBalanceUSD ?? settings.xaiAPI.manualBalance
             let statusNote: String = {
                 if let prepaid, prepaid.owedUSD > 0 { return "Dû : \(AIMFormat.amount(prepaid.owedUSD, unit: "USD"))" }
                 if let name = keyInfo?.name, !name.isEmpty { return "Clé active · \(name)" }
+                if keyListForbidden && keyInfo == nil {
+                    return "Solde Management lu · ajoute XAI_API_KEY ou le droit ApiKeyRead pour les clés d'inférence"
+                }
                 return prepaid != nil ? "Solde lu via API Management xAI" : "Clé xAI active"
             }()
+            if keyListForbidden && keyInfo == nil {
+                messages.append("Solde lu ; droit ApiKeyRead requis sur console.x.ai (ou XAI_API_KEY locale) pour lister les clés d'inférence.")
+            }
             billings.append(CachedPlatformBilling(
                 orgID: ProviderKind.xaiAPI.accountID,
                 organizationName: "xAI API",
@@ -1256,7 +1333,8 @@ public final class QuotaCoordinator: Sendable {
                 promotionalCredit: nil,
                 purchasedCredit: paidRem.map { PurchasedCreditInfo(remainingUSD: $0) },
                 totalBalanceUSD: paidRem,
-                monthlySpendUSD: keyInfo?.spentUSD
+                monthlySpendUSD: keyInfo?.spentUSD,
+                adminKeys: fetchedKeys
             ))
         }
 

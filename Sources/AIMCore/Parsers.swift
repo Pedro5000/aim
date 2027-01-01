@@ -233,7 +233,7 @@ public enum AgyUsageParser {
 
 public enum GrokUsageParser {
     public static func parse(data: Data, now: Date) -> [AccountSnapshot] {
-        guard let root = JSON.parse(data), root.object != nil else { return [] }
+        guard let root = OpenClawUsageParser.parseJSONSkippingNoise(data), root.object != nil else { return [] }
         let plan = AIMFormat.planDisplayName(root["plan"]?.string)
         var snapshots: [AccountSnapshot] = []
         var mainWindows: [QuotaWindow] = []
@@ -1685,12 +1685,53 @@ public enum AnthropicAdminParser {
 
 public enum XAIAPIParser {
     public struct KeyInfo: Equatable, Sendable {
+        public var id: String?
         public var name: String?
+        public var redactedKey: String?
         public var teamID: String?
+        public var createdAt: Date?
         public var blocked: Bool
         public var remainingUSD: Double?
         public var spentUSD: Double?
         public var grantedUSD: Double?
+
+        public init(
+            id: String? = nil,
+            name: String?,
+            redactedKey: String? = nil,
+            teamID: String?,
+            createdAt: Date? = nil,
+            blocked: Bool,
+            remainingUSD: Double?,
+            spentUSD: Double?,
+            grantedUSD: Double?
+        ) {
+            self.id = id
+            self.name = name
+            self.redactedKey = redactedKey
+            self.teamID = teamID
+            self.createdAt = createdAt
+            self.blocked = blocked
+            self.remainingUSD = remainingUSD
+            self.spentUSD = spentUSD
+            self.grantedUSD = grantedUSD
+        }
+    }
+
+    public struct ManagementKeyValidation: Equatable, Sendable {
+        public var id: String?
+        public var name: String?
+        public var teamID: String?
+        public var redactedKey: String?
+        public var createdAt: Date?
+        public var acls: [String]
+
+        public var hasAPIKeyRead: Bool {
+            acls.contains { acl in
+                let low = acl.lowercased()
+                return low.contains("apikey") || low.contains("api-key") || low.contains("api_key") || low.hasSuffix(":*")
+            }
+        }
     }
 
     public struct PrepaidBalance: Equatable, Sendable {
@@ -1705,13 +1746,60 @@ public enum XAIAPIParser {
             || (root["team_blocked"]?.bool ?? false)
         let credits = root["credits"] ?? root
         return KeyInfo(
+            id: root["api_key_id"]?.string ?? root["apiKeyId"]?.string,
             name: root["name"]?.string,
+            redactedKey: root["redacted_api_key"]?.string ?? root["redactedApiKey"]?.string,
             teamID: root["team_id"]?.string ?? root["teamId"]?.string,
+            createdAt: AIMDateParser.parse(root["create_time"] ?? root["createTime"]),
             blocked: blocked,
             remainingUSD: JSONWalk.firstNumber(credits, keys: ["remaining_balance", "remainingBalance", "credits_remaining", "remaining", "balance"]),
             spentUSD: JSONWalk.firstNumber(credits, keys: ["spent_balance", "spentBalance", "total_used", "spent", "used"]),
             grantedUSD: JSONWalk.firstNumber(credits, keys: ["total_granted", "totalGranted", "credit_limit", "granted", "limit"])
         )
+    }
+
+    public static func parseManagementValidation(_ data: Data) -> ManagementKeyValidation? {
+        guard let root = JSON.parse(data), root.object != nil else { return nil }
+        let teamID = root["teamId"]?.string ?? root["team_id"]?.string ?? root["scopeId"]?.string
+        let acls = root["acls"]?.array?.compactMap(\.string) ?? []
+        return ManagementKeyValidation(
+            id: root["apiKeyId"]?.string ?? root["api_key_id"]?.string,
+            name: root["name"]?.string,
+            teamID: teamID,
+            redactedKey: root["redactedApiKey"]?.string ?? root["redacted_api_key"]?.string,
+            createdAt: AIMDateParser.parse(root["createTime"] ?? root["create_time"]),
+            acls: acls
+        )
+    }
+
+    public static func parseTeamAPIKeys(_ data: Data, orgID: String = ProviderKind.xaiAPI.accountID) -> [APIKeyRecord] {
+        guard let root = JSON.parse(data) else { return [] }
+        let items = root["apiKeys"]?.array
+            ?? root["api_keys"]?.array
+            ?? root["data"]?.array
+            ?? []
+        var out: [APIKeyRecord] = []
+        for item in items {
+            let disabled = (item["apiKeyDisabled"]?.bool ?? false) || (item["api_key_disabled"]?.bool ?? false) || (item["disabled"]?.bool ?? false)
+            let blocked = (item["apiKeyBlocked"]?.bool ?? false) || (item["api_key_blocked"]?.bool ?? false) || (item["teamBlocked"]?.bool ?? false)
+            if disabled { continue }
+            let id = item["apiKeyId"]?.string ?? item["api_key_id"]?.string ?? UUID().uuidString
+            let name = item["name"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let hint = item["redactedApiKey"]?.string ?? item["redacted_api_key"]?.string ?? ""
+            let created = AIMDateParser.parse(item["createTime"] ?? item["create_time"])
+            out.append(APIKeyRecord(
+                id: "xai-mgmt:\(id)",
+                orgID: orgID,
+                name: (name?.isEmpty == false) ? name! : id,
+                keyHint: hint,
+                linkedAccount: "xAI Console",
+                scope: blocked ? "Bloquée" : "Pay-as-you-go",
+                status: blocked ? "blocked" : "active",
+                createdAt: created,
+                source: "admin-api"
+            ))
+        }
+        return out
     }
 
     public static func parsePrepaidBalance(_ data: Data) -> PrepaidBalance? {

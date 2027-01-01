@@ -161,11 +161,64 @@ final class RealCLISchemaTests: XCTestCase {
 
     func testRealGrokUsageJSONClassifiesWeeklyWindow() {
         let json = """
+        Finishing session…
         {"status":"ok","plan":"Premium","period":"weekly","usedPercent":48.4,"resetsAt":"2026-12-20T00:44:39Z","payAsYouGo":{"mode":"unlimited","usedCents":0}}
         """
         let snaps = GrokUsageParser.parse(data: Data(json.utf8), now: now)
         XCTAssertEqual(snaps.first?.windows.first?.kind, .weekly)
         XCTAssertEqual(snaps.first?.planLabel, "Premium")
+    }
+
+    func testXAIManagementValidationAndTeamAPIKeysPopulatePool() async throws {
+        let validationJSON = """
+        {"apiKeyId":"mgmt-1","teamId":"team-alpha","scope":"SCOPE_TEAM","name":"aim-monitor","acls":["team-token:endpoint:BillingRead"],"redactedApiKey":"xai-...a1B2","createTime":"2026-12-19T07:53:49Z"}
+        """
+        let teamKeysJSON = """
+        {"apiKeys":[
+          {"apiKeyId":"k-1","name":"prod-worker","redactedApiKey":"xai-...99Zz","createTime":"2026-12-01T10:00:00Z","apiKeyDisabled":false,"apiKeyBlocked":false},
+          {"apiKeyId":"k-2","name":"revoked","redactedApiKey":"xai-...00Xx","apiKeyDisabled":true}
+        ]}
+        """
+        let val = try XCTUnwrap(XAIAPIParser.parseManagementValidation(Data(validationJSON.utf8)))
+        XCTAssertEqual(val.teamID, "team-alpha")
+        XCTAssertEqual(val.name, "aim-monitor")
+        XCTAssertFalse(val.hasAPIKeyRead)
+
+        let keys = XAIAPIParser.parseTeamAPIKeys(Data(teamKeysJSON.utf8))
+        XCTAssertEqual(keys.count, 1)
+        XCTAssertEqual(keys[0].name, "prod-worker")
+        XCTAssertEqual(keys[0].keyHint, "xai-...99Zz")
+
+        let http = MockHTTP { url, _ in
+            let str = url.absoluteString
+            if str.contains("/auth/management-keys/validation") {
+                return HTTPResponse(status: 200, body: Data(validationJSON.utf8))
+            }
+            if str.contains("/prepaid/balance") {
+                return HTTPResponse(status: 200, body: Data(#"{"total":{"val":"-1250"}}"#.utf8))
+            }
+            if str.contains("/auth/teams/team-alpha/api-keys") {
+                return HTTPResponse(status: 200, body: Data(teamKeysJSON.utf8))
+            }
+            return HTTPResponse(status: 404, body: Data())
+        }
+        let secrets = MemorySecretStore(initial: [.xaiManagement: "xai-mgmt-demo"])
+        let runner = StubRunner()
+        let engine = AIMEngine(
+            store: MemoryStore(),
+            secrets: secrets,
+            coordinator: QuotaCoordinator(runner: runner, http: http),
+            scanner: ProjectScanner(runner: runner),
+            home: FileManager.default.temporaryDirectory.path
+        )
+        _ = await engine.updateSettings {
+            $0.projectRoots = []
+            $0.includeStudioReviewTasks = false
+        }
+        let state = await engine.refresh(now: now)
+        let xaiPool = try XCTUnwrap(state.paidPools.first(where: { $0.orgID == "xai-api" }))
+        XCTAssertEqual(xaiPool.purchasedCredit?.remainingUSD ?? -1, 12.5, accuracy: 0.01)
+        XCTAssertEqual(xaiPool.keys.map(\.name), ["prod-worker"])
     }
 
     func testRealCodexSessionJSONLPreservesWeeklyAndCredits() {
